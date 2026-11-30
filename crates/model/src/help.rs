@@ -350,6 +350,16 @@ pub fn edge_help(name: &str) -> Option<EdgeHelp> {
             "Request a certificate with a privileged user's UPN (and, under full enforcement, a SID URL) in the SAN; the CA issues it without the SID security extension, so the certificate authenticates as that user.",
             "Remove 1.3.6.1.4.1.311.25.2 from the CA's DisableExtensionList, clear EDITF_ATTRIBUTESUBJECTALTNAME2 (certutil -setreg policy\\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2) and restart the CA; enforce strong certificate binding on DCs.",
         ),
+        "ADCSESC5" => h(
+            "The source principal controls (GenericAll, GenericWrite, WriteDacl, WriteOwner or ownership) both a root CA object trusted for the target domain (CN=Certification Authorities) and the domain's NTAuth store (NTAuthCertificates), and an enterprise CA issues logon certificates for the domain.",
+            "Create a self-signed CA certificate, add it to the root CA object's cACertificate and to the NTAuth store; once DCs pick up the change (Group Policy refresh, up to about 8 hours) forge a certificate for any user with that CA (certipy forge) and authenticate with PKINIT.",
+            "Restrict write access on the objects under CN=Public Key Services,CN=Services,CN=Configuration to Tier Zero PKI administrators, and alert on changes to cACertificate on root CA objects and the NTAuth store.",
+        ),
+        "ADCSESC15" => h(
+            "The source principal can enroll (template and CA) in a schema version 1 template published without manager approval that lets the requester supply the subject, on an enterprise CA trusted for the domain. Drawn only when the ingest setting says CAs lack the November 2024 update (CVE-2024-49019): the data cannot show whether a CA is patched.",
+            "Request a certificate from the template with the Client Authentication application policy and a privileged user's UPN and SID in the subject alternative name (certipy req -application-policies) and authenticate as that user over Schannel (LDAPS); or request the Certificate Request Agent policy instead and use it to enroll on behalf of the user in another template, then authenticate with PKINIT.",
+            "Install the November 2024 (or later) cumulative update on every CA; duplicate the template as version 2+ and unpublish the version 1 original, or clear 'Supply in the request' and restrict enrollment.",
+        ),
         "CoerceAndRelayNTLMToADCS" => h(
             "Any authenticated user can coerce the target computer to authenticate over NTLM and relay it to web enrollment on an enterprise CA that accepts NTLM over HTTP, or over HTTPS without Extended Protection (ESC8). The computer can enroll in an authentication template the CA publishes without manager approval, the CA is trusted for NTAuth in the source's domain, and the computer does not restrict outgoing NTLM.",
             "Coerce the computer (PetitPotam, PrinterBug, DFSCoerce), relay to /certsrv/ (ntlmrelayx --adcs), obtain a certificate for the computer account and authenticate as it; for a DC this leads to DCSync.",

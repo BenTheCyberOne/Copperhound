@@ -306,10 +306,14 @@ pub const BUILTIN_EDGE_KINDS: &[(&str, bool)] = &[
     ("ClaimSpecialIdentity", true),
     ("ProtectAdminGroups", false),
     ("SQLAdmin", true),
+    // ---- ADCS: rogue CA trust and EKUwu (docs/EDGES.md, "ADCS") ----
+    ("ADCSESC5", true),
+    ("ADCSESC15", true),
 ];
 
 /// Edge kinds appended after the Azure block that belong to the "ADCS" category.
-pub const ADCS_EXTRA_EDGE_KINDS: &[&str] = &["CoerceAndRelayNTLMToADCS", "CoerceAndRelayNTLMToADCSRPC", "ADCSESC16"];
+pub const ADCS_EXTRA_EDGE_KINDS: &[&str] =
+    &["CoerceAndRelayNTLMToADCS", "CoerceAndRelayNTLMToADCSRPC", "ADCSESC16", "ADCSESC5", "ADCSESC15"];
 
 /// NTLM relay edge kinds (derived by post-processing).
 pub const RELAY_EDGE_KINDS: &[&str] = &[
@@ -518,6 +522,8 @@ mod tests {
         assert_eq!(edge_category("CanProgram"), "OT");
         assert_eq!(edge_category("CoerceAndRelayNTLMToADCS"), "ADCS");
         assert_eq!(edge_category("ADCSESC16"), "ADCS");
+        assert_eq!(edge_category("ADCSESC5"), "ADCS");
+        assert_eq!(edge_category("ADCSESC15"), "ADCS");
         assert_eq!(edge_category("CoerceAndRelayNTLMToLDAP"), "Active Directory");
         assert_eq!(edge_category("WriteAltSecurityIdentities"), "Active Directory");
         assert_eq!(edge_category("DCFor"), "Active Directory");

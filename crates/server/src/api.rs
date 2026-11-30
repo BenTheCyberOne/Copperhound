@@ -696,6 +696,18 @@ pub struct PathReq {
     /// fewest hops (`ch_engine::cost`); returns one path.
     #[serde(default)]
     cost: Option<String>,
+    /// Ignore `HasSession` edges last seen more than this many days before the
+    /// newest session time (0 / absent: every session).
+    #[serde(default)]
+    session_max_age_days: Option<u64>,
+}
+
+/// Applies a per-request session age limit (0 / `None`: none).
+pub(crate) fn with_session_age(f: EdgeFilter, g: &Graph, days: Option<u64>) -> EdgeFilter {
+    match days {
+        Some(d) if d > 0 => f.session_max_age(g, d),
+        _ => f,
+    }
 }
 
 /// Edges drawn at most for `all: true`.
@@ -706,7 +718,7 @@ pub async fn path(State(st): St, Json(r): Json<PathReq>) -> ApiResult {
     with_graph_gen(st, move |g, generation| {
         let t = Instant::now();
         let unified = st2.settings.lock().analysis.unified_tier0;
-        let f = edge_filter(g, r.all_edges, &r.exclude)?.unified_tier0(unified);
+        let f = with_session_age(edge_filter(g, r.all_edges, &r.exclude)?.unified_tier0(unified), g, r.session_max_age_days);
         let src = resolve(g, &r.from)?;
         let targets = if let Some(zone) = &r.to_zone {
             crate::analysis::zone_members(&st2, g, generation, zone)?.iter().copied().filter(|&x| x != src).collect()
@@ -809,11 +821,28 @@ pub async fn path(State(st): St, Json(r): Json<PathReq>) -> ApiResult {
 #[derive(Deserialize)]
 pub struct Tier0Q {
     top: Option<usize>,
+    /// Ignore sessions older than this many days (not cached).
+    session_max_age_days: Option<u64>,
 }
 
 pub async fn tier0(State(st): St, Query(q): Query<Tier0Q>) -> ApiResult {
     let top = q.top.unwrap_or(25).min(1000);
     let st2 = st.clone();
+    if let Some(days) = q.session_max_age_days.filter(|&d| d > 0) {
+        // A one-off analysis with a session age limit; the cache keeps the default report.
+        return tokio::task::spawn_blocking(move || -> ApiResult {
+            let t = Instant::now();
+            let guard = st2.graph.read_recursive();
+            let g = &guard.as_ref().ok_or_else(ApiError::no_graph)?.graph;
+            let f = EdgeFilter::traversable(g).unified_tier0(st2.settings.lock().analysis.unified_tier0).session_max_age(g, days);
+            let rep = tier0_analysis(g, &f, top.max(25));
+            let mut out = tier0_json(g, &rep, top, t.elapsed().as_secs_f64() * 1e3);
+            out["session_max_age_days"] = json!(days);
+            Ok(Json(out))
+        })
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
     tokio::task::spawn_blocking(move || -> ApiResult {
         // Fast path: cached report with enough choke points.
         {
@@ -914,9 +943,11 @@ pub async fn query(State(st): St, Json(r): Json<QueryReq>) -> ApiResult {
         st.running.lock().insert(id.clone(), cancel.clone());
     }
     let guard = RunningGuard(st.clone(), r.query_id.clone());
+    // cheapestPath / stealthiestPath / cost() use the admin's path-cost overrides.
+    let opts = ch_query::ExecOptions { costs: Some(std::sync::Arc::new(crate::costs::overrides(&st))), ..Default::default() };
     let res = with_graph_gen(st, move |g, generation| {
         let t = Instant::now();
-        let res = ch_query::run_with(g, &r.query, r.limit.unwrap_or(1000), &cancel).map_err(|e| {
+        let res = ch_query::run_opts(g, &r.query, r.limit.unwrap_or(1000), ch_query::MAX_LIMIT, &cancel, &opts).map_err(|e| {
             let status = match e.code {
                 "timeout" => StatusCode::REQUEST_TIMEOUT,
                 "cancelled" => StatusCode::CONFLICT,

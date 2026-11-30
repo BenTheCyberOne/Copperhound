@@ -162,6 +162,8 @@ export interface PathRequest {
   network?: boolean;
   /** Cheapest path by edge cost instead of fewest hops (one path). */
   cost?: CostProfile;
+  /** Ignore HasSession edges last seen more than N days before the newest session time. */
+  session_max_age_days?: number;
 }
 
 export type CostProfile = "effort" | "stealth";
@@ -174,6 +176,19 @@ export interface CheapestResponse {
   reachable: number;
   by_cost: { cost: number; count: number }[];
   elapsed_ms: number;
+}
+
+/** Per-kind cost overrides by profile (PUT /path-costs body). */
+export type CostOverrides = Partial<Record<CostProfile, Record<string, number>>>;
+
+/** GET /path-costs */
+export interface PathCosts {
+  overrides: CostOverrides;
+  /** Built-in costs of the loaded graph's traversable kinds. */
+  defaults: Record<CostProfile, Record<string, number>>;
+  /** Cost of kinds without a default (custom kinds). */
+  default_custom: number;
+  max: number;
 }
 
 /** Network conduits between zones (docs/OT.md, "Network reachability"). */
@@ -999,6 +1014,8 @@ export interface IngestSettings {
   session_window_hours: number;
   /** Drop sessions last seen more than N days before the newest time in the input. 0 = no limit. 0-3650. */
   session_max_age_days?: number;
+  /** Assume CAs lack the November 2024 update (CVE-2024-49019) and draw ADCSESC15 edges. */
+  esc15_unpatched_cas?: boolean;
 }
 
 export interface ServerSettings {

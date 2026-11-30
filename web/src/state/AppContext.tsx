@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage } from "../api/client";
-import type { Direction, Edge, GraphResult, MarksRequest, Node, NodeId } from "../api/types";
+import type { CostProfile, Direction, Edge, GraphResult, MarksRequest, Node, NodeId } from "../api/types";
 import { runLayout } from "../graph/layout";
 import { GraphStore, nodeKey } from "../graph/store";
 import { useSettings } from "../settings/SettingsContext";
@@ -20,6 +20,15 @@ export interface Notice {
   id: number;
   text: string;
   kind: "info" | "warn" | "error";
+}
+
+/** A path search handed to the Path tab by another panel; it runs at once. */
+export interface PathRequest {
+  from: Node;
+  /** Absent: any Tier Zero object. */
+  to?: Node;
+  mode: "hops" | CostProfile;
+  nonce: number;
 }
 
 export interface LoadOptions {
@@ -65,6 +74,9 @@ interface AppState {
   /** Query text handed to the Queries tab editor ("open in editor"). */
   editorRequest: { text: string; nonce: number } | null;
   openInEditor: (text: string) => void;
+  pathRequest: PathRequest | null;
+  /** Opens the Path tab with these endpoints and mode and runs the search. */
+  requestPath: (req: Omit<PathRequest, "nonce">) => void;
 }
 
 const Ctx = createContext<AppState | null>(null);
@@ -91,6 +103,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const openInEditor = useCallback((text: string) => {
     setEditorRequest((r) => ({ text, nonce: (r?.nonce ?? 0) + 1 }));
     setTab("queries");
+  }, []);
+  const [pathRequest, setPathRequest] = useState<PathRequest | null>(null);
+  const requestPath = useCallback((req: Omit<PathRequest, "nonce">) => {
+    setPathRequest((r) => ({ ...req, nonce: (r?.nonce ?? 0) + 1 }));
+    setTab("path");
   }, []);
   const noticeSeq = useRef(0);
 
@@ -289,6 +306,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       reloadCanvas,
       editorRequest,
       openInEditor,
+      pathRequest,
+      requestPath,
     }),
     [
       store,
@@ -313,6 +332,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       reloadCanvas,
       editorRequest,
       openInEditor,
+      pathRequest,
+      requestPath,
     ],
   );
 

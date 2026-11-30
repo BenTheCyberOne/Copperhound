@@ -8,7 +8,7 @@ import { useApp } from "../state/AppContext";
 import { KindBadge } from "./KindBadge";
 
 export function CheapestToTier0() {
-  const { select, track, setPathFrom, setTab } = useApp();
+  const { select, track, requestPath } = useApp();
   const [profile, setProfile] = useState<CostProfile>("effort");
   const [data, setData] = useState<CheapestResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,11 +63,8 @@ export function CheapestToTier0() {
                 <button
                   type="button"
                   className="link-btn small-text"
-                  title="Open this principal in the path tab"
-                  onClick={() => {
-                    setPathFrom(node);
-                    setTab("path");
-                  }}
+                  title="Show this principal's cheapest path to Tier Zero"
+                  onClick={() => requestPath({ from: node, mode: profile })}
                 >
                   path
                 </button>

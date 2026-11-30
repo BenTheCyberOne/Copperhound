@@ -63,6 +63,8 @@ pub struct CheapestQ {
     profile: String,
     #[serde(default = "fifty")]
     limit: usize,
+    /// Ignore sessions older than this many days.
+    session_max_age_days: Option<u64>,
 }
 
 fn effort() -> String {
@@ -87,7 +89,7 @@ pub async fn cheapest(State(st): St, Query(q): Query<CheapestQ>) -> ApiResult {
     let limit = q.limit.clamp(1, 1000);
     with_graph_gen(st, move |g, generation| {
         let t = std::time::Instant::now();
-        let f = edge_filter(g, false, &[])?.unified_tier0(unified);
+        let f = crate::api::with_session_age(edge_filter(g, false, &[])?.unified_tier0(unified), g, q.session_max_age_days);
         let model = CostModel::new(g, profile, &o);
         let tier0 = g.nodes_with_flag(flags::TIER0);
         let dist = cost_to_targets(g, &tier0, &f, &model);

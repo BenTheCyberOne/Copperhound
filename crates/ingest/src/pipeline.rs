@@ -51,8 +51,9 @@ pub fn build_graph_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progr
     let mut post = PostReport::default();
     let mut ingest_report = ingest_report;
     let mut extra = Vec::new();
+    let pass_opts = crate::postprocess::PassOptions { esc15_unpatched_cas: opts.esc15_unpatched_cas };
     for (name, pass) in crate::postprocess::PASSES {
-        let edges = pass(&graph);
+        let edges = pass(&graph, &pass_opts);
         if *name == "repl" {
             ingest_report.dcsync_edges = edges.iter().filter(|e| e.kind == ch_model::ek::DCSYNC).count() as u64;
         }

@@ -1340,6 +1340,79 @@ async fn logon_sessions_api() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// `session_max_age_days` on /path, /tier0 and /tier0/cheapest ignores old sessions.
+#[tokio::test(flavor = "multi_thread")]
+async fn session_age_per_request() {
+    let data = std::env::temp_dir().join(format!("ch-server-session-age-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let up = data.join("uploads");
+    std::fs::create_dir_all(&up).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    let d = "S-1-5-21-4-4-4";
+    let wrap = |ty: &str, data: Value| json!({"data": data, "meta": {"type": ty, "count": 1, "version": 6}}).to_string();
+    let user = |rid: u32, name: &str| json!({"ObjectIdentifier": format!("{d}-{rid}"), "Properties": {"name": name, "enabled": true}, "Aces": []});
+    std::fs::write(up.join("users.json"), wrap("users", json!([user(1101, "CAROL@CORP.LOCAL"), user(1102, "BOB@CORP.LOCAL"), user(1103, "ALICE@CORP.LOCAL")]))).unwrap();
+    std::fs::write(
+        up.join("groups.json"),
+        wrap("groups", json!([{"ObjectIdentifier": format!("{d}-512"), "Properties": {"name": "DOMAIN ADMINS@CORP.LOCAL"},
+                               "Members": [{"ObjectIdentifier": format!("{d}-1102"), "ObjectType": "User"}], "Aces": []}])),
+    )
+    .unwrap();
+    // CAROL administers WS01, where the domain admin BOB logged on 40 days before the newest logon.
+    std::fs::write(
+        up.join("computers.json"),
+        wrap("computers", json!([
+            {"ObjectIdentifier": format!("{d}-1201"), "Properties": {"name": "WS01.CORP.LOCAL", "enabled": true},
+             "LocalAdmins": {"Collected": true, "Results": [{"ObjectIdentifier": format!("{d}-1101"), "ObjectType": "User"}]}},
+            {"ObjectIdentifier": format!("{d}-1202"), "Properties": {"name": "WS02.CORP.LOCAL", "enabled": true}}
+        ])),
+    )
+    .unwrap();
+    std::fs::write(
+        up.join("DeviceLogonEvents.csv"),
+        format!(
+            "Timestamp,DeviceName,ActionType,LogonType,AccountSid
+2026-10-01T08:00:00Z,ws01.corp.local,LogonSuccess,Interactive,{d}-1102
+2026-11-10T08:00:00Z,ws02.corp.local,LogonSuccess,Interactive,{d}-1103
+"
+        ),
+    )
+    .unwrap();
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let t = t.as_str();
+    ingest_and_wait(&app, t).await;
+
+    let hops = |age: Option<u64>, cost: Option<&str>| {
+        json!({"from": "CAROL@CORP.LOCAL", "to_tier0": true, "session_max_age_days": age, "cost": cost})
+    };
+    for cost in [None, Some("effort")] {
+        for (age, found) in [(None, true), (Some(0), true), (Some(60), true), (Some(30), false)] {
+            let (s, v) = call(&app, json_req("POST", "/api/v1/path", Some(t), hops(age, cost))).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            assert_eq!(!v["hops"].as_array().unwrap().is_empty(), found, "age {age:?} cost {cost:?}: {v}");
+        }
+    }
+    let exposed = |v: &Value| v["exposed_principals"].as_u64().unwrap_or_else(|| panic!("{v}"));
+    let all = call(&app, get("/api/v1/tier0", t)).await.1;
+    let recent = call(&app, get("/api/v1/tier0?session_max_age_days=30", t)).await.1;
+    // CAROL and WS01 reach Tier Zero only through BOB's old session.
+    assert_eq!((exposed(&all), exposed(&recent)), (2, 0));
+    assert_eq!(exposed(&call(&app, get("/api/v1/tier0", t)).await.1), exposed(&all), "the cached default report is unchanged");
+    let base = call_reach(&app, "", t).await;
+    assert_eq!(call_reach(&app, "&session_max_age_days=60", t).await, base);
+    assert_eq!((base, call_reach(&app, "&session_max_age_days=30", t).await), (2, 0));
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+async fn call_reach(app: &axum::Router, extra: &str, t: &str) -> u64 {
+    let (s, v) = call(app, get(&format!("/api/v1/tier0/cheapest?profile=effort{extra}"), t)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v["reachable"].as_u64().unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn path_costs_api() {
     let data = std::env::temp_dir().join(format!("ch-server-costs-{}", std::process::id()));

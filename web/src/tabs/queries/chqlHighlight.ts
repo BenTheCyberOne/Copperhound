@@ -124,6 +124,7 @@ export const SYNTAX_SUMMARY: { title: string; lines: string[] }[] = [
       "(n:User {name:'ALICE@CORP.LOCAL'})   (n:User|Computer)",
       "(a)-[:MemberOf*1..]->(g)   (a)<-[r:AdminTo|CanRDP]-(b)",
       "p = shortestPath((a)-[*1..]->(b))   allShortestPaths(…)",
+      "p = cheapestPath((a)-[*1..]->(b))   stealthiestPath(…)   cost(p)",
     ],
   },
   {

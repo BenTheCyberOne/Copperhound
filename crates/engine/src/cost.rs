@@ -89,7 +89,9 @@ pub fn default_cost(p: Profile, kind: &str) -> Option<u32> {
         "ClaimSpecialIdentity" => (1, 1),
         // AD CS: request a certificate, then authenticate with it.
         "GoldenCert" => (3, 4),
-        "ADCSESC1" | "ADCSESC3" | "ADCSESC6a" | "ADCSESC6b" | "ADCSESC13" | "ADCSESC16" => (2, 2),
+        "ADCSESC1" | "ADCSESC3" | "ADCSESC6a" | "ADCSESC6b" | "ADCSESC13" | "ADCSESC15" | "ADCSESC16" => (2, 2),
+        // A rogue CA: two directory writes, a wait for replication, then a forged certificate.
+        "ADCSESC5" => (4, 5),
         "ADCSESC4" | "ADCSESC9a" | "ADCSESC9b" | "ADCSESC10a" | "ADCSESC10b" => (3, 3),
         "ManageCA" | "ManageCertificates" => (3, 3),
         // NTLM relay: coercion plus a relay listener on the network.

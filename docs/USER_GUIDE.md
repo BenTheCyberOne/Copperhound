@@ -99,12 +99,16 @@ outgoing NTLM is allowed** (the Windows default) on the target.
 
   **Optimise for** chooses what "shortest" means. **Fewest hops** is the classic
   shortest path. **Least effort** and **Stealthiest** find the cheapest path by edge cost,
-  and each hop shows what it adds (see "Path costs" below).
+  and each hop shows what it adds (see "Path costs" below). **Sessions seen in the last
+  N days** ignores older sessions for this search (sessions with no known time still
+  count). Starting from a Tier Zero object, the status line says so: the path then
+  leads to another Tier Zero object.
 
 - **Queries**: the CHQL editor and the query library (below).
 - **Exposure**: how many principals of each kind can reach Tier Zero (or any zone), and
   the choke-point edges that most paths cross. **Cheapest routes to Tier Zero** ranks the
-  principals whose path costs least, by effort or stealth.
+  principals whose path costs least, by effort or stealth; **path** next to one opens
+  that principal's cheapest path in the Path tab.
 
 On the canvas:
 
@@ -129,8 +133,11 @@ quietest one. Each edge kind has a cost in two profiles:
 
 A session edge costs more the longer ago it was seen: the credentials may be gone. Age
 counts from the newest session in the data, so the same data always gives the same
-result. Admins can change any kind's cost with `PUT /path-costs` (docs/API.md, "Path
-costs"). From the CLI: `copperhound path <graph> --from X --to-tier0 --cost effort`.
+result. Admins can change any kind's cost under **Admin → Server → Path costs** (an
+empty field keeps the default) or with `PUT /path-costs` (docs/API.md, "Path costs").
+From the CLI: `copperhound path <graph> --from X --to-tier0 --cost effort`. In CHQL,
+`cheapestPath(...)` and `stealthiestPath(...)` find the same paths and `cost(p)` adds up
+a path's cost (docs/CHQL.md).
 
 ## Queries (CHQL)
 

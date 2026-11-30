@@ -92,6 +92,10 @@ pub struct IngestOptions {
     /// time in the input (collection times and logon times). 0 (default): no
     /// limit. Sessions with no known time are kept.
     pub session_max_age_secs: u64,
+    /// Assume enterprise CAs lack the November 2024 update (CVE-2024-49019,
+    /// "EKUwu"): draw `ADCSESC15` from version 1 templates with a supplied
+    /// subject. The data cannot tell whether a CA is patched.
+    pub esc15_unpatched_cas: bool,
 }
 
 impl Default for IngestOptions {
@@ -103,6 +107,7 @@ impl Default for IngestOptions {
             merge_policy: MergePolicy::Newest,
             session_window_secs: 0,
             session_max_age_secs: 0,
+            esc15_unpatched_cas: false,
         }
     }
 }

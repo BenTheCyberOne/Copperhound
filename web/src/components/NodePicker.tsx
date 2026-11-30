@@ -38,6 +38,8 @@ export function NodePicker({ label, placeholder, value, onSelect, onClear, clear
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  /** The query the current results answer; differs from `text` while a search runs. */
+  const [answered, setAnswered] = useState("");
   const q = useDebounced(text.trim(), 250);
   const seq = useRef(0);
   const listId = useId();
@@ -57,9 +59,13 @@ export function NodePicker({ label, placeholder, value, onSelect, onClear, clear
         setResults(r);
         setError(null);
         setActive(0);
+        setAnswered(q);
       })
       .catch((e: unknown) => {
-        if (mine === seq.current) setError(errorMessage(e));
+        if (mine === seq.current) {
+          setError(errorMessage(e));
+          setAnswered(q);
+        }
       });
   }, [q, kind]);
 
@@ -134,7 +140,9 @@ export function NodePicker({ label, placeholder, value, onSelect, onClear, clear
       {showList && (
         <ul className="picker-list" id={listId} role="listbox">
           {error && <li className="picker-empty error">{error}</li>}
-          {!error && results.length === 0 && <li className="picker-empty muted">No matches</li>}
+          {!error && results.length === 0 && (
+            <li className="picker-empty muted">{answered === text.trim() ? "No matches" : "Searching…"}</li>
+          )}
           {results.map((n, i) => (
             <li
               key={n.id}

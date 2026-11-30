@@ -680,4 +680,14 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     abuse: "Log on to the instance as the service account, read every database, and run operating system commands through SQL Server (xp_cmdshell, agent jobs, CLR) as the service account.",
     remediation: "Run SQL Server as a gMSA or virtual account, remove the service account's sysadmin membership where possible, and protect the account at the tier of the data it serves.",
   },
+  ADCSESC5: {
+    description: "The source principal controls (GenericAll, GenericWrite, WriteDacl, WriteOwner or ownership) both a root CA object trusted for the target domain (CN=Certification Authorities) and the domain's NTAuth store (NTAuthCertificates), and an enterprise CA issues logon certificates for the domain.",
+    abuse: "Create a self-signed CA certificate, add it to the root CA object's cACertificate and to the NTAuth store; once DCs pick up the change (Group Policy refresh, up to about 8 hours) forge a certificate for any user with that CA (certipy forge) and authenticate with PKINIT.",
+    remediation: "Restrict write access on the objects under CN=Public Key Services,CN=Services,CN=Configuration to Tier Zero PKI administrators, and alert on changes to cACertificate on root CA objects and the NTAuth store.",
+  },
+  ADCSESC15: {
+    description: "The source principal can enroll (template and CA) in a schema version 1 template published without manager approval that lets the requester supply the subject, on an enterprise CA trusted for the domain. Drawn only when the ingest setting says CAs lack the November 2024 update (CVE-2024-49019): the data cannot show whether a CA is patched.",
+    abuse: "Request a certificate from the template with the Client Authentication application policy and a privileged user's UPN and SID in the subject alternative name (certipy req -application-policies) and authenticate as that user over Schannel (LDAPS); or request the Certificate Request Agent policy instead and use it to enroll on behalf of the user in another template, then authenticate with PKINIT.",
+    remediation: "Install the November 2024 (or later) cumulative update on every CA; duplicate the template as version 2+ and unpublish the version 1 original, or clear 'Supply in the request' and restrict enrollment.",
+  },
 };

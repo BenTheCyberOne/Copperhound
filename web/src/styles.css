@@ -1484,6 +1484,11 @@ input[type="color"] {
   flex-direction: column;
   gap: 10px;
 }
+/* Flex items' margins do not collapse: the gap alone spaces headings and text. */
+.form-stack > h2,
+.form-stack > p {
+  margin-block: 0;
+}
 .form-stack label {
   display: flex;
   flex-direction: column;
@@ -3565,4 +3570,27 @@ body.col-resizing {
 .alert-paths .path-chain {
   overflow-wrap: anywhere;
   margin-top: 2px;
+}
+
+/* ---------- path costs (Admin → Server) ---------- */
+.cost-table {
+  max-height: 360px;
+}
+.cost-table td.num {
+  width: 110px;
+}
+.cost-input {
+  width: 80px;
+  text-align: right;
+}
+.cost-input.invalid {
+  border-color: var(--sev-high);
+}
+
+/* Path tab: session age limit */
+.session-age {
+  gap: 6px;
+}
+.session-age input {
+  width: 64px;
 }

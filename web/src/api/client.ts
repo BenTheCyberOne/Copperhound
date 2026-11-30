@@ -66,6 +66,8 @@ import type {
   EdgeComposition,
   EdgeSession,
   CheapestResponse,
+  CostOverrides,
+  PathCosts,
   CostProfile,
   Environment,
   KindStyle,
@@ -503,6 +505,9 @@ export const api = {
   edgeSession: (src: NodeId, dst: NodeId) => call<EdgeSession>("GET", "/edges/session", { query: { src, dst } }),
 
   cheapestToTier0: (profile: CostProfile, limit = 25) => call<CheapestResponse>("GET", "/tier0/cheapest", { query: { profile, limit } }),
+
+  pathCosts: () => call<PathCosts>("GET", "/path-costs"),
+  savePathCosts: (o: CostOverrides) => call<{ overrides: CostOverrides }>("PUT", "/path-costs", { body: o }),
 
   nodeEdges: (id: NodeId, dir: Direction, kind?: string, limit = 500) =>
     call<GraphResult>("GET", `/nodes/${id}/edges`, { query: { dir, kind, limit } }),

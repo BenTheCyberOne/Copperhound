@@ -96,9 +96,32 @@ authorized signatures → the domain. User enrollees must pass the same DNS SAN
 filter as ESC6. DC certificate binding settings are not checked (with the SAN
 flag on, a SID URL in the SAN satisfies strong binding).
 
+**ESC5** (`ADCSESC5`, `adcs` pass, since 0.5.0): a principal that controls
+(`GenericAll`, `GenericWrite`, `WriteDacl`, `WriteOwner` or `Owns`, directly or
+through groups) both a root CA object with `RootCAFor` the domain and the
+domain's NTAuth store → the domain, when an enterprise CA valid for the domain
+exists (the domain uses certificate logon). The attacker adds a CA certificate
+of their own to both objects and forges logon certificates. Control of just one
+of the two is reported by the `adcs-pki-object-control` finding, not as an edge.
+
+**ESC15** (`ADCSESC15`, `adcs` pass, since 0.5.0; **off by default**): enrollers
+(template and CA) of a published schema version 1 template with a supplied
+subject (`enrolleesuppliessubject`), no manager approval and no authentication
+EKU → the domain. A version 1 template takes application policies from the
+request on CAs without the November 2024 update (CVE-2024-49019, "EKUwu").
+Whether a CA is patched is not in the data, so the edge is drawn only with the
+ingest setting `esc15_unpatched_cas` (Admin → Server, CLI
+`--esc15-unpatched-cas`); the `adcs-esc15` finding lists the templates either
+way. Version 1 templates that already allow authentication are `ADCSESC1`.
+
+**ESC2** has no edge of its own: an Any Purpose or no-EKU certificate already
+authenticates (an `ADCSESC1` edge when the subject is supplied) and acts as an
+enrollment agent for version 1 templates (`ADCSESC3`). The `adcs-any-purpose`
+finding lists the templates.
+
 Findings: `ntlm-relay-tier0`, `ntlm-relay-adcs`, `ntlm-relay-ldap`,
 `ntlm-relay-smb`, `adcs-web-enrollment-relay`, `dc-ldap-relay`,
-`smb-signing-off`, `adminsdholder-control`; ESC16 is part of
+`smb-signing-off`, `adminsdholder-control`; ESC16, ESC5 and ESC15 are part of
 `adcs-escalation`.
 
 ## Entra ID roles
@@ -294,6 +317,8 @@ registered dynamically at ingest: traversable, with no help.
 | `CoerceAndRelayNTLMToADCS` | yes | Any authenticated user can coerce the target computer to authenticate over NTLM and relay it to web enrollment on an enterprise CA that accepts NTLM over HTTP, or over HTTPS without Extended Protection (ESC8). The computer can enroll in an authentication template the CA publishes without manager approval, the CA is trusted for NTAuth in the source's domain, and the computer does not restrict outgoing NTLM. | Coerce the computer (PetitPotam, PrinterBug, DFSCoerce), relay to /certsrv/ (ntlmrelayx --adcs), obtain a certificate for the computer account and authenticate as it; for a DC this leads to DCSync. | Disable HTTP on web enrollment and CES endpoints, require HTTPS with Extended Protection for Authentication, or remove web enrollment; restrict outgoing NTLM from servers and DCs. |
 | `CoerceAndRelayNTLMToADCSRPC` | yes | Any authenticated user can coerce the target computer to authenticate over NTLM and relay it to the RPC enrollment interface of an enterprise CA that does not enforce request encryption (IF_ENFORCEENCRYPTICERTREQUEST off, ESC11). The computer can enroll in an authentication template the CA publishes without manager approval, and it does not restrict outgoing NTLM. | Coerce the computer and relay to the CA's ICertPassage RPC interface (ntlmrelayx -t rpc://<ca> -rpc-mode ICPR), then authenticate with the issued computer certificate. | Enable request encryption (certutil -setreg CA\InterfaceFlags +IF_ENFORCEENCRYPTICERTREQUEST) and restart the CA; restrict outgoing NTLM. |
 | `ADCSESC16` | yes | An enterprise CA trusted for NTAuth allows requester-specified SANs (EDITF_ATTRIBUTESUBJECTALTNAME2) and has the SID security extension (1.3.6.1.4.1.311.25.2) disabled for every certificate it issues. The source principal can enroll (template and CA) in an authentication template published by it without manager approval. | Request a certificate with a privileged user's UPN (and, under full enforcement, a SID URL) in the SAN; the CA issues it without the SID security extension, so the certificate authenticates as that user. | Remove 1.3.6.1.4.1.311.25.2 from the CA's DisableExtensionList, clear EDITF_ATTRIBUTESUBJECTALTNAME2 (certutil -setreg policy\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2) and restart the CA; enforce strong certificate binding on DCs. |
+| `ADCSESC5` | yes | The source principal controls (GenericAll, GenericWrite, WriteDacl, WriteOwner or ownership) both a root CA object trusted for the target domain (CN=Certification Authorities) and the domain's NTAuth store (NTAuthCertificates), and an enterprise CA issues logon certificates for the domain. | Create a self-signed CA certificate, add it to the root CA object's cACertificate and to the NTAuth store; once DCs pick up the change (Group Policy refresh, up to about 8 hours) forge a certificate for any user with that CA (certipy forge) and authenticate with PKINIT. | Restrict write access on the objects under CN=Public Key Services,CN=Services,CN=Configuration to Tier Zero PKI administrators, and alert on changes to cACertificate on root CA objects and the NTAuth store. |
+| `ADCSESC15` | yes | The source principal can enroll (template and CA) in a schema version 1 template published without manager approval that lets the requester supply the subject, on an enterprise CA trusted for the domain. Drawn only when the ingest setting says CAs lack the November 2024 update (CVE-2024-49019): the data cannot show whether a CA is patched. | Request a certificate from the template with the Client Authentication application policy and a privileged user's UPN and SID in the subject alternative name (certipy req -application-policies) and authenticate as that user over Schannel (LDAPS); or request the Certificate Request Agent policy instead and use it to enroll on behalf of the user in another template, then authenticate with PKINIT. | Install the November 2024 (or later) cumulative update on every CA; duplicate the template as version 2+ and unpublish the version 1 original, or clear 'Supply in the request' and restrict enrollment. |
 
 ### Azure
 

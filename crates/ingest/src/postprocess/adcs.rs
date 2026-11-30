@@ -267,22 +267,26 @@ pub(crate) enum Why {
     Esc3 { e: u32, ct1: u32, ct2: u32, eca1: u32, agents: bool },
     /// ESC8 / ESC11: the coerced computer can enroll on `t` at `e`.
     Relay { e: u32, t: u32 },
+    /// ESC5: the source controls root CA object `root` and NTAuth store
+    /// `store`; enterprise CA `e` shows the domain uses certificate logon.
+    Esc5 { root: u32, store: u32, e: u32 },
 }
 
 /// At most this many witnesses are kept per explained edge.
 const MAX_WITNESSES: usize = 8;
 
-pub fn pass(g: &Graph) -> Vec<Edge> {
-    run(g, None).0
+pub fn pass(g: &Graph, opts: &super::PassOptions) -> Vec<Edge> {
+    run(g, None, opts.esc15_unpatched_cas).0
 }
 
 /// The rule matches that produced the edge `want` (empty when the pass does
 /// not emit it).
 pub(crate) fn witnesses(g: &Graph, want: (u32, u32, u16)) -> Vec<Why> {
-    run(g, Some(want)).1
+    // An ADCSESC15 edge in the graph means it was built with ESC15 on.
+    run(g, Some(want), true).1
 }
 
-fn run(g: &Graph, want: Option<(u32, u32, u16)>) -> (Vec<Edge>, Vec<Why>) {
+fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec<Why>) {
     let by_kind = |k: NodeKind| -> Vec<u32> { (0..g.node_count() as u32).filter(|&i| g.kind(i) == k).collect() };
     let ecas = by_kind(NodeKind::EnterpriseCa);
     if ecas.is_empty() {
@@ -491,6 +495,41 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>) -> (Vec<Edge>, Vec<Why>) {
         v
     };
 
+    // ESC5: control of a root CA object and of the NTAuth store of a domain
+    // that uses certificate logon (an enterprise CA is trusted for it) lets the
+    // principal make a CA of its own trusted and forge logon certificates.
+    {
+        // Domain → the first valid enterprise CA trusted for it.
+        let mut pki_domains: AHashMap<u32, u32> = AHashMap::new();
+        for &e in &valid {
+            for &d in &domains[&e] {
+                pki_domains.entry(d).or_insert(e);
+            }
+        }
+        let mut esc5_rights = rights(&["Owns", "WriteDacl", "WriteOwner", "GenericWrite"]);
+        esc5_rights.push(ek::GENERIC_ALL);
+        let mut stores_for: AHashMap<u32, Vec<u32>> = AHashMap::new();
+        for &st in &stores {
+            for d in cx.targets(st, store_for) {
+                stores_for.entry(d).or_default().push(st);
+            }
+        }
+        for &r in &roots {
+            let rc = cx.sources(r, &esc5_rights);
+            if rc.is_empty() {
+                continue;
+            }
+            for d in cx.targets(r, root_for) {
+                let Some(&e) = pki_domains.get(&d) else { continue };
+                for &st in stores_for.get(&d).into_iter().flatten() {
+                    for p in cx.cross_product(&[rc.clone(), cx.sources(st, &esc5_rights)]) {
+                        emit(p, d, "ADCSESC5", Why::Esc5 { root: r, store: st, e });
+                    }
+                }
+            }
+        }
+    }
+
     for &e in &valid {
         let ds = &domains[&e];
         let ep = cx.p(e).clone();
@@ -520,6 +559,16 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>) -> (Vec<Edge>, Vec<Why>) {
                 for p in cx.cross_product(&[te.clone(), ce.clone()]) {
                     for &d in ds {
                         emit(p, d, "ADCSESC1", Why::Enroll { e, t });
+                    }
+                }
+            }
+            // ESC15 (EKUwu, CVE-2024-49019): a version 1 template with a supplied
+            // subject takes application policies from the request. Templates that
+            // already allow authentication are ESC1.
+            if esc15 && n(&tp, "schemaversion") == Some(1.0) && ess == Some(true) && rma == Some(false) && auth != Some(true) {
+                for p in cx.cross_product(&[te.clone(), ce.clone()]) {
+                    for &d in ds {
+                        emit(p, d, "ADCSESC15", Why::Enroll { e, t });
                     }
                 }
             }

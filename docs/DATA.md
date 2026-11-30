@@ -139,7 +139,9 @@ Rules:
   without the November 2024 update). ESC8 / ESC11 (NTLM relay to AD CS) and
   ESC16 are edges (docs/EDGES.md, "NTLM relay"); they need SharpHound's CA
   registry and web enrollment data (or the built-in collector's probes for
-  HTTP web enrollment).
+  HTTP web enrollment). `ADCSESC5` (control of both a root CA object and the
+  NTAuth store) is an edge too, and `ADCSESC15` when the ingest setting
+  "CAs lack the November 2024 update" is on (docs/EDGES.md, "NTLM relay").
 - **Azure:** containment, membership, ownership, role assignments, RBAC
   (`AZOwner`, `AZContributor`, `AZUserAccessAdministrator`, …), managed
   identities, key vault access, MS Graph app permissions, plus post-processed

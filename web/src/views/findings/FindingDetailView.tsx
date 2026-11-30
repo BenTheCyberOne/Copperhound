@@ -135,7 +135,9 @@ export function FindingDetailView({ id }: { id: string }) {
               <div className="stat stat-wide">
                 <span className="stat-value">{f.exposure.principals_cut.toLocaleString()}</span>
                 <span className="stat-label">principals would lose every path to {f.exposure.target} if fixed</span>
-                <ImpactBar cut={f.exposure.principals_cut} percent={f.exposure.percent_of_exposed} target={f.exposure.target} />
+                {f.exposure.principals_cut > 0 && (
+                  <ImpactBar cut={f.exposure.principals_cut} percent={f.exposure.percent_of_exposed} target={f.exposure.target} />
+                )}
               </div>
             )}
           </div>

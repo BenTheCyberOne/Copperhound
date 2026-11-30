@@ -6,6 +6,32 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
+More AD CS edges, cost tuning and CHQL cheapest paths.
+
+### Added
+
+- `ADCSESC5`: control of both a root CA object and the NTAuth store of a domain that uses certificate logon
+  lets a principal make its own CA trusted and forge logon certificates.
+- `ADCSESC15` (EKUwu, CVE-2024-49019) from version 1 templates with a supplied subject, drawn only when the
+  new ingest setting `esc15_unpatched_cas` is on (Admin → Server, CLI `--esc15-unpatched-cas`): the data cannot
+  show whether a CA is patched.
+- CHQL `cheapestPath(...)`, `stealthiestPath(...)` and `cost(p [, 'effort'|'stealth'])`, using the server's
+  path-cost overrides.
+- Admin → Server → **Path costs**: edit per-edge-kind costs for the least-effort and stealthiest searches.
+- Per-request session age: `session_max_age_days` on `POST /path`, `GET /tier0` and `GET /tier0/cheapest`, and
+  **Sessions seen in the last N days** in the Path tab.
+
+### Fixed
+
+- **path** in Cheapest routes to Tier Zero now opens that principal's cheapest path (Tier Zero target and the
+  chosen profile set) instead of a Path tab with no destination.
+- A path search from a Tier Zero object says the start is already Tier Zero.
+- Object pickers show "Searching…" instead of "No matches" while results load.
+- Card headings and text inside forms are no longer double-spaced.
+- Finding details no longer repeat "no principal loses its path" under a count of 0.
+
 ## [0.4.1] - 2026-11-17
 
 ### Fixed

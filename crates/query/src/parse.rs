@@ -555,6 +555,10 @@ impl<'s> Parser<'s> {
             PathFn::Shortest
         } else if self.is_kw("allShortestPaths") {
             PathFn::AllShortest
+        } else if self.is_kw("cheapestPath") {
+            PathFn::Cheapest(ch_engine::cost::Profile::Effort)
+        } else if self.is_kw("stealthiestPath") {
+            PathFn::Cheapest(ch_engine::cost::Profile::Stealth)
         } else {
             PathFn::None
         };
@@ -565,6 +569,15 @@ impl<'s> Parser<'s> {
             self.expect(Tok::RParen, "')' closing path function")?;
             if c.1.len() != 1 {
                 return Err(QueryError::at("shortestPath/allShortestPaths need exactly one relationship: (a)-[*]->(b)", pos));
+            }
+            if let PathFn::Cheapest(_) = func {
+                let r = &c.1[0];
+                if r.dir == Dir::Both {
+                    return Err(QueryError::at("cheapestPath/stealthiestPath need a directed relationship: (a)-[*]->(b)", r.pos));
+                }
+                if matches!(r.var_len, Some((min, max)) if min > 1 || max.is_some()) || r.var_len.is_none() {
+                    return Err(QueryError::at("cheapestPath/stealthiestPath take an unbounded length: -[*]-> or -[*1..]->", r.pos));
+                }
             }
             c
         } else {
@@ -1083,8 +1096,8 @@ impl<'s> Parser<'s> {
                     self.expect(Tok::RParen, "')'")?;
                     return Ok(Expr::Quant { q, var, list: Box::new(list), pred: Box::new(pred) });
                 }
-                if lower == "shortestpath" || lower == "allshortestpaths" {
-                    return Err(QueryError::at("shortestPath/allShortestPaths are only supported in MATCH patterns", pos));
+                if matches!(lower.as_str(), "shortestpath" | "allshortestpaths" | "cheapestpath" | "stealthiestpath") {
+                    return Err(QueryError::at("path functions (shortestPath, allShortestPaths, cheapestPath, stealthiestPath) are only supported in MATCH patterns", pos));
                 }
                 let distinct = self.eat_kw("DISTINCT");
                 let mut star = false;

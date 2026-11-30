@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, errorMessage } from "../api/client";
-import type { CostProfile, GraphResult } from "../api/types";
+import type { CostProfile, GraphResult, Node } from "../api/types";
 import { CategoryChecklist } from "../components/CategoryChecklist";
 import { NodePicker } from "../components/NodePicker";
 import { hopsOf, PathHops } from "../components/PathHops";
@@ -8,13 +8,15 @@ import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
 
 export function PathTab() {
-  const { pathFrom, pathTo, setPathFrom, setPathTo, loadResult, track } = useApp();
+  const { pathFrom, pathTo, setPathFrom, setPathTo, loadResult, track, pathRequest } = useApp();
   const { edgeKinds } = useCatalog();
   const [toTier0, setToTier0] = useState(false);
   const [allEdges, setAllEdges] = useState(false);
   const [allPaths, setAllPaths] = useState(false);
   const [network, setNetwork] = useState(false);
   const [mode, setMode] = useState<"hops" | CostProfile>("hops");
+  /** Ignore sessions older than this many days ("" = every session). */
+  const [sessionDays, setSessionDays] = useState("");
   const [hasConduits, setHasConduits] = useState(false);
   useEffect(() => {
     api.network().then(
@@ -38,29 +40,29 @@ export function PathTab() {
 
   const canRun = pathFrom !== null && (toTier0 || pathTo !== null) && !running;
 
-  const run = async (e?: FormEvent) => {
-    e?.preventDefault();
-    if (!pathFrom || (!toTier0 && !pathTo)) return;
+  const search = async (from: Node, to: Node | null, tier0: boolean, m: "hops" | CostProfile) => {
+    const net = network && hasConduits && m === "hops";
     setRunning(true);
     setStatus(null);
     try {
       // Object ids survive graph rebuilds; numeric ids do not.
       const res = await track(
         api.path({
-          from: pathFrom.objectid,
-          ...(toTier0 ? {} : { to: pathTo!.objectid }),
-          to_tier0: toTier0,
+          from: from.objectid,
+          ...(tier0 || !to ? {} : { to: to.objectid }),
+          to_tier0: tier0,
           exclude: [...exclude],
           all_edges: allEdges,
-          all: allPaths && !useNetwork && mode === "hops",
-          ...(useNetwork ? { network: true } : {}),
-          ...(mode !== "hops" ? { cost: mode } : {}),
+          all: allPaths && !net && m === "hops",
+          ...(net ? { network: true } : {}),
+          ...(m !== "hops" ? { cost: m } : {}),
+          ...(Number(sessionDays) > 0 ? { session_max_age_days: Math.round(Number(sessionDays)) } : {}),
         }),
       );
       const hops = hopsOf(res);
       if (hops.length === 0) {
         setResult(null);
-        setStatus({ text: useNetwork ? "No path the network conduits allow." : "No path found.", error: false });
+        setStatus({ text: net ? "No path the network conduits allow." : "No path found.", error: false });
         return;
       }
       setResult(res);
@@ -74,7 +76,9 @@ export function PathTab() {
           : res.network
             ? ` · network-feasible${route.length > 0 ? `: ${route.join(" → ")}` : ""}`
             : "";
-      setStatus({ text: `${hops.length} hop${hops.length === 1 ? "" : "s"}${extra} · ${res.elapsed_ms.toFixed(1)} ms`, error: false });
+      // A Tier Zero start still gets a path to another Tier Zero object; say so.
+      const already = tier0 && from.tier0 ? `${from.name || from.objectid} is already Tier Zero · ` : "";
+      setStatus({ text: `${already}${hops.length} hop${hops.length === 1 ? "" : "s"}${extra} · ${res.elapsed_ms.toFixed(1)} ms`, error: false });
       loadResult(res, { path: true });
     } catch (err) {
       setResult(null);
@@ -84,8 +88,27 @@ export function PathTab() {
     }
   };
 
+  const run = (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!pathFrom || (!toTier0 && !pathTo)) return;
+    void search(pathFrom, pathTo, toTier0, mode);
+  };
+
+  // A search handed over by another panel (e.g. Cheapest routes to Tier Zero).
+  const handled = useRef(0);
+  useEffect(() => {
+    if (!pathRequest || pathRequest.nonce === handled.current) return;
+    handled.current = pathRequest.nonce;
+    setPathFrom(pathRequest.from);
+    setPathTo(pathRequest.to ?? null);
+    setToTier0(!pathRequest.to);
+    setMode(pathRequest.mode);
+    void search(pathRequest.from, pathRequest.to ?? null, !pathRequest.to, pathRequest.mode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per request
+  }, [pathRequest]);
+
   return (
-    <form className="tab-body" onSubmit={(e) => void run(e)}>
+    <form className="tab-body" onSubmit={run}>
       <div className="field-label">From</div>
       <NodePicker label="Path start" value={pathFrom} onSelect={setPathFrom} onClear={() => setPathFrom(null)} />
 
@@ -121,6 +144,20 @@ export function PathTab() {
           Only paths the network allows
         </label>
       )}
+
+      <label className="toggle session-age" title="Sessions are dated from logon data and collection times; undated sessions always count">
+        Sessions seen in the last
+        <input
+          type="number"
+          min={1}
+          max={3650}
+          placeholder="all"
+          value={sessionDays}
+          onChange={(e) => setSessionDays(e.target.value)}
+          aria-label="Only sessions seen in the last N days"
+        />
+        days
+      </label>
 
       <details className="kind-filter">
         <summary>

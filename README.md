@@ -63,8 +63,8 @@ Computed in the background after every ingest:
   is **measured**: "fixing this removes N principals' paths to Tier Zero",
   computed by re-running the exposure analysis without its edges.
 - **NTLM relay** — coercion-and-relay paths to SMB, LDAP, LDAPS and AD CS
-  (ESC8 web enrollment, ESC11 RPC), modelled like BloodHound CE, plus ESC14 and
-  ESC16. The built-in LDAP collector can optionally probe SMB signing, DC LDAP
+  (ESC8 web enrollment, ESC11 RPC), modelled like BloodHound CE, plus ESC5
+  (rogue CA trust), ESC14, ESC15 (opt-in, for unpatched CAs) and ESC16. The built-in LDAP collector can optionally probe SMB signing, DC LDAP
   signing and AD CS web enrollment itself.
 - **Sessions from logon data** — where SharpHound cannot see sessions, upload
   Security event 4624 exports (`scripts/Export-CopperHoundLogons.ps1`) or Defender
@@ -72,7 +72,8 @@ Computed in the background after every ingest:
   seen; old ones can age out.
 - **Cost-aware paths** — besides the fewest hops, find the path that takes the
   least effort or is least likely to be noticed (session age counts), and rank
-  the principals with the cheapest route to Tier Zero.
+  the principals with the cheapest route to Tier Zero. Admins tune the costs in
+  the UI; CHQL has `cheapestPath()`, `stealthiestPath()` and `cost(p)`.
 - **What-if simulation** — remove any set of edges, edge kinds or nodes (or add
   targets) and see before/after exposure per kind, instantly.
 - **Remediation planner** — a dominator tree over every attack path finds the
@@ -213,6 +214,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details and the road
 
 Each version, in short; the details are in [CHANGELOG.md](CHANGELOG.md).
 
+- **0.5.0** (2026-11-30): more AD CS edges, cost tuning and CHQL cheapest paths.
+  - `ADCSESC5` (rogue CA trust through a root CA object and the NTAuth store)
+    and opt-in `ADCSESC15` for CAs without the November 2024 update.
+  - Path costs editable in Admin → Server; CHQL `cheapestPath()`,
+    `stealthiestPath()` and `cost(p)`; per-search session age.
+  - UI fixes from a bug sweep.
 - **0.4.1** (2026-11-17): bug fixes. The remediation planner no longer proposes
   Tier Zero objects as fixes, and Tier Zero objects no longer count as exposed in
   other zones; chart axes fixed for small values.

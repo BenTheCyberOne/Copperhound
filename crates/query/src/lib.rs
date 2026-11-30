@@ -164,22 +164,30 @@ pub const MAX_LIMIT: usize = 100_000;
 /// `COPPERHOUND_CHQL_PUSHDOWN=0` disables predicate pushdown (kill switch);
 /// `COPPERHOUND_VERIFY_PUSHDOWN=1` evaluates every pushed-down predicate both
 /// ways and panics on any difference (debugging / test runs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOptions {
     /// Answer single-variable node predicates from the property columns
     /// (`ch_store::Graph::filter`) once they are built.
     pub pushdown: bool,
     /// Cross-check every pushed predicate against CHQL's own evaluation.
     pub verify: bool,
+    /// Path cost overrides (the server's `path_costs.json`) for
+    /// `cheapestPath`, `stealthiestPath` and `cost()`; `None` = built-in costs.
+    pub costs: Option<std::sync::Arc<ch_engine::cost::CostOverrides>>,
 }
 
 impl Default for ExecOptions {
     fn default() -> Self {
         static ENV: std::sync::OnceLock<ExecOptions> = std::sync::OnceLock::new();
-        *ENV.get_or_init(|| {
+        ENV.get_or_init(|| {
             let flag = |k: &str| std::env::var(k).ok().map(|v| !matches!(v.trim(), "" | "0" | "false" | "off" | "no"));
-            ExecOptions { pushdown: flag("COPPERHOUND_CHQL_PUSHDOWN").unwrap_or(true), verify: flag("COPPERHOUND_VERIFY_PUSHDOWN").unwrap_or(false) }
+            ExecOptions {
+                pushdown: flag("COPPERHOUND_CHQL_PUSHDOWN").unwrap_or(true),
+                verify: flag("COPPERHOUND_VERIFY_PUSHDOWN").unwrap_or(false),
+                costs: None,
+            }
         })
+        .clone()
     }
 }
 

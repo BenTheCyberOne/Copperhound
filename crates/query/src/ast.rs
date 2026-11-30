@@ -71,6 +71,9 @@ pub enum PathFn {
     None,
     Shortest,
     AllShortest,
+    /// `cheapestPath` / `stealthiestPath`: least total cost under a profile
+    /// (`ch_engine::cost`), fewest hops among equal costs.
+    Cheapest(ch_engine::cost::Profile),
 }
 
 #[derive(Debug, Clone)]

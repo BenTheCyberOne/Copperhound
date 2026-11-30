@@ -577,6 +577,7 @@ function mockFixCommand(kind: string, s: MockNode, d: MockNode): string | null {
 /** Mock shared kind styles. */
 let mockKindStyles: Record<string, KindStyle> = { Domain: { icon: "🏰" } };
 let mockNetwork: NetworkConfig | null = null;
+let pathCostOverrides: { effort: Record<string, number>; stealth: Record<string, number> } = { effort: {}, stealth: {} };
 
 /** Mock LDAP collection targets. */
 let mockLdap: Record<string, unknown>[] = [];
@@ -856,7 +857,7 @@ function routePublic(req: ApiRequest): ApiResponse {
     return ok({
       status: "ok",
       graph_loaded: true,
-      version: "0.4.1-mock",
+      version: "0.5.0-mock",
       generation: state.generation,
       limits: LIMITS,
       snapshot_id: state.snapshotId,
@@ -966,6 +967,19 @@ function routeData(req: ApiRequest, who: Principal): ApiResponse {
       elapsed_ms: 3,
       generation: state.generation,
     });
+  }
+  if (p === "/path-costs") {
+    if (method === "PUT") {
+      const o = (body ?? {}) as { effort?: Record<string, number>; stealth?: Record<string, number> };
+      pathCostOverrides = { effort: o.effort ?? {}, stealth: o.stealth ?? {} };
+      return ok({ overrides: pathCostOverrides });
+    }
+    if (method === "GET") {
+      // Demo defaults: membership is free, everything else costs 2 (effort) / 3 (stealth).
+      const kinds = edgeKinds().filter((k) => k.traversable).map((k) => k.name);
+      const table = (n: number) => Object.fromEntries(kinds.map((k) => [k, k === "MemberOf" ? 0 : n]));
+      return ok({ overrides: pathCostOverrides, defaults: { effort: table(2), stealth: table(3) }, default_custom: 2, max: 1000 });
+    }
   }
   if (method === "GET" && p === "/edges/session") {
     // Demo data: every session was last seen by Defender XDR two days ago.

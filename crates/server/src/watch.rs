@@ -74,11 +74,19 @@ pub struct IngestSettings {
     /// Drop sessions last seen more than this many days before the newest
     /// time in the input (0 = no limit). Sessions with no known time stay.
     pub session_max_age_days: u64,
+    /// Assume enterprise CAs lack the November 2024 update (CVE-2024-49019):
+    /// draw `ADCSESC15` edges.
+    pub esc15_unpatched_cas: bool,
 }
 
 impl Default for IngestSettings {
     fn default() -> Self {
-        IngestSettings { merge_policy: ch_ingest::MergePolicy::Newest, session_window_hours: 0, session_max_age_days: 0 }
+        IngestSettings {
+            merge_policy: ch_ingest::MergePolicy::Newest,
+            session_window_hours: 0,
+            session_max_age_days: 0,
+            esc15_unpatched_cas: false,
+        }
     }
 }
 
@@ -88,6 +96,7 @@ impl IngestSettings {
             merge_policy: self.merge_policy,
             session_window_secs: self.session_window_hours.saturating_mul(3600),
             session_max_age_secs: self.session_max_age_days.saturating_mul(86_400),
+            esc15_unpatched_cas: self.esc15_unpatched_cas,
             ..Default::default()
         }
     }

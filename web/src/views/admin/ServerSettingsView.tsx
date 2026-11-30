@@ -10,6 +10,7 @@ import { when } from "../../util/format";
 import { BackupPanel } from "./BackupPanel";
 import { KindStylesPanel } from "./KindStylesPanel";
 import { NetworkPanel } from "./NetworkPanel";
+import { PathCostsPanel } from "./PathCostsPanel";
 
 const POLL_MS = 10_000;
 
@@ -62,7 +63,7 @@ function WatchStatusPanel({ data }: { data: SettingsResponse }) {
 }
 
 const DEFAULT_ANALYSIS: AnalysisSettings = { unified_tier0: true };
-const DEFAULT_INGEST: IngestSettings = { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0 };
+const DEFAULT_INGEST: IngestSettings = { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0, esc15_unpatched_cas: false };
 
 /**
  * PUT /settings replaces the whole object and omitted sections reset to their defaults,
@@ -234,6 +235,19 @@ function IngestPanel({ data, onSaved }: { data: SettingsResponse; onSaved: (r: S
       <span className="muted small-text">
         Drop sessions last seen more than N days before the newest time in the uploaded data (collection times and logon
         times), so old logons stop counting as attack paths. 0 keeps every session; sessions with no known time are kept.
+      </span>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={form.esc15_unpatched_cas ?? false}
+          onChange={(e) => setForm((f) => ({ ...f, esc15_unpatched_cas: e.target.checked }))}
+        />
+        CAs lack the November 2024 update (ESC15)
+      </label>
+      <span className="muted small-text">
+        Version 1 templates that let the requester supply the subject become <code>ADCSESC15</code> attack paths on CAs without the
+        CVE-2024-49019 fix. Collected data cannot show whether a CA is patched, so this is off by default; the{" "}
+        <em>Schema v1 templates with a supplied subject</em> finding lists the templates either way.
       </span>
       <p className="notice">
         <span>
@@ -409,6 +423,7 @@ export function ServerSettingsView() {
             <WatchStatusPanel data={data} />
             <BackupPanel />
             <KindStylesPanel />
+            <PathCostsPanel />
             <NetworkPanel />
           </div>
         </div>

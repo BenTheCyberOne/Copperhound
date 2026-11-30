@@ -38,10 +38,15 @@ const ROOT: u32 = u32::MAX;
 /// Off: an edge between an AD object and an Entra/Azure object is never
 /// followed, so each realm's principals are measured only against that
 /// realm's Tier Zero.
+///
+/// **Session age** (optional, [`EdgeFilter::session_max_age`]): `HasSession`
+/// edges last seen too long before the newest session time are not followed.
 #[derive(Clone, Debug)]
 pub struct EdgeFilter {
     allow: Vec<bool>,
     unified: bool,
+    /// `(HasSession kind, earliest last_seen kept)`.
+    sessions: Option<(u16, i64)>,
 }
 
 impl EdgeFilter {
@@ -52,18 +57,21 @@ impl EdgeFilter {
                 .map(|k| g.is_traversable(k as u16))
                 .collect(),
             unified: true,
+            sessions: None,
         }
     }
     pub fn all(g: &Graph) -> Self {
         Self {
             allow: vec![true; g.edge_kind_count()],
             unified: true,
+            sessions: None,
         }
     }
     pub fn none(g: &Graph) -> Self {
         Self {
             allow: vec![false; g.edge_kind_count()],
             unified: true,
+            sessions: None,
         }
     }
     /// Set the unified Tier Zero switch (see the type docs).
@@ -74,10 +82,30 @@ impl EdgeFilter {
     pub fn is_unified(&self) -> bool {
         self.unified
     }
+    /// Stop following `HasSession` edges last seen more than `days` days
+    /// before the newest session time in the graph (the same reference as the
+    /// ingest-time `session_max_age_days`). Sessions with no known time are
+    /// kept. Applies through [`EdgeFilter::permits`].
+    pub fn session_max_age(mut self, g: &Graph, days: u64) -> Self {
+        let newest = g.sessions().iter().map(|m| m.last_seen).max().unwrap_or(0);
+        self.sessions = (newest > 0)
+            .then(|| (ch_model::ek::HAS_SESSION, newest.saturating_sub(days.min(100_000) as i64 * 86_400)));
+        self
+    }
     /// Whether the edge `src -kind-> dst` may be followed.
     #[inline]
     pub fn permits(&self, g: &Graph, src: u32, dst: u32, k: u16) -> bool {
-        self.allows(k) && (self.unified || g.kind(src).is_azure() == g.kind(dst).is_azure())
+        self.allows(k) && (self.unified || g.kind(src).is_azure() == g.kind(dst).is_azure()) && self.session_ok(g, src, dst, k)
+    }
+    #[inline]
+    fn session_ok(&self, g: &Graph, src: u32, dst: u32, k: u16) -> bool {
+        match self.sessions {
+            Some((hs, min)) if k == hs => match g.session(src, dst) {
+                Some(m) => m.last_seen <= 0 || m.last_seen >= min,
+                None => true,
+            },
+            _ => true,
+        }
     }
     pub fn set(&mut self, g: &Graph, name: &str, allowed: bool) -> Result<()> {
         let k = g

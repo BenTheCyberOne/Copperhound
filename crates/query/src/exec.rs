@@ -75,9 +75,21 @@ pub(crate) struct Ctx<'g> {
     pub pushdown: bool,
     /// Also evaluate every pushed predicate the CHQL way; panic on mismatch.
     pub verify: bool,
+    /// Path cost overrides for `cheapestPath`, `stealthiestPath` and `cost()`.
+    costs: Arc<ch_engine::cost::CostOverrides>,
+    /// Cost models by profile (effort, stealth), built on first use.
+    models: [OnceLock<ch_engine::cost::CostModel>; 2],
 }
 
 impl Ctx<'_> {
+    pub(crate) fn cost_model(&self, p: ch_engine::cost::Profile) -> &ch_engine::cost::CostModel {
+        let i = match p {
+            ch_engine::cost::Profile::Effort => 0,
+            ch_engine::cost::Profile::Stealth => 1,
+        };
+        self.models[i].get_or_init(|| ch_engine::cost::CostModel::new(self.g, p, &self.costs))
+    }
+
     #[inline]
     fn hit(&self) -> bool {
         self.cancel.hit()
@@ -1149,7 +1161,11 @@ impl<'a, 'g> Walker<'a, 'g> {
             return go;
         }
         let mut go = true;
-        shortest_paths(self.cx, r, &a, &b, &mut |nodes, edges| {
+        let search = |cx: &Ctx, a: &[u32], b: &[u32], f: &mut dyn FnMut(Vec<u32>, Vec<E>) -> bool| match p.func {
+            PathFn::Cheapest(profile) => cheapest_paths(cx, r, a, b, profile, f),
+            _ => shortest_paths(cx, r, a, b, f),
+        };
+        search(self.cx, &a, &b, &mut |nodes, edges| {
             if !b0 {
                 row[s0] = Val::Node(nodes[0]);
             }
@@ -1408,6 +1424,58 @@ fn shortest_paths(cx: &Ctx, r: &RelPlan, a: &[u32], b: &[u32], f: &mut dyn FnMut
         }
         if !f(nodes, edges) {
             return;
+        }
+    }
+}
+
+/// One cheapest path (`ch_engine::cost::cheapest_path`) per start node in `a`
+/// to the cheapest-to-reach node of `b`. A start that is itself in `b` gets a
+/// path to another node of `b`, as with [`shortest_paths`]. Lengths are
+/// unbounded (the parser rejects an upper bound or a minimum above 1).
+fn cheapest_paths(cx: &Ctx, r: &RelPlan, a: &[u32], b: &[u32], profile: ch_engine::cost::Profile, f: &mut dyn FnMut(Vec<u32>, Vec<E>) -> bool) {
+    let (min, _) = r.var_len.unwrap_or((1, None));
+    let g = cx.g;
+    let model = cx.cost_model(profile);
+    let bset: AHashSet<u32> = b.iter().copied().collect();
+    // Starts with no path at all are skipped without a search of their own.
+    let reach = (a.len() > 64).then(|| match r.dir {
+        Dir::Out => ch_engine::cost::cost_to_targets(g, b, &r.allow, model),
+        _ => Vec::new(),
+    });
+    for &s in a {
+        if cx.hit() {
+            return;
+        }
+        if let Some(d) = reach.as_ref().filter(|d| !d.is_empty()) {
+            if d[s as usize] == u64::MAX && !bset.contains(&s) {
+                continue;
+            }
+        }
+        let targets: Vec<u32> = if bset.contains(&s) { b.iter().copied().filter(|&t| t != s).collect() } else { b.to_vec() };
+        if targets.is_empty() {
+            continue;
+        }
+        let found = match r.dir {
+            Dir::Out => ch_engine::cost::cheapest_path(g, &[s], &targets, &r.allow, model).map(|p| {
+                let edges: Vec<E> = p.nodes.windows(2).zip(&p.kinds).map(|(w, &k)| (w[0], w[1], k)).collect();
+                (p.nodes, edges)
+            }),
+            // (s)<-[*]-(t): the path runs from a target to s.
+            _ => ch_engine::cost::cheapest_path(g, &targets, &[s], &r.allow, model).map(|p| {
+                let mut edges: Vec<E> = p.nodes.windows(2).zip(&p.kinds).map(|(w, &k)| (w[0], w[1], k)).collect();
+                let mut nodes = p.nodes;
+                nodes.reverse();
+                edges.reverse();
+                (nodes, edges)
+            }),
+        };
+        if let Some((nodes, edges)) = found {
+            if (edges.len() as u32) < min {
+                continue;
+            }
+            if !f(nodes, edges) {
+                return;
+            }
         }
     }
 }
@@ -2227,6 +2295,8 @@ pub(crate) fn execute(g: &Graph, q: &Query, default_limit: usize, cap: usize, ca
         subgraph_cap: limit,
         pushdown: opts.pushdown,
         verify: opts.verify,
+        costs: opts.costs.clone().unwrap_or_default(),
+        models: [OnceLock::new(), OnceLock::new()],
     };
     let mut all_rows: Vec<Row> = Vec::new();
     let mut proj: Option<(Vec<String>, Vec<bool>)> = None;

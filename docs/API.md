@@ -358,6 +358,7 @@ Background: [DATA.md](DATA.md#importing-multiple-dumps); rules: docs/ARCHITECTUR
 | `merge_policy` | `"newest"` | `"newest"`: per object the newest collection's record wins and edges it supersedes are dropped. `"union"`: plain union of all sources. |
 | `session_window_hours` | `0` | `newest` only: also keep `HasSession` edges from collections up to N hours older than a computer's newest session data. 0–8760. |
 | `session_max_age_days` | `0` | Drop sessions last seen more than N days before the newest time in the input (collection and logon times). 0 = no limit; sessions with no known time stay. 0–3650. |
+| `esc15_unpatched_cas` | `false` | Assume enterprise CAs lack the November 2024 update (CVE-2024-49019) and draw `ADCSESC15` edges from version 1 templates with a supplied subject. The data cannot show whether a CA is patched. |
 
 Applies to the next ingest job (`POST /ingest` or the watch folder).
 
@@ -530,7 +531,7 @@ to 30 days +3, older +6, unknown +2.
   traversable kinds).
 - `PUT /path-costs` (admin) `{"effort": {"AdminTo": 2}, "stealth": {"GenericAll": 4}}` replaces the
   overrides (costs 0–1000; stored in `<data>/path_costs.json`, included in backups).
-- `GET /tier0/cheapest?profile=effort&limit=50` → the users, computers and Entra principals outside Tier Zero
+- `GET /tier0/cheapest?profile=effort&limit=50[&session_max_age_days=N]` → the users, computers and Entra principals outside Tier Zero
   with the cheapest path to it: `{"profile", "items": [{"node": Node, "cost"}], "reachable", "by_cost":
   [{"cost", "count"}], "session_reference", "elapsed_ms", "generation"}`, ordered by cost then name. One
   reverse Dijkstra over the whole graph (about 1 s at 2.5M objects).
@@ -551,6 +552,9 @@ to 30 days +3, older +6, unknown +2.
 - With `"cost": "effort"` or `"stealth"` the path is the cheapest by [edge cost](#path-costs) rather than
   the fewest hops, and the result adds `cost` = `{"profile", "total", "hop_costs": [..]}` (one cost per hop).
   Not combined with `all` or `network`.
+- `"session_max_age_days": N` (N > 0) ignores `HasSession` edges last seen more than N days before the
+  newest session time in the graph; sessions with no known time are still followed. Works with every
+  mode (hops, cost, all, network).
 - With `"all": true` (all shortest paths) the result holds every shortest path as one subgraph (up to
   2,000 relationships; `truncated` when capped), `paths`/`hops` give one of them, and `all_paths` =
   `{"length", "nodes", "edges", "truncated"}` (`nodes` / `edges` are counts).
@@ -667,7 +671,9 @@ Analysis runs in the background after a graph is installed; dependent endpoints 
 ### Tier Zero exposure and choke points
 
 `GET /tier0?top=25` → Tier0Report (cached until the graph or marks change; changing
-`analysis.unified_tier0` also drops the cache).
+`analysis.unified_tier0` also drops the cache). `&session_max_age_days=N` ignores sessions last seen more
+than N days before the newest session time; that report is computed on each request (not cached) and
+carries `"session_max_age_days": N`.
 
 **Tier0Report**
 ```json
@@ -1108,7 +1114,7 @@ At sign-in, send the code as `otp` to `POST /login` (see [Authentication](#authe
 
 ### Settings and watch folder (admin)
 
-- `GET /settings` → `{"settings":{"watch":{"enabled","dir","mode","settle_seconds","archive","keep_archives"},"analysis":{"unified_tier0":true},"ingest":{"merge_policy":"newest","session_window_hours":0,"session_max_age_days":0}},"watch_dir_resolved","watch_status":{"last_scan","last_import","last_job","imported_files","pending":[],"last_error"}}`
+- `GET /settings` → `{"settings":{"watch":{"enabled","dir","mode","settle_seconds","archive","keep_archives"},"analysis":{"unified_tier0":true},"ingest":{"merge_policy":"newest","session_window_hours":0,"session_max_age_days":0,"esc15_unpatched_cas":false}},"watch_dir_resolved","watch_status":{"last_scan","last_import","last_job","imported_files","pending":[],"last_error"}}`
 - `PUT /settings` with the `settings` object. Omitted fields take their defaults.
 - `analysis.unified_tier0` (default `true`): AD and Entra ID Tier Zero form one target set and `/tier0` and
   `/path` follow edges across the hybrid boundary (`SyncedTo*`, `SeamlessSSO`, `EntraConnectCredentials`).

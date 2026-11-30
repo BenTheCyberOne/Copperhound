@@ -7,8 +7,8 @@ use ch_query::{run_opts, Cancel, ExecOptions, QueryResult, MAX_LIMIT};
 use ch_store::Graph;
 use std::time::Duration;
 
-pub const OFF: ExecOptions = ExecOptions { pushdown: false, verify: false };
-pub const ON: ExecOptions = ExecOptions { pushdown: true, verify: true };
+pub const OFF: ExecOptions = ExecOptions { pushdown: false, verify: false, costs: None };
+pub const ON: ExecOptions = ExecOptions { pushdown: true, verify: true, costs: None };
 
 /// Result as a canonical, order-insensitive value: columns, the multiset of
 /// rows, node / edge / path sets and the truncation flag.

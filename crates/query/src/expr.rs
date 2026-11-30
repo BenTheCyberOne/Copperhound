@@ -62,6 +62,8 @@ pub(crate) enum Func {
     IsEmpty,
     Datetime,
     Timestamp,
+    /// `cost(path [, 'effort' | 'stealth'])`: total path cost (`ch_engine::cost`).
+    Cost,
 }
 
 fn func_of(name: &str) -> Option<(Func, usize, usize)> {
@@ -72,6 +74,7 @@ fn func_of(name: &str) -> Option<(Func, usize, usize)> {
         "coalesce" => (Coalesce, 1, 64),
         "size" => (Size, 1, 1),
         "length" => (Length, 1, 1),
+        "cost" => (Cost, 1, 2),
         "type" => (Type, 1, 1),
         "labels" => (Labels, 1, 1),
         "id" => (Id, 1, 1),
@@ -661,6 +664,25 @@ impl CExpr {
                 Val::Map(m) => Val::Num(m.len() as f64),
                 _ => Val::Null,
             },
+            Func::Cost => {
+                let profile = match av.get(1) {
+                    None => Some(ch_engine::cost::Profile::Effort),
+                    Some(v) => as_str(v).and_then(ch_engine::cost::Profile::parse),
+                };
+                let edges: &[crate::value::E] = match &a0 {
+                    Val::Path(p) => &p.edges,
+                    Val::Edges(es) => es,
+                    Val::Edge(e) => std::slice::from_ref(e),
+                    _ => return Val::Null,
+                };
+                match profile {
+                    Some(p) => {
+                        let m = env.cx.cost_model(p);
+                        Val::Num(edges.iter().map(|&(s, d, k)| m.cost(g, s, d, k) as f64).sum())
+                    }
+                    None => Val::Null,
+                }
+            }
             Func::IsEmpty => match &a0 {
                 Val::Str(s) => Val::Bool(s.is_empty()),
                 Val::List(v) => Val::Bool(v.is_empty()),

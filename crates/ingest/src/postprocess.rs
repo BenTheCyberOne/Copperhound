@@ -15,16 +15,24 @@ use ch_model::{ek, NodeKind};
 use ch_store::{Edge, Graph};
 use std::sync::Arc;
 
-pub type Pass = fn(&Graph) -> Vec<Edge>;
+/// Assumptions the passes cannot read from the data.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PassOptions {
+    /// Enterprise CAs lack the November 2024 update (CVE-2024-49019), so
+    /// version 1 templates with a supplied subject give `ADCSESC15` edges.
+    pub esc15_unpatched_cas: bool,
+}
+
+pub type Pass = fn(&Graph, &PassOptions) -> Vec<Edge>;
 
 /// Registered passes, run in order.
 pub const PASSES: &[(&str, Pass)] = &[
-    ("repl", repl::pass),
-    ("ad", ad::pass),
+    ("repl", |g, _| repl::pass(g)),
+    ("ad", |g, _| ad::pass(g)),
     ("adcs", adcs::pass),
-    ("ntlm", ntlm::pass),
-    ("azure", azure::pass),
-    ("hybrid", hybrid::pass),
+    ("ntlm", |g, _| ntlm::pass(g)),
+    ("azure", |g, _| azure::pass(g)),
+    ("hybrid", |g, _| hybrid::pass(g)),
 ];
 
 /// Nodes that post-processing tags Tier Zero once derived edges exist:

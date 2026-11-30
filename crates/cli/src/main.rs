@@ -63,6 +63,10 @@ enum Cmd {
         /// time in the input (0 = no limit).
         #[arg(long, default_value_t = 0)]
         session_max_age_days: u64,
+        /// Assume enterprise CAs lack the November 2024 update
+        /// (CVE-2024-49019) and draw ADCSESC15 edges.
+        #[arg(long)]
+        esc15_unpatched_cas: bool,
     },
     /// Run a CHQL query, printing JSON.
     Query {
@@ -266,6 +270,7 @@ fn main() -> Result<()> {
             merge,
             session_window_hours,
             session_max_age_days,
+            esc15_unpatched_cas,
         } => {
             let opts = ch_ingest::IngestOptions {
                 temp_dir: temp,
@@ -273,6 +278,7 @@ fn main() -> Result<()> {
                 merge_policy: if merge == "union" { ch_ingest::MergePolicy::Union } else { ch_ingest::MergePolicy::Newest },
                 session_window_secs: session_window_hours.saturating_mul(3600),
                 session_max_age_secs: session_max_age_days.saturating_mul(86_400),
+                esc15_unpatched_cas,
                 ..Default::default()
             };
             ingest(&inputs, &out, &opts)

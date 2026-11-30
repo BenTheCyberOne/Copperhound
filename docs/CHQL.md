@@ -54,7 +54,7 @@ projection   = [ "DISTINCT" ] ( "*" [ "," items ] | items )
                [ "SKIP" int ] [ "LIMIT" int ] ;
 items        = expr [ "AS" ident ] { "," expr [ "AS" ident ] } ;
 
-pattern      = [ ident "=" ] ( ( "shortestPath" | "allShortestPaths" ) "(" chain ")" | chain ) ;
+pattern      = [ ident "=" ] ( ( "shortestPath" | "allShortestPaths" | "cheapestPath" | "stealthiestPath" ) "(" chain ")" | chain ) ;
 chain        = node { rel node } ;
 node         = "(" [ ident ] { ":" label { "|" [ ":" ] label } } [ "{" key ":" expr { "," key ":" expr } "}" ] ")" ;
 rel          = ( "-" | "<-" ) [ "[" [ ident ] [ ":" type { "|" [ ":" ] type } ] [ "*" [ int ] [ ".." [ int ] ] ] "]" ] ( "->" | "-" ) ;
@@ -96,6 +96,7 @@ Strings use `'…'` or `"…"` with `\n \t \r \\ \' \"` escapes; regex escapes s
 | `p = (a)-[:X]->(b)` | path variable over any pattern |
 | `p = shortestPath((a)-[*1..]->(b))` | one shortest path per start node |
 | `p = allShortestPaths((a)-[*1..]->(b))` | union of all shortest paths (one subgraph) |
+| `p = cheapestPath((a)-[*1..]->(b))`, `stealthiestPath(…)` | one least-cost path per start node (effort / stealth costs) |
 
 Relationship type rules:
 
@@ -124,6 +125,12 @@ Relationship type rules:
   clauses) returns the shortest path for that pair. With a set of end nodes it
   returns, for each start node, a shortest path to the *nearest* end node (one row
   per start node). Undirected and bounded (`*1..4`) forms are supported.
+* **cheapestPath** / **stealthiestPath** return, for each start node, the path to
+  the end node that is cheapest to reach under the *effort* / *stealth* cost
+  profile (the Path tab's "Least effort" / "Stealthiest"; costs per edge kind, a
+  session-age penalty on `HasSession`, and the server's path-cost overrides).
+  Among equal costs the fewer hops win. The relationship must be directed and
+  unbounded (`-[*]->`, `-[*1..]->`, `<-[*]-`); `cost(p)` gives the total.
 * **allShortestPaths** returns one row whose path value is the union of every
   shortest path from each start node to its nearest end node (rendered as a
   subgraph; `nodes(p)` / `relationships(p)` work on it).
@@ -173,7 +180,7 @@ other `r.*` are `null`. A variable-length `r` is a list of relationships.
 | Strings | `toLower`/`lower`, `toUpper`/`upper`, `trim`, `ltrim`, `rtrim`, `split`, `substring`, `replace`, `left`, `right`, `reverse`, `toString` |
 | Conversion | `toInteger`/`toInt`, `toFloat`, `toBoolean` (and `…OrNull` aliases), `coalesce` |
 | Lists | `size`, `head`, `last`, `tail`, `reverse`, `range`, `isEmpty`, `[x IN l WHERE … \| …]`, `l[i]`, `l[a..b]`, `any/all/none/single(x IN l WHERE …)` |
-| Graph | `id`, `elementId`, `labels`, `type`, `nodes`, `relationships`/`rels`, `startNode`, `endNode`, `length`, `keys`, `properties`, `exists(n.prop)`, `exists((a)-->(b))`, `size((a)-->(b))` (match count) |
+| Graph | `id`, `elementId`, `labels`, `type`, `nodes`, `relationships`/`rels`, `startNode`, `endNode`, `length`, `keys`, `properties`, `exists(n.prop)`, `exists((a)-->(b))`, `size((a)-->(b))` (match count), `cost(p)` / `cost(p, 'stealth')` (path or relationship-list cost; default profile `effort`) |
 | Numbers | `abs`, `round`, `floor`, `ceil`, `sqrt`, `sign` |
 | Time | `datetime().epochseconds` / `.epochmillis`, `timestamp()`, `now()`, `days_ago(n)` (epoch seconds `n` days ago) |
 
@@ -224,6 +231,7 @@ relationship type / label), a byte `position` into the query text.
 | `UNION` / `UNION ALL` | ✅ |
 | Undirected `-[r:A\|B]-`, variable length `*min..max` in all directions | ✅ reachability semantics |
 | `shortestPath` / `allShortestPaths` | ✅ one path per start / union subgraph (see Semantics) |
+| `cheapestPath` / `stealthiestPath`, `cost(p)` | CopperHound extension (no Cypher equivalent) |
 | List comprehension, `any/all/none/single`, `CASE`, list index/slice | ✅ |
 | Legacy `size((pattern))` | ✅ counts matches |
 | String, list, numeric, conversion, graph functions | ✅ common set (table above) |

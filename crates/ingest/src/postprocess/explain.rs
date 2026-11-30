@@ -42,6 +42,8 @@ pub const COMPOSITE_KINDS: &[&str] = &[
     "ADCSESC10b",
     "ADCSESC13",
     "ADCSESC16",
+    "ADCSESC5",
+    "ADCSESC15",
     "CoerceAndRelayNTLMToSMB",
     "CoerceAndRelayNTLMToLDAP",
     "CoerceAndRelayNTLMToLDAPS",
@@ -705,6 +707,14 @@ impl<'g> B<'g> {
                         self.template_facts(t, &["schannelauthenticationenabled", "requiresmanagerapproval"]);
                         self.dc_fact(d, true);
                     }
+                    "ADCSESC15" => {
+                        let msg = format!(
+                            "{} is assumed to lack the November 2024 update (CVE-2024-49019, ingest setting): a version 1 template takes application policies from the request.",
+                            self.name(e)
+                        );
+                        self.note(msg);
+                        self.template_facts(t, &["schemaversion", "enrolleesuppliessubject", "requiresmanagerapproval", "authenticationenabled"]);
+                    }
                     "ADCSESC16" => {
                         self.ca_san_fact(e);
                         let msg = format!(
@@ -801,6 +811,22 @@ impl<'g> B<'g> {
                 };
                 self.note(msg);
                 self.template_facts(t, &["requiresmanagerapproval", "authenticationenabled", "schemaversion", "authorizedsignatures"]);
+            }
+            Why::Esc5 { root, store, e } => {
+                let rights = ["GenericAll", "GenericWrite", "Owns", "WriteOwner", "WriteDacl"];
+                self.holds(s, root, &rights);
+                self.holds(s, store, &rights);
+                self.require_edge(root, d, "RootCAFor");
+                self.require_edge(store, d, "NTAuthStoreFor");
+                // Certificate logon needs a CA the domain already trusts (DCs hold KDC certificates).
+                self.ca_chain(e, d);
+                let msg = format!(
+                    "Write access to {} and {} lets the source add a CA certificate of its own to both, then forge a logon certificate for any user of {}.",
+                    self.name(root),
+                    self.name(store),
+                    self.name(d)
+                );
+                self.note(msg);
             }
             Why::Esc3 { e, ct1, ct2, eca1, agents } => {
                 self.template_enroll(s, ct1);

@@ -31,14 +31,23 @@ pub struct AuditEntry {
 pub struct Audit {
     path: PathBuf,
     file: Mutex<Option<File>>,
+    /// SIEM export (set once at startup).
+    siem: std::sync::OnceLock<std::sync::Arc<crate::siem::Siem>>,
 }
 
 impl Audit {
     pub fn new(path: PathBuf) -> Audit {
-        Audit { path, file: Mutex::new(None) }
+        Audit { path, file: Mutex::new(None), siem: std::sync::OnceLock::new() }
+    }
+
+    pub fn attach_siem(&self, s: std::sync::Arc<crate::siem::Siem>) {
+        let _ = self.siem.set(s);
     }
 
     pub fn record(&self, e: AuditEntry) {
+        if let Some(s) = self.siem.get() {
+            crate::siem::audit_event(s, &e);
+        }
         if self.path.as_os_str().is_empty() {
             return;
         }

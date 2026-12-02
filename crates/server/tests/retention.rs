@@ -79,6 +79,10 @@ async fn retention_preview_and_run() {
     std::fs::write(data.join("audit.1.jsonl"), format!("{}\n{}\n", line(ts(800)), line(ts(500)))).unwrap();
     std::fs::write(data.join("audit.jsonl"), format!("{}\nnot json\n{}\n", line(ts(400)), line(ts(1)))).unwrap();
     std::fs::write(data.join("alerts.jsonl"), format!("{}\n{}\n", json!({"ts": ts(800)}), json!({"ts": ts(3)}))).unwrap();
+    // SIEM export queue: two old events, one recent.
+    std::fs::create_dir_all(data.join("siem")).unwrap();
+    let ev = |seq: u64, t: String| format!("{{\"seq\":{seq},\"id\":\"i-{seq}\",\"ts\":\"{t}\",\"kind\":\"audit\",\"action\":\"a\",\"severity\":\"info\",\"message\":\"m\",\"data\":null}}");
+    std::fs::write(data.join("siem").join("events.jsonl"), format!("{}\n{}\n{}\n", ev(1, ts(900)), ev(2, ts(460)), ev(3, ts(5)))).unwrap();
 
     std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
     let (st, _) = AppState::new(data.clone(), None).unwrap();
@@ -90,7 +94,7 @@ async fn retention_preview_and_run() {
     // Nothing is removed by default.
     let (s, v) = call(&app, "GET", "/api/v1/retention", a, Value::Null).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["would_remove"], json!({"snapshots": [], "archives": [], "uploads": [], "audit_entries": 0, "alert_entries": 0}));
+    assert_eq!(v["would_remove"], json!({"snapshots": [], "archives": [], "uploads": [], "audit_entries": 0, "alert_entries": 0, "siem_events": 0}));
 
     // Limits.
     let (_, cur) = call(&app, "GET", "/api/v1/settings", a, Value::Null).await;
@@ -108,7 +112,7 @@ async fn retention_preview_and_run() {
     assert_eq!(names(&w["snapshots"]), ["g-old"]);
     assert_eq!(names(&w["archives"]), ["2020-01-02T03-04-05Z"]);
     assert_eq!(names(&w["uploads"]), ["stale.json"]);
-    assert_eq!((w["audit_entries"].as_u64(), w["alert_entries"].as_u64()), (Some(2), Some(1)));
+    assert_eq!((w["audit_entries"].as_u64(), w["alert_entries"].as_u64(), w["siem_events"].as_u64()), (Some(2), Some(1), Some(2)));
     assert!(data.join("uploads").join("stale.json").exists() && data.join("snapshots").join("g-old.json").exists());
     let alerts_before = std::fs::read_to_string(data.join("alerts.jsonl")).unwrap();
     let (_, again) = call(&app, "GET", "/api/v1/retention", a, Value::Null).await;
@@ -144,6 +148,8 @@ async fn retention_preview_and_run() {
     assert!(audit.contains("\"retention\""), "the run is audited: {audit}");
     let alerts = std::fs::read_to_string(data.join("alerts.jsonl")).unwrap();
     assert_eq!(alerts.lines().count(), 1);
+    let siem = std::fs::read_to_string(data.join("siem").join("events.jsonl")).unwrap();
+    assert_eq!(siem.lines().map(|l| &l[..8]).collect::<Vec<_>>(), ["{\"seq\":3"], "{siem}");
     // The audit log still works after its file was replaced.
     let (_, entries) = call(&app, "GET", "/api/v1/audit?limit=500", a, Value::Null).await;
     assert!(entries["entries"].as_array().unwrap().iter().any(|e| e["action"] == "retention"));

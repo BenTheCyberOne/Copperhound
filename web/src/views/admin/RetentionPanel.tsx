@@ -12,7 +12,7 @@ const FIELDS: { key: keyof RetentionSettings; label: string; help: string }[] = 
   { key: "history_days", label: "Posture history", help: "Snapshots and the finding details behind trends. The latest is always kept." },
   { key: "archive_days", label: "Archived uploads", help: "Older collections the watch folder replaced." },
   { key: "uploads_days", label: "Uploads", help: "Collector files not updated for this long. Their data leaves the graph at once." },
-  { key: "audit_days", label: "Audit log and alerts", help: "Audit entries and fired alerts." },
+  { key: "audit_days", label: "Audit log and alerts", help: "Audit entries, fired alerts and the SIEM export queue." },
 ];
 
 function summary(r: RetentionReport): string {
@@ -22,6 +22,7 @@ function summary(r: RetentionReport): string {
     [r.uploads.length, "upload", "uploads"],
     [r.audit_entries, "audit entry", "audit entries"],
     [r.alert_entries, "alert", "alerts"],
+    [r.siem_events ?? 0, "SIEM event", "SIEM events"],
   ];
   const text = parts.filter(([n]) => n > 0).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
   return text.length ? text.join(", ") : "nothing";

@@ -35,6 +35,10 @@ import {
   type TicketRecord,
   type TicketTarget,
   type TicketTargetIn,
+  type SiemConfig,
+  type SiemDest,
+  type SiemDestIn,
+  type SiemStatus,
   type CollectorKind,
   type NewCollectorResponse,
   type SamlConfig,
@@ -567,6 +571,25 @@ let mockTicketTargets: TicketTarget[] = [
 ];
 const mockTickets: TicketRecord[] = [];
 
+/** Mock SIEM export: one healthy destination, one failing. */
+const SIEM_DEFAULTS: Omit<SiemDest, "id" | "name" | "type" | "token_set" | "status"> = {
+  enabled: true, kinds: [], min_severity: "info", host: "", port: 0, transport: "tls", format: "cef", framing: "octet", facility: 16, url: "",
+  header: "", index: "", sourcetype: "", tenant_id: "", client_id: "", dcr_id: "", stream: "", authority: "", ca_pem: "",
+};
+const SIEM_OK: SiemStatus = { cursor: 4210, pending: 0, delivered: 4210, skipped: 0, last_ok: "2026-11-04T09:14:02Z", last_error: null, failures: 0 };
+let mockSiem: SiemConfig = {
+  enabled: true,
+  latest_seq: 4210,
+  oldest_seq: 1,
+  destinations: [
+    { ...SIEM_DEFAULTS, id: "s-qradar", name: "QRadar", type: "syslog", host: "qradar.example.com", port: 6514, token_set: false, status: SIEM_OK },
+    {
+      ...SIEM_DEFAULTS, id: "s-splunk", name: "Splunk", type: "splunk", url: "https://splunk.example.com:8088", index: "security", token_set: true,
+      status: { ...SIEM_OK, cursor: 4172, pending: 38, delivered: 4172, last_error: "2026-11-04T09:13:40Z: HTTP 503 Service Unavailable: server is busy", failures: 3 },
+    },
+  ],
+};
+
 function mockFixCommand(kind: string, s: MockNode, d: MockNode): string | null {
   if (kind === "MemberOf" && d.kind === "Group") return `Import-Module ActiveDirectory\n# Remove ${s.name} from ${d.name}\nRemove-ADGroupMember -Identity '${d.objectid}' -Members '${s.objectid}' -Confirm:$false`;
   if (kind === "AdminTo") return `# Remove ${s.name} from the local Administrators group on ${d.name}\nInvoke-Command -ComputerName '${d.name}' -ScriptBlock { Remove-LocalGroupMember -SID 'S-1-5-32-544' -Member '${s.objectid}' }`;
@@ -851,6 +874,37 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
     if (!t) return fail(404, "no ticket target");
     return ok(t.token_set || t.type === "webhook" ? { ok: true, detail: t.type === "jira" ? "signed in as Demo Bot" : "connected" } : { ok: false, error: "HTTP 401: unauthorized" });
   }
+  if (p === "/siem") {
+    if (method === "PUT") {
+      const r = (b ?? {}) as { enabled?: boolean; destinations?: SiemDestIn[] };
+      mockSiem = {
+        ...mockSiem,
+        enabled: !!r.enabled,
+        destinations: (r.destinations ?? []).map((d, i) => {
+          const old = mockSiem.destinations.find((o) => o.id === d.id);
+          const { token, ...rest } = d;
+          return {
+            ...SIEM_DEFAULTS,
+            ...rest,
+            id: d.id || `s-${Date.now().toString(16)}${i}`,
+            port: d.type === "syslog" ? d.port || (d.transport === "tls" || !d.transport ? 6514 : 514) : 0,
+            stream: d.type === "sentinel" ? d.stream || "Custom-CopperHound_CL" : "",
+            token_set: token === undefined ? (old?.token_set ?? false) : token !== "",
+            status: old?.status ?? { ...SIEM_OK, cursor: mockSiem.latest_seq, delivered: 0, last_ok: null },
+          };
+        }),
+      };
+    }
+    return ok(mockSiem);
+  }
+  if ((m = /^\/siem\/destinations\/([^/]+)\/(test|skip)$/.exec(p)) && method === "POST") {
+    const d = mockSiem.destinations.find((x) => x.id === decodeURIComponent(m![1]!));
+    if (!d) return fail(404, "no such destination");
+    if (m[2] === "test") return ok(d.status.last_error ? { ok: false, error: "HTTP 503 Service Unavailable: server is busy" } : { ok: true });
+    d.status = { ...d.status, skipped: d.status.skipped + d.status.pending, cursor: mockSiem.latest_seq, pending: 0, last_error: null, failures: 0 };
+    return ok(mockSiem);
+  }
+  if (p === "/siem/events") return ok({ events: [], next: mockSiem.latest_seq, skipped: 0, latest: mockSiem.latest_seq });
   if (p === "/tickets") {
     if (method === "GET") return ok([...mockTickets].reverse());
     if (method === "POST") {

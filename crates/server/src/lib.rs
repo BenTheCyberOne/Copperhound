@@ -34,6 +34,7 @@ pub mod saml;
 pub mod scim;
 pub mod samlxml;
 pub mod schedule;
+pub mod siem;
 pub mod sso;
 pub mod state;
 pub mod tickets;
@@ -166,6 +167,11 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/schedules/{id}/run", post(schedule::run_now))
         .route("/alerts/rules", get(alerts::get_rules).put(alerts::put_rules))
         .route("/alerts", get(alerts::history))
+        // SIEM export (siem.rs).
+        .route("/siem", get(siem::get_config).put(siem::put_config))
+        .route("/siem/events", get(siem::events))
+        .route("/siem/destinations/{id}/test", post(siem::test_dest))
+        .route("/siem/destinations/{id}/skip", post(siem::skip_dest))
         .merge(sso::admin_routes())
         .merge(saml::admin_routes())
         .route_layer(axum::middleware::from_fn_with_state(st.clone(), api::require_auth));
@@ -238,6 +244,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
     ldapcollect::spawn(&st);
     entracollect::spawn(&st);
     retention::spawn(&st);
+    siem::spawn(&st);
     {
         // Session expiry extensions reach disk within a minute.
         let st = st.clone();

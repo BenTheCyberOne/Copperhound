@@ -20,7 +20,7 @@ rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum = { version = "0.8", features = ["multipart"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "signal", "net", "io-util", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "signal", "net", "io-util", "time", "sync"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "compression-gzip"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -51,6 +51,10 @@ hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 # Built-in LDAP collector: pure-Rust client, rustls (ring) for LDAPS / StartTLS.
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
+# SIEM export: TLS syslog trust roots, syslog HOSTNAME.
+webpki-roots = "1"
+rustls-native-certs = "0.8"
+hostname = "0.4"
 # Two-factor sign-in (TOTP): HMAC-SHA1 per RFC 6238, QR code as SVG.
 sha1 = "0.10"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }

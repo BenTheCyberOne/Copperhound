@@ -708,6 +708,81 @@ export interface TicketTargetIn {
   fields?: Record<string, unknown>;
 }
 
+export type SiemType = "syslog" | "splunk" | "sentinel" | "http";
+export type SiemSeverity = "info" | "low" | "medium" | "high" | "critical";
+export type SiemKind = "audit" | "alert" | "posture" | "finding";
+
+export interface SiemStatus {
+  cursor: number;
+  /** Events recorded but not yet delivered. */
+  pending: number;
+  delivered: number;
+  /** Lost to queue rotation or dropped with "Skip backlog". */
+  skipped: number;
+  last_ok: string | null;
+  last_error: string | null;
+  failures: number;
+}
+
+interface SiemDestFields {
+  name: string;
+  type: SiemType;
+  enabled: boolean;
+  /** Empty: every kind. */
+  kinds: SiemKind[];
+  min_severity: SiemSeverity;
+  host: string;
+  port: number;
+  transport: "tcp" | "tls" | "udp";
+  format: "cef" | "json";
+  framing: "octet" | "newline";
+  facility: number;
+  url: string;
+  header: string;
+  index: string;
+  sourcetype: string;
+  tenant_id: string;
+  client_id: string;
+  dcr_id: string;
+  stream: string;
+  authority: string;
+  ca_pem: string;
+}
+
+export interface SiemDest extends SiemDestFields {
+  id: string;
+  token_set: boolean;
+  status: SiemStatus;
+}
+
+/** `token`: undefined keeps the stored one, "" clears it. */
+export interface SiemDestIn extends Partial<SiemDestFields> {
+  id?: string;
+  name: string;
+  type: SiemType;
+  token?: string;
+}
+
+export interface SiemConfig {
+  enabled: boolean;
+  destinations: SiemDest[];
+  latest_seq: number;
+  oldest_seq: number | null;
+}
+
+export interface SiemEvent {
+  seq: number;
+  id: string;
+  ts: string;
+  kind: SiemKind | "test";
+  action: string;
+  severity: SiemSeverity;
+  message: string;
+  user?: string;
+  src_ip?: string;
+  data: unknown;
+}
+
 /** An edge by object id. */
 export interface EdgeRef {
   src: string;
@@ -1107,6 +1182,7 @@ export interface RetentionReport {
   uploads: string[];
   audit_entries: number;
   alert_entries: number;
+  siem_events?: number;
 }
 
 export interface AgentSettings {

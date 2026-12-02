@@ -9,7 +9,7 @@
 //! * `uploads_days`: collector files in `<data>/uploads/` not modified for
 //!   this long. Their data leaves the graph at the next ingest, which a run
 //!   that removes any starts.
-//! * `audit_days`: audit log and alert history entries.
+//! * `audit_days`: audit log, alert history and SIEM export queue entries.
 //!
 //! A pass runs at start-up and daily; `GET /retention` previews it and
 //! `POST /retention/run` runs it now (admin).
@@ -57,6 +57,7 @@ pub struct Report {
     pub uploads: Vec<String>,
     pub audit_entries: u64,
     pub alert_entries: u64,
+    pub siem_events: u64,
 }
 
 impl Report {
@@ -175,6 +176,7 @@ pub fn pass(st: &AppState, r: &RetentionSettings, now: SystemTime, apply: bool) 
     if let Some(before) = cutoff(now, r.audit_days) {
         rep.audit_entries = st.audit.prune(before, apply)?;
         rep.alert_entries = st.notify.alert_log.prune(before, apply)?;
+        rep.siem_events = st.siem.prune(before, apply)?;
     }
     Ok(rep)
 }
@@ -186,12 +188,13 @@ pub fn run(st: &Arc<AppState>, who: &str) -> anyhow::Result<Report> {
     let rep = pass(st, &r, SystemTime::now(), true)?;
     if !rep.is_empty() {
         tracing::info!(
-            "retention: {} snapshots, {} archives, {} uploads, {} audit and {} alert entries removed",
+            "retention: {} snapshots, {} archives, {} uploads, {} audit, {} alert and {} SIEM entries removed",
             rep.snapshots.len(),
             rep.archives.len(),
             rep.uploads.len(),
             rep.audit_entries,
-            rep.alert_entries
+            rep.alert_entries,
+            rep.siem_events
         );
         st.audit.record(crate::audit::AuditEntry {
             ts: now_rfc3339(),
@@ -203,12 +206,13 @@ pub fn run(st: &Arc<AppState>, who: &str) -> anyhow::Result<Report> {
             status: 200,
             ip: None,
             detail: Some(format!(
-                "{} snapshots, {} archives, {} uploads, {} audit and {} alert entries",
+                "{} snapshots, {} archives, {} uploads, {} audit, {} alert and {} SIEM entries",
                 rep.snapshots.len(),
                 rep.archives.len(),
                 rep.uploads.len(),
                 rep.audit_entries,
-                rep.alert_entries
+                rep.alert_entries,
+                rep.siem_events
             )),
         });
     }

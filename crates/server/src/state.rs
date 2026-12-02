@@ -177,6 +177,8 @@ pub struct AppState {
     pub zone_cache: Mutex<ZoneCache>,
     /// Notification channels, report schedules and alert rules.
     pub notify: crate::notify::NotifyState,
+    /// SIEM export (siem.rs).
+    pub siem: Arc<crate::siem::Siem>,
     /// An agent upload arrived while an ingest ran: ingest again afterwards.
     pub ingest_rerun: std::sync::atomic::AtomicBool,
     /// Environment views by environment set ([`crate::view`]).
@@ -301,6 +303,8 @@ impl AppState {
         let saved = load_saved(&data_dir.join("saved_queries.json"));
         let data_dir_zones = data_dir.join("zones.json");
         let audit = crate::audit::Audit::new(data_dir.join("audit.jsonl"));
+        let siem = Arc::new(crate::siem::Siem::load(&data_dir));
+        audit.attach_siem(siem.clone());
         let settings = crate::watch::load_settings(&data_dir);
         let data_dir_notify = data_dir.clone();
         let sso = crate::sso::Sso::init(&data_dir)?;
@@ -325,6 +329,7 @@ impl AppState {
             zone_weights: Mutex::new(load_json(&data_dir_zones.with_file_name("zone_weights.json"))),
             zone_cache: Mutex::new(AHashMap::new()),
             notify: crate::notify::NotifyState::load(&data_dir_notify),
+            siem,
             ingest_rerun: std::sync::atomic::AtomicBool::new(false),
             views: Default::default(),
             view_epoch: AtomicU64::new(0),

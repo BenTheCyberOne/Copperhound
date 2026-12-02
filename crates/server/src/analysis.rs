@@ -85,6 +85,8 @@ pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
             if let Some(l) = guard.as_ref().filter(|l| l.generation == generation) {
                 crate::alerts::after_snapshot(&st, &l.graph, &result.snapshot_id, &tier0, &result.findings);
             }
+            drop(guard);
+            crate::siem::after_snapshot(&st, &result.snapshot_id, &result.findings);
         }
     });
 }

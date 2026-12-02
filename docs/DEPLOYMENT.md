@@ -42,6 +42,34 @@ able to reach Tier Zero, a watched user or group gaining a path to Tier Zero
 `COPPERHOUND_PUBLIC_URL` to include a link back to the UI. See
 [docs/API.md](API.md#5-reports-notifications-schedules-and-alerts).
 
+## SIEM export
+
+**Admin → Notifications → SIEM** streams the audit log, change alerts, posture snapshots and finding
+status to a SIEM. Events wait on disk until each destination has them, so an outage or restart loses
+nothing (they are kept up to 128 MB; *Skip backlog* drops a destination's queue). Each destination can take
+only some kinds of event, from a minimum severity. *Test* sends one test event.
+
+- **Syslog**: QRadar, ArcSight, LogRhythm, rsyslog / syslog-ng relays, Sentinel and Chronicle forwarders.
+  RFC 5424 over TLS (default port 6514), TCP or UDP, with CEF or JSON messages. Add your CA under
+  *Private CA* when the receiver's certificate is not publicly trusted (the receiver needs a server
+  certificate issued by that CA; a self-signed CA certificate used directly is refused). rsyslog truncates messages over
+  8 KB by default; raise `$MaxMessageSize` or the alert payload is cut.
+- **Splunk**: an HTTP Event Collector token (with indexer acknowledgement off). Give the base URL
+  (`https://splunk.example.com:8088`) or the full collector URL.
+- **Microsoft Sentinel**: the Logs Ingestion API. Once per workspace:
+  1. Create a custom table `CopperHound_CL` with these columns: `TimeGenerated` (datetime), `EventId`
+     (string), `Seq` (long), `Kind`, `Action`, `Severity`, `Message`, `User`, `SrcIp` (string) and `Data`
+     (dynamic).
+  2. Create a data collection rule for it (stream `Custom-CopperHound_CL` with the same columns, transform
+     `source`) and a data collection endpoint, or use the rule's own logs ingestion endpoint.
+  3. Register an app, create a client secret and give the app *Monitoring Metrics Publisher* on the rule.
+  4. Enter the endpoint, tenant, app ID, secret and the rule's immutable ID (`dcr-…`).
+- **HTTP**: newline-delimited JSON to any collector (Logstash, Vector, Fluent Bit, Cribl, a SOAR). An
+  optional credential is sent as a bearer token or in a header you name.
+
+Pull instead of push with `GET /api/v1/siem/events?after=<seq>` and an admin API token. Field reference and
+formats: [SIEM export](API.md#siem-export-admin).
+
 ## Kubernetes
 
 A Helm chart is in [`deploy/helm/copperhound`](../deploy/helm/copperhound). It uses the released
@@ -74,7 +102,7 @@ in.
 ## Data retention
 
 Under **Admin → Server → Data retention**, set how many days to keep posture history, watch-folder archives,
-uploads and the audit log (0 keeps forever). A pass runs daily; *Run now* shows what will go first. Removing
+uploads and the audit log, alert history and SIEM queue (0 keeps forever). A pass runs daily; *Run now* shows what will go first. Removing
 uploads rebuilds the graph without them. See [Retention](API.md#retention-admin).
 
 ## HTTPS

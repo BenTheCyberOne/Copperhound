@@ -233,7 +233,8 @@ or a webhook after an ingest. Alerts can fire when:
 - many principals newly reach Tier Zero;
 - a watched user or group gains a path, in which case the alert includes the path.
 
-**Alerts** keeps the history. **Scheduled reports** send a summary on a timetable.
+**Alerts** keeps the history. **Scheduled reports** send a summary on a timetable. To get all of this
+into your SIEM, along with the audit log, add a destination under Notifications → SIEM.
 
 ## Reports
 
@@ -254,7 +255,7 @@ It is also available from the CLI (`copperhound report`, with `--zone` for zones
 | **Users** | Local accounts with roles; reset passwords and 2FA; revoke tokens |
 | **SSO** | OpenID Connect and SAML 2.0 sign-in, group-to-role mapping, break-glass rules, SCIM provisioning |
 | **Collectors** | Built-in LDAP collection targets and upload-only collector clients |
-| **Notifications** | Channels (webhook, Slack, Teams, SMTP), scheduled reports, alert rules, ticketing targets |
+| **Notifications** | Channels (webhook, Slack, Teams, SMTP), scheduled reports, alert rules, ticketing targets, SIEM export |
 | **Audit log** | Every change, who made it and when |
 | **Server** | Watch folder, analysis and merge settings, data retention, node kind styles, backup and restore |
 

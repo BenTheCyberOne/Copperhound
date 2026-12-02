@@ -5,6 +5,7 @@ import { navigate } from "../../hooks/useRoute";
 import { AlertRulesTab } from "./notify/AlertRulesTab";
 import { ChannelsTab } from "./notify/ChannelsTab";
 import { SchedulesTab } from "./notify/SchedulesTab";
+import { SiemTab } from "./notify/SiemTab";
 import { TicketingTab } from "./notify/TicketingTab";
 
 const TABS = [
@@ -12,10 +13,11 @@ const TABS = [
   { id: "schedules", label: "Scheduled reports" },
   { id: "alerts", label: "Alert rules" },
   { id: "ticketing", label: "Ticketing" },
+  { id: "siem", label: "SIEM" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-/** #/admin/notifications?tab=channels|schedules|alerts|ticketing */
+/** #/admin/notifications?tab=channels|schedules|alerts|ticketing|siem */
 export function NotificationsView({ tab: rawTab }: { tab: string | null }) {
   const tab: Tab = TABS.some((t) => t.id === rawTab) ? (rawTab as Tab) : "channels";
   const [channels, setChannels] = useState<ChannelOut[] | null>(null);
@@ -38,8 +40,8 @@ export function NotificationsView({ tab: rawTab }: { tab: string | null }) {
         <div>
           <h1>Notifications</h1>
           <p className="muted">
-            Where CopperHound sends scheduled posture reports and change alerts (webhooks for SIEM / SOAR, Slack, Microsoft Teams,
-            email) and remediation tickets (Jira, ServiceNow, webhooks).
+            Where CopperHound sends scheduled posture reports and change alerts (webhooks, Slack, Microsoft Teams, email), remediation tickets
+            (Jira, ServiceNow, webhooks) and its event stream for your SIEM.
           </p>
         </div>
       </header>
@@ -65,6 +67,7 @@ export function NotificationsView({ tab: rawTab }: { tab: string | null }) {
           {tab === "schedules" && <SchedulesTab channels={channels} />}
           {tab === "alerts" && <AlertRulesTab channels={channels} />}
           {tab === "ticketing" && <TicketingTab />}
+          {tab === "siem" && <SiemTab />}
         </div>
       )}
     </div>

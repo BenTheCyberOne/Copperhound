@@ -419,6 +419,7 @@ pub fn after_snapshot(st: &Arc<AppState>, g: &Graph, snapshot_id: &str, tier0: &
         new_paths,
         deliveries: Vec::new(),
     };
+    crate::siem::alert_event(&st.siem, &alert);
     let st = st.clone();
     crate::notify::spawn_detached("copperhound-alert", async move {
         let mut alert = alert;

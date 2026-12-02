@@ -181,7 +181,7 @@ export function authenticate(token: string | null): Principal | null {
 
 /** Same rules as api::required_role on the server. */
 export function requiredRole(method: string, p: string): Role {
-  if (p.startsWith("/users") || p.startsWith("/audit") || p.startsWith("/settings") || p.startsWith("/retention") || p.startsWith("/scim")) return "admin";
+  if (p.startsWith("/users") || p.startsWith("/audit") || p.startsWith("/settings") || p.startsWith("/retention") || p.startsWith("/scim") || p.startsWith("/siem")) return "admin";
   if (p.startsWith("/notify") || p.startsWith("/schedules") || p.startsWith("/alerts/rules")) return "admin";
   if (p === "/alerts") return "analyst";
   if (method === "DELETE" && p.startsWith("/posture/")) return "admin";
@@ -452,7 +452,7 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
   // Retention: the mock keeps no files, so a pass would only trim history.
   if (p === "/retention" || p === "/retention/run") {
     const r = settings.retention!;
-    const report = { snapshots: r.history_days > 0 && r.history_days < 30 ? ["g-20261001"] : [], archives: [], uploads: [], audit_entries: r.audit_days > 0 && r.audit_days < 30 ? 12 : 0, alert_entries: 0 };
+    const report = { snapshots: r.history_days > 0 && r.history_days < 30 ? ["g-20261001"] : [], archives: [], uploads: [], audit_entries: r.audit_days > 0 && r.audit_days < 30 ? 12 : 0, alert_entries: 0, siem_events: 0 };
     return ok(method === "GET" ? { settings: r, would_remove: report } : { removed: report });
   }
   return null;

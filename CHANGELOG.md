@@ -8,6 +8,11 @@ Notable changes to CopperHound. The format follows
 
 ### Added
 
+- **SIEM export** (Admin → Notifications → SIEM): the audit log, change alerts, posture snapshots and finding
+  status as one event stream, to syslog (RFC 5424, CEF or JSON, over TLS, TCP or UDP), Splunk HEC,
+  Microsoft Sentinel (Logs Ingestion API) or any HTTP endpoint, with per-destination filters. Events queue on
+  disk and each destination resumes where it stopped after an outage or restart. Also pullable with a cursor:
+  `GET /api/v1/siem/events?after=<seq>`.
 - **Signed releases with SBOMs**: tagged releases build Linux and Windows binaries and a multi-arch image
   (`ghcr.io/benthecyberone/copperhound`), with CycloneDX SBOMs for the server, agent, web UI and image,
   `SHA256SUMS`, Sigstore keyless signatures and GitHub build-provenance attestations. Binaries embed their

@@ -53,6 +53,8 @@ import type {
   TicketRecord,
   TicketTarget,
   TicketTargetIn,
+  SiemConfig,
+  SiemDestIn,
   Zone,
   ZoneInput,
   ZoneObjectsResponse,
@@ -418,6 +420,11 @@ export const api = {
   createTickets: (r: { target: string; edges: EdgeRef[]; title?: string; note?: string; split?: boolean }) =>
     call<{ created: TicketCreated[]; errors: { title: string; error: string }[]; missing: EdgeRef[] }>("POST", "/tickets", { body: r }),
   tickets: () => call<TicketRecord[]>("GET", "/tickets"),
+  siem: () => call<SiemConfig>("GET", "/siem"),
+  /** Replaces the whole destination list. */
+  saveSiem: (enabled: boolean, destinations: SiemDestIn[]) => call<SiemConfig>("PUT", "/siem", { body: { enabled, destinations } }),
+  testSiemDest: (id: string) => call<{ ok: boolean; error?: string }>("POST", `/siem/destinations/${encodeURIComponent(id)}/test`, { body: {} }),
+  skipSiemBacklog: (id: string) => call<SiemConfig>("POST", `/siem/destinations/${encodeURIComponent(id)}/skip`, { body: {} }),
   testChannel: (id: string) => call<Delivery>("POST", `/notify/channels/${encodeURIComponent(id)}/test`),
   schedules: () => call<SchedulesResponse>("GET", "/schedules"),
   createSchedule: (s: ScheduleInput) => call<Schedule>("POST", "/schedules", { body: s }),

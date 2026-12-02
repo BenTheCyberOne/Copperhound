@@ -1066,6 +1066,89 @@ per principal, which the Alerts page draws on the canvas.
 Alerts are recorded only when at least one rule fired and `enabled` is true. Alert webhooks use
 `event:"alert"` with the `Alert` object as `data`.
 
+### SIEM export (admin)
+
+One event stream for a SIEM: audit entries, change alerts, a posture summary per snapshot and the status of
+each finding per snapshot. While export is on, every event is appended to `<data>/siem/events.jsonl` with an
+increasing `seq` (rotates to `events.1.jsonl` at 64 MB; pruned with the audit log by retention). Each
+destination remembers the last `seq` it delivered (`<data>/siem/state.json`), so a restart or an outage
+resumes where it stopped. Delivery is at least once: deduplicate on `id`.
+
+```jsonc
+// Event
+{"seq":42,"id":"<instance>-42","ts":"RFC3339",
+ "kind":"audit|alert|posture|finding",
+ "action":"…",            // audit: the audit action ("login-failed", "PUT /users/{name}"…); alert: "alert";
+                          // posture: "snapshot"; finding: "open" | "resolved"
+ "severity":"info|low|medium|high|critical",
+ "message":"one line for people",
+ "user":"…","src_ip":"…", // audit only, when known
+ "data":{…}}              // audit: the AuditEntry; alert: the Alert (without deliveries);
+                          // posture: the Snapshot plus "grade" and "previous_snapshot_id";
+                          // finding: {"snapshot_id","finding_id","title","finding_severity","category","mitre",
+                          //           "count","added","removed","accepted","added_sample","removed_sample"}
+```
+
+Severity: failed sign-ins and denied requests are `medium`, a lock-out `high`, other failed requests and
+changes to accounts, SSO, SCIM, SIEM, collectors, notifications, backups and the database `low`, the rest
+`info`. Alerts are `high` when principals newly reach Tier Zero, otherwise `medium`. A finding event carries
+the finding's severity while it has items, `info` once resolved. Finding events are sent for findings with
+items and for those that just went to zero.
+
+`GET /siem` → `{"enabled","destinations":[Destination],"latest_seq","oldest_seq"}`.
+`PUT /siem` with `{"enabled":bool,"destinations":[…]}` replaces the configuration (≤ 20 destinations;
+omitted ones are removed). A new destination starts with events recorded from then on.
+
+```jsonc
+// Destination (GET; token never returned)
+{"id":"s-…","name":"…","type":"syslog|splunk|sentinel|http","enabled":true,
+ "kinds":[],                     // subset of audit, alert, posture, finding; [] = all
+ "min_severity":"info",
+ // syslog
+ "host":"…","port":6514,         // default 6514 for TLS, 514 otherwise
+ "transport":"tls|tcp|udp","format":"cef|json","framing":"octet|newline","facility":16,
+ // splunk, http, sentinel
+ "url":"…","token_set":true,
+ "header":"",                    // http: header carrying the token; "" = Authorization: Bearer
+ "index":"","sourcetype":"",     // splunk ("" = token default / "copperhound")
+ "tenant_id":"","client_id":"","dcr_id":"dcr-…","stream":"Custom-CopperHound_CL",
+ "authority":"https://login.microsoftonline.com",   // sentinel
+ "ca_pem":"",                    // extra trusted CAs for TLS syslog and HTTPS
+ "status":{"cursor","pending","delivered","skipped","last_ok","last_error","failures"}}
+```
+
+On `PUT`, `token` (HEC token, Sentinel client secret, HTTP credential) absent or `null` keeps the stored
+one, `""` clears it. A stored token is dropped when the URL's origin changes (and for Sentinel also the
+tenant, client or sign-in authority). Sentinel URLs must be `https` (`http` only on loopback).
+
+How each type sends a batch:
+
+- **syslog**: one RFC 5424 message per event (`<PRI>1 TS HOST copperhound - KIND - MSG`), PRI from the
+  facility and severity (critical → 2 … info → 6). MSG is ArcSight CEF
+  (`CEF:0|CopperHound|CopperHound|VERSION|kind:action|message|0-10|rt= externalId= cat= act= msg= suser= src=
+  requestMethod= request= outcome= cn1= cs1=<data JSON>`) or the event JSON. TCP and TLS use one connection
+  per batch with octet-counting (RFC 6587) or newline framing. Messages are capped at 8 KB over UDP and
+  64 KB otherwise; past that, `data` is dropped (`cs1` omitted, or `"data":{"truncated":true}`).
+- **splunk**: `POST <url>/services/collector/event` (when the URL has no path) with
+  `Authorization: Splunk <token>`, one `{"time","host","source":"copperhound","sourcetype","index","event"}`
+  per event.
+- **sentinel**: client-credentials sign-in (`https://monitor.azure.com//.default`), then
+  `POST <url>/dataCollectionRules/<dcr_id>/streams/<stream>?api-version=2023-01-01` with rows
+  `{"TimeGenerated","EventId","Seq","Kind","Action","Severity","Message","User","SrcIp","Data"}`.
+- **http**: `POST <url>`, `application/x-ndjson`, one event per line.
+
+Up to 500 events (768 KB) per request. A failed batch is retried with backoff (5 s doubling to 5 min, or the
+receiver's `Retry-After`); `last_error` says why.
+
+`POST /siem/destinations/{id}/test` sends one `kind:"test"` event outside the stream → `{"ok":true}` or
+`{"ok":false,"error"}`. `POST /siem/destinations/{id}/skip` drops the destination's backlog (counted in
+`skipped`) → as `GET /siem`.
+
+`GET /siem/events?after=<seq>&limit=1000&kinds=audit,alert` (limit ≤ 5000) → `{"events":[Event],"next",
+"skipped","latest"}`: events after `seq`, oldest first. Pass `next` as `after` on the following call; it
+advances past events filtered out by `kinds`. `skipped` counts events after `after` that rotation already
+removed.
+
 ---
 
 ## 6. Administration

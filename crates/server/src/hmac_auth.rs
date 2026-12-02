@@ -74,7 +74,7 @@ pub async fn authenticate(st: &AppState, req: Request) -> Result<(Principal, Req
     let sig = header(&req, "x-ch-signature").ok_or_else(|| unauthorized("missing X-CH-Signature"))?.to_string();
     // Signed as sent (the hex digest is compared case-insensitively below).
     let content = header(&req, "x-ch-content-sha256").ok_or_else(|| unauthorized("missing X-CH-Content-SHA256"))?.to_string();
-    let t = humantime::parse_rfc3339_weak(&date).map_err(|_| unauthorized("X-CH-Date is not an RFC 3339 time"))?;
+    let t = crate::rfc3339::parse_rfc3339_weak(&date).map_err(|_| unauthorized("X-CH-Date is not an RFC 3339 time"))?;
     let now = SystemTime::now();
     let skew = now.duration_since(t).or_else(|e| Ok::<_, ()>(e.duration())).unwrap_or_default();
     if skew > WINDOW {

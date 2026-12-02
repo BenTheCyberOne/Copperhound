@@ -313,7 +313,7 @@ pub fn spawn(st: &Arc<AppState>) {
                 let due = t
                     .last_run
                     .as_deref()
-                    .and_then(|r| humantime::parse_rfc3339_weak(r).ok())
+                    .and_then(|r| crate::rfc3339::parse_rfc3339_weak(r).ok())
                     .is_none_or(|r| now.duration_since(r).unwrap_or_default() >= Duration::from_secs(t.interval_hours as u64 * 3600));
                 if due {
                     let _ = start_run(&st, &t.id);

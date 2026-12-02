@@ -4,6 +4,7 @@ description = "copperhound-agent: session and local-group collection for CopperH
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [[bin]]
 name = "copperhound-agent"

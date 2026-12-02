@@ -70,7 +70,7 @@ fn cutoff(now: SystemTime, days: u32) -> Option<SystemTime> {
 }
 
 fn parse(ts: &str) -> Option<SystemTime> {
-    humantime::parse_rfc3339_weak(ts).ok()
+    crate::rfc3339::parse_rfc3339_weak(ts).ok()
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {

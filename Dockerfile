@@ -2,7 +2,7 @@
 
 # ---- web UI ---------------------------------------------------------------
 # Node 24 / npm 11: the lockfile is npm-11 generated; npm 10.9 hangs on it.
-FROM node:24.15.0-bookworm-slim AS web
+FROM node:24.15.0-bookworm-slim@sha256:4e6b70dd6cbfc88c8157ba19aa3d9f9cce6ba4703576d55459e45efcbc9c5f5d AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -10,17 +10,29 @@ COPY web/ ./
 RUN npm run build
 
 # ---- server binary --------------------------------------------------------
-FROM rust:1.99-bookworm AS build
+FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
 WORKDIR /src
+# cargo-auditable embeds the dependency list in the binary, so image scanners
+# (syft, grype, trivy) see the Rust crates.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo install --locked cargo-auditable@0.7.8
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p copperhound \
+    cargo auditable build --release --locked -p copperhound \
  && cp target/release/copperhound /copperhound
 
 # ---- runtime --------------------------------------------------------------
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="CopperHound" \
+      org.opencontainers.image.description="Attack-path analysis for Active Directory and Entra ID" \
+      org.opencontainers.image.source="https://github.com/BenTheCyberOne/Copperhound" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.revision="$REVISION"
 RUN useradd --system --uid 10001 --home-dir /data copperhound \
  && mkdir -p /data /app \
  && chown copperhound:copperhound /data

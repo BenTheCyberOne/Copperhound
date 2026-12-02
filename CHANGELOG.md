@@ -8,6 +8,12 @@ Notable changes to CopperHound. The format follows
 
 ### Added
 
+- **Signed releases with SBOMs**: tagged releases build Linux and Windows binaries and a multi-arch image
+  (`ghcr.io/benthecyberone/copperhound`), with CycloneDX SBOMs for the server, agent, web UI and image,
+  `SHA256SUMS`, Sigstore keyless signatures and GitHub build-provenance attestations. Binaries embed their
+  dependency list (`cargo auditable`). How to verify: SECURITY.md. `scripts/sbom.sh` makes the source SBOMs.
+- CI on every push: clippy, tests on Linux and Windows, minimum Rust version, web lint and build, `npm audit`,
+  `cargo deny` (advisories, licences, sources) and the Helm chart lint.
 - **High availability**: a second instance on the same (shared) data directory waits as a standby and takes
   over within seconds when the active one stops. New `GET /api/v1/ready` (503 on a standby). Sessions are
   now saved (as token hashes), so restarts and failovers keep people signed in.
@@ -38,6 +44,13 @@ Notable changes to CopperHound. The format follows
   (nested groups, eligible roles and exclusions resolved). Six findings: privileged users without enforced MFA,
   MFA policies excluding privileged users, report-only MFA policies, directory-control delegated grants,
   organisation-wide mail / file grants, users without enforced MFA.
+
+### Security
+
+- Dependency updates for RustSec advisories: `zip` 9 (archive extraction issues), `lettre` 0.11.25 (SMTP
+  injection, STARTTLS response injection), `url` 2.5.9. `humantime` (unmaintained) is replaced by a vendored
+  copy of its RFC 3339 module, checked identical on 60 million parses and 15 million formats.
+- The Docker base images are pinned by digest. Minimum Rust version is now 1.89.
 
 ### Fixed
 

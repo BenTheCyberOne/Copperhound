@@ -4,6 +4,7 @@ description = "CopperHound graph algorithms: attack paths, Tier Zero exposure, c
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 ch-model.workspace = true

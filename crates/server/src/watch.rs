@@ -260,7 +260,7 @@ fn retire_uploads(st: &AppState, w: &WatchSettings) -> anyhow::Result<()> {
         return Ok(());
     }
     let root = st.data_dir.join("archive");
-    let stamp = humantime::format_rfc3339_seconds(SystemTime::now()).to_string().replace(':', "-");
+    let stamp = crate::rfc3339::format_rfc3339_seconds(SystemTime::now()).to_string().replace(':', "-");
     let dest = root.join(stamp);
     std::fs::create_dir_all(&dest)?;
     for f in files {

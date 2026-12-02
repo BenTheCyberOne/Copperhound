@@ -4,6 +4,7 @@ description = "CopperHound: scalable Active Directory attack-path analysis"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [[bin]]
 name = "copperhound"
@@ -18,7 +19,6 @@ ch-synth.workspace = true
 ch-query.workspace = true
 ch-server.workspace = true
 ch-analysis.workspace = true
-humantime = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 anyhow.workspace = true
 clap = { version = "4", features = ["derive", "env"] }

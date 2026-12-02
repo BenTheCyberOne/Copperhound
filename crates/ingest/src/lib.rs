@@ -268,13 +268,14 @@ fn extract_zips(zips: &[InFile], tmp: &Path, sources: &mut Vec<SourceInfo>) -> R
         }
         for i in 0..a.len() {
             let e = a.by_index_raw(i)?;
-            if !e.is_dir() && wanted_zip_entry(e.name()) {
+            let name = e.name()?.into_owned();
+            if !e.is_dir() && wanted_zip_entry(&name) {
                 // Keep only the base name (prevents zip-slip; keeps the kind suffix).
-                let base = Path::new(e.name())
+                let base = Path::new(&name)
                     .file_name()
                     .map(|b| b.to_string_lossy().into_owned());
                 if let Some(base) = base {
-                    let mut s = SourceInfo::new(z.rel.clone(), Some(e.name().to_string()), "json");
+                    let mut s = SourceInfo::new(z.rel.clone(), Some(name.clone()), "json");
                     s.t_zip = e.last_modified().and_then(|d| {
                         merge::filename_time(&format!(
                             "{:04}{:02}{:02}{:02}{:02}{:02}_",
@@ -329,7 +330,19 @@ fn extract_zips(zips: &[InFile], tmp: &Path, sources: &mut Vec<SourceInfo>) -> R
             let n = copy_limited(&mut e, &mut w, limit, &what)?;
             w.flush()?;
             let relaxed = std::sync::atomic::Ordering::Relaxed;
-            if budgets[*zi].try_update(relaxed, relaxed, |b| b.checked_sub(n)).is_err() {
+            // Take `n` from the archive's budget atomically (the loop behind
+            // `fetch_update` / `try_update`, written out: the first is
+            // deprecated on new compilers, the second missing on older ones).
+            let budget = &budgets[*zi];
+            let mut cur = budget.load(relaxed);
+            let fits = loop {
+                let Some(left) = cur.checked_sub(n) else { break false };
+                match budget.compare_exchange_weak(cur, left, relaxed, relaxed) {
+                    Ok(_) => break true,
+                    Err(actual) => cur = actual,
+                }
+            };
+            if !fits {
                 bail!("{}: entries expand to more than {MAX_EXPANSION}x the archive size: refusing a likely decompression bomb", z.display());
             }
             Ok((out, *src))

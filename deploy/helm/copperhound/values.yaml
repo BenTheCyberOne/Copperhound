@@ -1,6 +1,6 @@
 image:
-  # Build with the Dockerfile in the repository and push to your registry.
-  repository: copperhound
+  # Signed release image (see SECURITY.md). For your own build, push it and set this.
+  repository: ghcr.io/benthecyberone/copperhound
   tag: ""            # defaults to the chart appVersion
   pullPolicy: IfNotPresent
 imagePullSecrets: []

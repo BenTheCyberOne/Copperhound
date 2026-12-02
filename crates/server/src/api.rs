@@ -463,7 +463,7 @@ pub async fn stats(State(st): St, axum::Extension(who): axum::Extension<crate::a
         "owned": owned,
         "node_kinds": map(&l.node_kinds),
         "edge_kinds": map(&l.edge_kinds),
-        "loaded_at": humantime::format_rfc3339_seconds(l.loaded_at).to_string(),
+        "loaded_at": crate::rfc3339::format_rfc3339_seconds(l.loaded_at).to_string(),
         "generation": l.generation,
         "snapshot_id": l.snapshot_id(),
     }))
@@ -1307,7 +1307,7 @@ pub async fn list_uploads(State(st): St) -> ApiResult {
         if !md.is_file() {
             continue;
         }
-        let at = md.modified().map(|t| humantime::format_rfc3339_seconds(t).to_string()).ok();
+        let at = md.modified().map(|t| crate::rfc3339::format_rfc3339_seconds(t).to_string()).ok();
         let sources = by_file.remove(&name);
         out.push(json!({
             "name": name,

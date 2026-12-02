@@ -174,7 +174,7 @@ pub fn normalize_environments(role: Role, envs: &[String]) -> Result<Vec<String>
 }
 
 fn token_expired(t: &ApiToken, now: SystemTime) -> bool {
-    t.expires_at.as_deref().and_then(|e| humantime::parse_rfc3339(e).ok()).is_some_and(|e| e <= now)
+    t.expires_at.as_deref().and_then(|e| crate::rfc3339::parse_rfc3339(e).ok()).is_some_and(|e| e <= now)
 }
 
 /// The authenticated caller, attached to each request.
@@ -247,7 +247,7 @@ fn random_password() -> String {
 }
 
 fn now_rfc3339() -> String {
-    humantime::format_rfc3339_seconds(SystemTime::now()).to_string()
+    crate::rfc3339::format_rfc3339_seconds(SystemTime::now()).to_string()
 }
 
 pub fn hash_password(password: &str) -> Result<String> {
@@ -724,7 +724,7 @@ impl Auth {
                     let stale = t
                         .last_used
                         .as_deref()
-                        .and_then(|l| humantime::parse_rfc3339(l).ok())
+                        .and_then(|l| crate::rfc3339::parse_rfc3339(l).ok())
                         .is_none_or(|l| now.duration_since(l).unwrap_or_default() > Duration::from_secs(600));
                     if stale {
                         t.last_used = Some(now_rfc3339());
@@ -1044,7 +1044,7 @@ impl Auth {
             prefix: plain[..12].to_string(),
             created_at: now_rfc3339(),
             expires_at: expires_days.map(|d| {
-                humantime::format_rfc3339_seconds(SystemTime::now() + Duration::from_secs(d * 86_400)).to_string()
+                crate::rfc3339::format_rfc3339_seconds(SystemTime::now() + Duration::from_secs(d * 86_400)).to_string()
             }),
             last_used: None,
         };

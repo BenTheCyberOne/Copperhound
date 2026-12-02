@@ -5,6 +5,10 @@ sign-on. For a first run see the [README quick start](../README.md#quick-start-d
 
 ## Running
 
+Released images are on GitHub Container Registry, signed and with an SBOM attached
+(`ghcr.io/benthecyberone/copperhound:<version>`; see
+[Verifying releases](../SECURITY.md#verifying-releases)). The compose file builds from source instead.
+
 `COPPERHOUND_ADMIN_PASSWORD` sets the initial admin password, and
 `COPPERHOUND_PORT` / `COPPERHOUND_HOST` change the published address (default
 `127.0.0.1:8090`, so it can run next to BloodHound on 8080).
@@ -40,12 +44,11 @@ able to reach Tier Zero, a watched user or group gaining a path to Tier Zero
 
 ## Kubernetes
 
-A Helm chart is in [`deploy/helm/copperhound`](../deploy/helm/copperhound). Build the image from the
-`Dockerfile`, push it, then:
+A Helm chart is in [`deploy/helm/copperhound`](../deploy/helm/copperhound). It uses the released
+image by default; set `image.repository` for your own build.
 
 ```sh
 helm install copperhound deploy/helm/copperhound \
-  --set image.repository=registry.example.com/copperhound \
   --set adminPassword=change-me \
   --set ingress.enabled=true --set ingress.host=copperhound.example.com
 ```

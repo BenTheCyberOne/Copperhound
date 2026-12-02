@@ -4,6 +4,7 @@ description = "CopperHound synthetic SharpHound-format dataset generator for ben
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 anyhow.workspace = true

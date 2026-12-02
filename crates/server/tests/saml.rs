@@ -38,7 +38,7 @@ fn json_req(method: &str, uri: &str, token: Option<&str>, body: Value) -> Reques
 }
 
 fn iso(t: std::time::SystemTime) -> String {
-    humantime::format_rfc3339_seconds(t).to_string()
+    ch_server::rfc3339::format_rfc3339_seconds(t).to_string()
 }
 
 /// A response to `request_id` with a signed assertion (signed here with the

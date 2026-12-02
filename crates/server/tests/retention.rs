@@ -29,7 +29,7 @@ fn ago(days: u64) -> SystemTime {
 }
 
 fn ts(days: u64) -> String {
-    humantime::format_rfc3339_seconds(ago(days)).to_string()
+    ch_server::rfc3339::format_rfc3339_seconds(ago(days)).to_string()
 }
 
 fn snapshot(id: &str, days: u64) -> Value {

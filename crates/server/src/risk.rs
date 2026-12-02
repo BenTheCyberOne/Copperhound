@@ -28,7 +28,7 @@ pub struct Acceptance {
 
 impl Acceptance {
     pub fn active(&self, now: SystemTime) -> bool {
-        self.expires_at.as_deref().and_then(|e| humantime::parse_rfc3339_weak(e).ok()).is_none_or(|e| e > now)
+        self.expires_at.as_deref().and_then(|e| crate::rfc3339::parse_rfc3339_weak(e).ok()).is_none_or(|e| e > now)
     }
 }
 
@@ -72,7 +72,7 @@ pub async fn accept(State(st): St, Extension(who): Extension<Principal>, Path(id
         reason: reason.to_string(),
         accepted_by: who.username,
         accepted_at: now_rfc3339(),
-        expires_at: r.expires_days.map(|d| humantime::format_rfc3339_seconds(SystemTime::now() + Duration::from_secs(d * 86_400)).to_string()),
+        expires_at: r.expires_days.map(|d| crate::rfc3339::format_rfc3339_seconds(SystemTime::now() + Duration::from_secs(d * 86_400)).to_string()),
     };
     {
         let _g = LOCK.lock();

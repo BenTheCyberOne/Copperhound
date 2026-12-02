@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.5.0"
 edition = "2021"
 license = "Apache-2.0"
-rust-version = "1.80"
+rust-version = "1.89"
 
 [workspace.dependencies]
 ch-model = { path = "crates/model" }
@@ -30,7 +30,7 @@ rayon = "1"
 roaring = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 lto = "thin"

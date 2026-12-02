@@ -3,3 +3,6 @@
 *.chg/
 __pycache__/
 .claude/
+
+# cargo-cyclonedx output (scripts/sbom.sh moves it out)
+*.cdx.json

@@ -4,5 +4,6 @@ description = "CopperHound shared data model: node kinds, edge kinds, flags"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]

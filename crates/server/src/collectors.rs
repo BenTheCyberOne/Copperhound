@@ -56,7 +56,7 @@ fn load(st: &AppState) -> Vec<Collector> {
 
 /// `ok`, `stale` or `never`.
 pub fn status(c: &Collector, now: SystemTime) -> &'static str {
-    match c.last_upload_at.as_deref().and_then(|t| humantime::parse_rfc3339_weak(t).ok()) {
+    match c.last_upload_at.as_deref().and_then(|t| crate::rfc3339::parse_rfc3339_weak(t).ok()) {
         None => "never",
         Some(t) => {
             let age = now.duration_since(t).unwrap_or_default().as_secs();

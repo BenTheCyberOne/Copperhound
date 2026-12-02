@@ -416,7 +416,7 @@ fn main() -> Result<()> {
                 let zs = zone_args(&g, tier0.clone(), tier0_weight, &zones)?;
                 ch_analysis::report::zone_sections(&g, &zs, (plan_steps > 0).then_some(&opts), &never)
             };
-            let generated = humantime::format_rfc3339_seconds(std::time::SystemTime::now()).to_string();
+            let generated = ch_server::rfc3339::format_rfc3339_seconds(std::time::SystemTime::now()).to_string();
             let snap = graph.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             let input = ch_analysis::report::ReportInput {
                 title: &title,

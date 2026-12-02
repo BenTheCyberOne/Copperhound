@@ -4,6 +4,7 @@ description = "CopperHound findings, what-if simulation, remediation planning an
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 ch-model.workspace = true

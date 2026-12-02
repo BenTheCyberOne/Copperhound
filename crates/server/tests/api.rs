@@ -825,7 +825,7 @@ async fn hmac_signed_requests() {
             .body(Body::from(body.to_string()))
             .unwrap()
     };
-    let now = humantime::format_rfc3339_seconds(std::time::SystemTime::now()).to_string();
+    let now = ch_server::rfc3339::format_rfc3339_seconds(std::time::SystemTime::now()).to_string();
     let (s, v) = call(&app, signed("GET", "/api/v1/me", "", &now, None)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["username"], "admin");
@@ -850,7 +850,7 @@ async fn hmac_signed_requests() {
     let (s, _) = call(&app, req).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     // Old date.
-    let old = humantime::format_rfc3339_seconds(std::time::SystemTime::now() - std::time::Duration::from_secs(900)).to_string();
+    let old = ch_server::rfc3339::format_rfc3339_seconds(std::time::SystemTime::now() - std::time::Duration::from_secs(900)).to_string();
     let (s, v) = call(&app, signed("GET", "/api/v1/me", "", &old, None)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert!(v["error"].as_str().unwrap().contains("5 minutes"), "{v}");
@@ -1119,7 +1119,7 @@ async fn bloodhound_compatible_upload_api() {
     let (id, key, bearer) = (v["id"].as_str().unwrap().to_string(), v["bloodhound_key"].as_str().unwrap().to_string(), v["token"].as_str().unwrap().to_string());
 
     let signed = |method: &str, uri: &str, body: Vec<u8>, ctype: &str, key: &str| {
-        let date = humantime::format_rfc3339_micros(std::time::SystemTime::now()).to_string().replace('Z', "+00:00");
+        let date = ch_server::rfc3339::format_rfc3339_micros(std::time::SystemTime::now()).to_string().replace('Z', "+00:00");
         let sig = bh_signature(key.as_bytes(), method, uri, &date, &body);
         Request::builder()
             .method(method)

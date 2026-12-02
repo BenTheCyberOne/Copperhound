@@ -1,0 +1,59 @@
+# cargo-deny: known vulnerabilities, licences and crate sources.
+# `cargo deny check` locally; CI runs it on every push.
+
+[graph]
+all-features = false
+
+[advisories]
+# RustSec advisories fail the check; unmaintained crates warn only for direct dependencies.
+unmaintained = "workspace"
+yanked = "deny"
+# Each ignored advisory: why it does not apply to how CopperHound uses the crate.
+ignore = [
+    # rsa (Marvin attack) needs private-key decryption or signing; CopperHound only
+    # verifies SAML and JWT signatures with public keys. No fixed release on this line.
+    { id = "RUSTSEC-2023-0071", reason = "public-key verification only" },
+    # crypto-bigint timing leaks matter for secret integers; ECDSA here only
+    # verifies JWT signatures (public inputs). Pulled in by jsonwebtoken / p256.
+    { id = "RUSTSEC-2026-0387", reason = "verification of public data only" },
+    # curve25519-dalek 4.x is affected only when built on nightly with the AVX-512
+    # backend; releases are built with stable Rust.
+    { id = "RUSTSEC-2026-0620", reason = "stable toolchain, AVX-512 backend not compiled" },
+]
+
+[licenses]
+# Compatible with distributing CopperHound under Apache-2.0.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "BSL-1.0",
+    "0BSD",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+# No OpenSSL: TLS is rustls only.
+deny = [
+    { name = "openssl" },
+    { name = "openssl-sys" },
+    { name = "native-tls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -252,7 +252,7 @@ pub fn store_saved(path: &Path, items: &[SavedQuery]) -> Result<()> {
 }
 
 pub fn now_rfc3339() -> String {
-    humantime::format_rfc3339_seconds(SystemTime::now()).to_string()
+    crate::rfc3339::format_rfc3339_seconds(SystemTime::now()).to_string()
 }
 
 impl AppState {

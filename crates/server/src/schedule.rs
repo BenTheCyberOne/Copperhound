@@ -70,11 +70,11 @@ pub fn unix_now() -> i64 {
 }
 
 pub fn fmt_ts(secs: i64) -> String {
-    humantime::format_rfc3339_seconds(UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64)).to_string()
+    crate::rfc3339::format_rfc3339_seconds(UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64)).to_string()
 }
 
 pub fn parse_ts(s: &str) -> Option<i64> {
-    humantime::parse_rfc3339(s).ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+    crate::rfc3339::parse_rfc3339(s).ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
 }
 
 fn parse_hm(at: &str) -> Result<i64, String> {

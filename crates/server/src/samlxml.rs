@@ -483,7 +483,7 @@ pub struct Verified {
 }
 
 fn time(s: &str) -> Result<i64> {
-    let t = humantime::parse_rfc3339_weak(s.trim().trim_end_matches('Z')).map_err(|_| format!("invalid time {s:?}"))?;
+    let t = crate::rfc3339::parse_rfc3339_weak(s.trim().trim_end_matches('Z')).map_err(|_| format!("invalid time {s:?}"))?;
     Ok(t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
 }
 

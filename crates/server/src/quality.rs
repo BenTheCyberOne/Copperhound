@@ -190,7 +190,7 @@ pub fn compute(g: &Graph, sources: &[Value]) -> Value {
             let collected = s.get("collected_at").and_then(Value::as_str).map(|a| (a, true));
             let when = collected.or_else(|| s.get("file_mtime").and_then(Value::as_str).map(|a| (a, false)));
             if let Some((at, exact)) = when {
-                if let Ok(t) = humantime::parse_rfc3339_weak(at) {
+                if let Ok(t) = crate::rfc3339::parse_rfc3339_weak(at) {
                     let t = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
                     if best.as_ref().is_none_or(|b| t > b.0) {
                         best = Some((t, at.to_string(), exact));

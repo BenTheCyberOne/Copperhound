@@ -25,6 +25,7 @@
 pub mod agent;
 pub mod de;
 pub mod emit;
+pub mod entra;
 pub mod ldap;
 pub mod ldapdomaindump;
 pub mod logons;
@@ -366,6 +367,8 @@ enum Format {
     Defender,
     /// `copperhound-agent` sessions and local groups (`meta.type` `copperhound-agent`).
     Agent,
+    /// Conditional Access policies and OAuth2 grants (`meta.type` `copperhound-entra`).
+    Entra,
 }
 
 impl Format {
@@ -378,6 +381,7 @@ impl Format {
             Format::Logons => "logons",
             Format::Defender => "defender",
             Format::Agent => "agent",
+            Format::Entra => "entra",
         }
     }
 }
@@ -407,6 +411,7 @@ fn parse_batch(
             Format::Logons => logons::extract(bytes, &mut em),
             Format::Defender => serde_json::from_slice::<logons::DefenderRecord>(bytes).map(|r| logons::extract_defender(r, &mut em)),
             Format::Agent => serde_json::from_slice::<agent::Record>(bytes).map(|r| agent::extract(r, &mut em)),
+            Format::Entra => serde_json::from_slice::<entra::Record>(bytes).map(|r| entra::extract(r, &mut em)),
         };
         if let Err(err) = res {
             em.error(|| format!("{file} @ byte {s}: {err}"));
@@ -472,6 +477,7 @@ fn scan_file(path: &Path, source: u32) -> Result<Option<ScannedFile>> {
         Layout::Array => Format::LdapDomainDump,
         Layout::Wrapped if meta_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("copperhound-logons")) => Format::Logons,
         Layout::Wrapped if meta_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(agent::META_TYPE)) => Format::Agent,
+        Layout::Wrapped if meta_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(entra::META_TYPE)) => Format::Entra,
         Layout::Wrapped
             if meta_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("azure"))
                 || ranges.first().is_some_and(|&(s, e)| looks_like_azurehound(&map[s..e])) =>
@@ -482,7 +488,7 @@ fn scan_file(path: &Path, source: u32) -> Result<Option<ScannedFile>> {
     };
     // Kind from the file name, else from `meta.type` (v6 writes meta after data).
     // AzureHound files mix kinds; each record carries its own.
-    let kind = if matches!(format, Format::AzureHound | Format::Logons | Format::Defender | Format::Agent) {
+    let kind = if matches!(format, Format::AzureHound | Format::Logons | Format::Defender | Format::Agent | Format::Entra) {
         None
     } else {
         NodeKind::from_file_name(&display).or_else(|| {

@@ -18,6 +18,7 @@ and how several collections are merged into one graph.
 | CopperHound logon export | `{"meta":{"type":"copperhound-logons"},"data":[…]}` from `scripts/Export-CopperHoundLogons.ps1` | sessions from Security event 4624; see [Sessions from logon data](#sessions-from-logon-data) |
 | Microsoft Defender XDR `DeviceLogonEvents` | advanced hunting export as JSON array or `.csv` | sessions; same section |
 | `copperhound-agent` | `{"meta":{"type":"copperhound-agent"},"data":[…]}` | sessions and local group members; see [Session and local-group agent](#session-and-local-group-agent) |
+| `copperhound-entra` | `{"meta":{"type":"copperhound-entra"},"data":[…]}` | Conditional Access policies and OAuth2 grants; see [Conditional Access and consent](#conditional-access-and-consent) |
 
 All inputs can be given as files, directories or `.zip` archives (zips may
 contain LDIF, `.ldif.gz` and snapshots too), on the CLI or uploaded to the
@@ -164,6 +165,42 @@ Without a server: `copperhound-agent run --targets hosts.txt --no-upload --out
 results\` writes the JSON for a manual upload. `copperhound-agent check
 HOST` prints what the agent sees on one computer.
 
+## Conditional Access and consent
+
+AzureHound doesn't read Conditional Access or delegated (OAuth2) permission
+grants. CopperHound can, alongside it: under **Admin → Collectors → Entra**,
+add the tenant with an app registration that has the `Policy.Read.All` and
+`Directory.Read.All` application permissions (admin consented) and a client
+secret. **Test** signs in and checks both permissions.
+
+Each run writes `uploads/entra-<name>.json` and ingests it. You get:
+
+- `AZConditionalAccessPolicy` nodes with `AZCAIncludes` / `AZCAExcludes` edges
+  to the users, groups, roles (or the tenant, for *All users*) they target.
+- `AZMFAEnforced` from a policy to each user it forces through MFA (or
+  blocks) on every sign-in. Only policies that are on, require MFA or an
+  authentication strength (alone or AND-ed with other controls) or block, and
+  cover all cloud apps and client types with no location, platform, device,
+  risk or flow condition count. Users are reached directly, through *All
+  users*, nested groups, active or eligible role holders (eligible ones are
+  covered once they activate), and guests when the policy targets them.
+  Exclusions win.
+- `AZOAuth2PermissionGrant` nodes: client service principal
+  `-AZDelegatedGrant->` grant `-AZGrantTo->` resource, and `-AZConsentFor->`
+  the tenant (admin consent) or the one user. Properties flag privileged
+  scopes (`Directory.ReadWrite.All`, `RoleManagement.ReadWrite.Directory`, …)
+  and broad data scopes (`Mail.Read`, `Files.ReadWrite.All`, …).
+
+None of these edges are traversable. They feed findings: privileged users
+without enforced MFA, MFA policies that exclude privileged users, report-only
+MFA policies, apps with directory-control or organisation-wide data grants, and
+users without enforced MFA. The MFA findings only look at tenants with
+policy data.
+
+When several Entra files are loaded, the newest one decides a policy's
+targets. The collector overwrites its file each run, so deleted policies and
+revoked grants drop out at the next ingest.
+
 ## Derived edges
 
 - **AD:** `DCSync` (from `GetChanges` + `GetChangesAll`), local-group rights
@@ -190,7 +227,8 @@ HOST` prints what the agent sees on one computer.
   identities, key vault access, MS Graph app permissions, plus post-processed
   `AZGlobalAdmin`, `AZPrivilegedRoleAdmin`, `AZPrivilegedAuthAdmin`,
   `AZResetPassword`, `AZAddMembers`, `AZAddSecret`, `AZAddOwner`,
-  `AZExecuteCommand`, `AZMG*`.
+  `AZExecuteCommand`, `AZMG*`, and `AZMFAEnforced` from Conditional Access
+  (see [Conditional Access and consent](#conditional-access-and-consent)).
 - **Hybrid:** `SyncedToEntraUser` / `SyncedToADUser` link synced Entra users to
   their AD accounts (by on-prem SID or immutable id);
   `SyncedToEntraGroup` / `SyncedToADGroup` do the same for groups.

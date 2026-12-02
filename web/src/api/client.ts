@@ -71,6 +71,9 @@ import type {
   CostProfile,
   Environment,
   KindStyle,
+  EntraTarget,
+  EntraTargetInput,
+  EntraTest,
   LdapTarget,
   LdapTargetInput,
   FindingHistory,
@@ -565,6 +568,11 @@ export const api = {
   runLdapTarget: (id: string) => call<object>("POST", `/collect/ldap/${encodeURIComponent(id)}/run`, { body: {} }),
   testLdapTarget: (id: string) =>
     call<{ ok: boolean; error?: string; dns_host_name?: string; default_naming_context?: string }>("POST", `/collect/ldap/${encodeURIComponent(id)}/test`, { body: {} }),
+  entraTargets: () => call<EntraTarget[]>("GET", "/collect/entra"),
+  saveEntraTarget: (t: EntraTargetInput) => call<EntraTarget>("PUT", "/collect/entra", { body: t }),
+  deleteEntraTarget: (id: string) => call<object>("DELETE", `/collect/entra/${encodeURIComponent(id)}`),
+  runEntraTarget: (id: string) => call<object>("POST", `/collect/entra/${encodeURIComponent(id)}/run`, { body: {} }),
+  testEntraTarget: (id: string) => call<EntraTest>("POST", `/collect/entra/${encodeURIComponent(id)}/test`, { body: {} }),
   createCollector: (name: string, kind: CollectorKind, interval_hours: number) =>
     call<NewCollectorResponse>("POST", "/collectors", { body: { name, kind, interval_hours } }),
   deleteCollector: (id: string) => call<object>("DELETE", `/collectors/${encodeURIComponent(id)}`),

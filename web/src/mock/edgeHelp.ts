@@ -690,4 +690,34 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     abuse: "Request a certificate from the template with the Client Authentication application policy and a privileged user's UPN and SID in the subject alternative name (certipy req -application-policies) and authenticate as that user over Schannel (LDAPS); or request the Certificate Request Agent policy instead and use it to enroll on behalf of the user in another template, then authenticate with PKINIT.",
     remediation: "Install the November 2024 (or later) cumulative update on every CA; duplicate the template as version 2+ and unpublish the version 1 original, or clear 'Supply in the request' and restrict enrollment.",
   },
+  AZCAIncludes: {
+    description: "The Conditional Access policy targets the principal: a user, a group (its members, nested ones included), a directory role (its holders) or, pointing at the tenant, all users.",
+    abuse: "Informational: which sign-ins the policy governs.",
+    remediation: "Informational.",
+  },
+  AZCAExcludes: {
+    description: "The Conditional Access policy leaves the principal out: a user, a group's members or a role's holders. Exclusions win over inclusions.",
+    abuse: "An excluded account signs in without the policy's controls; with a policy requiring MFA, a stolen or reset password is enough.",
+    remediation: "Keep exclusions to break-glass accounts that are monitored, have strong credentials and hold no standing privileged role besides Global Administrator for emergencies.",
+  },
+  AZMFAEnforced: {
+    description: "Derived: the enabled Conditional Access policy requires MFA (or an authentication strength) or blocks sign-in for every cloud app, with no location, platform, device, risk or client-app condition that could leave a sign-in uncovered, and the user is included and not excluded (holders of an eligible role count once they activate it).",
+    abuse: "Informational: a password alone does not sign this user in. Paths that end in resetting or stealing the user's password still need a second factor or a session token.",
+    remediation: "Informational.",
+  },
+  AZDelegatedGrant: {
+    description: "The client application (service principal) holds delegated permissions (OAuth2 scopes) described by the grant node: it acts as the signed-in user with those scopes.",
+    abuse: "Whoever controls the application (owners, holders of AZAddSecret / AZAddOwner) receives tokens with these scopes each time a consenting user signs in to it, and can lure users into doing so.",
+    remediation: "Review consented applications regularly, remove unused grants, allow user consent only to verified publishers for low-impact permissions, and require admin consent workflows.",
+  },
+  AZGrantTo: {
+    description: "The delegated permission grant is for this resource API (for example Microsoft Graph or Exchange Online).",
+    abuse: "Informational.",
+    remediation: "Informational.",
+  },
+  AZConsentFor: {
+    description: "Who the delegated permissions apply to: one user (that user consented, or an admin consented on their behalf) or, pointing at the tenant, every user (admin consent for the organisation).",
+    abuse: "With admin consent for the organisation, any user who signs in to the application gives it the granted access to their data, or to the directory for privileged scopes held by an administrator.",
+    remediation: "Revoke grants that are not needed (Remove-MgOauth2PermissionGrant) and prefer per-user consent for broad scopes.",
+  },
 };

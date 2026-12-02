@@ -18,6 +18,7 @@ pub mod dbadmin;
 pub mod env;
 pub mod hmac_auth;
 pub mod kindstyle;
+pub mod entracollect;
 pub mod ldapcollect;
 pub mod probe;
 pub mod costs;
@@ -126,6 +127,10 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/collect/ldap/{id}", delete(ldapcollect::remove))
         .route("/collect/ldap/{id}/run", post(ldapcollect::run_now))
         .route("/collect/ldap/{id}/test", post(ldapcollect::test))
+        .route("/collect/entra", get(entracollect::list).put(entracollect::upsert))
+        .route("/collect/entra/{id}", delete(entracollect::remove))
+        .route("/collect/entra/{id}/run", post(entracollect::run_now))
+        .route("/collect/entra/{id}/test", post(entracollect::test))
         .route("/findings/accepted", get(risk::list))
         .route("/findings/{id}/history", get(analysis::finding_history))
         .route("/findings/{id}/acceptance", axum::routing::put(risk::accept).delete(risk::revoke))
@@ -217,6 +222,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
     watch::spawn(&st);
     schedule::spawn(&st);
     ldapcollect::spawn(&st);
+    entracollect::spawn(&st);
     if backup::take_ingest_marker(&cfg.data_dir) {
         match api::queue_ingest(&st, "restore") {
             Ok(id) => tracing::info!("rebuilding the graph from the restored uploads (job {id})"),

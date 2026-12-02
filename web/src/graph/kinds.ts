@@ -41,6 +41,8 @@ const COLORS: Record<NodeKind, string> = {
   AZManagedCluster: "#4338ca",
   AZVMScaleSet: "#99f6e4",
   AZWebApp: "#22d3ee",
+  AZConditionalAccessPolicy: "#fbbf24",
+  AZOAuth2PermissionGrant: "#f472b6",
 
   Unknown: "#6b7280",
 };

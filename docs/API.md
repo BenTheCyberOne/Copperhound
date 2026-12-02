@@ -16,7 +16,7 @@ The web UI (served from `/`) is built on this API, and scripts can use it too. P
 5. [Reports, notifications, schedules and alerts](#5-reports-notifications-schedules-and-alerts)
    - [Reports](#reports) · [Notification channels](#notification-channels-admin) · [Scheduled reports](#scheduled-reports-admin) · [Change alerts](#change-alerts)
 6. [Administration](#6-administration)
-   - [Own account and API tokens](#own-account-and-api-tokens) · [Two-factor sign-in](#two-factor-sign-in-totp) · [Users](#users-admin) · [Audit log](#audit-log-admin) · [Settings and watch folder](#settings-and-watch-folder-admin) · [Built-in LDAP collector](#built-in-ldap-collector-admin) · [Collector clients](#collector-clients-admin) · [Node kind styles](#node-kind-styles) · [Network conduits](#network-conduits) · [Backup and restore](#backup-and-restore-admin) · [Database management](#database-management-admin)
+   - [Own account and API tokens](#own-account-and-api-tokens) · [Two-factor sign-in](#two-factor-sign-in-totp) · [Users](#users-admin) · [Audit log](#audit-log-admin) · [Settings and watch folder](#settings-and-watch-folder-admin) · [Built-in LDAP collector](#built-in-ldap-collector-admin) · [Entra collector](#entra-collector-admin) · [Collector clients](#collector-clients-admin) · [Node kind styles](#node-kind-styles) · [Network conduits](#network-conduits) · [Backup and restore](#backup-and-restore-admin) · [Database management](#database-management-admin)
 7. [Single sign-on](#7-single-sign-on)
    - [Sign-in providers](#sign-in-providers) · [OpenID Connect](#openid-connect) · [SSO accounts](#sso-accounts) · [OIDC configuration](#oidc-configuration-admin) · [SAML 2.0](#saml-20) · [Break-glass](#break-glass-when-may-the-built-in-admin-use-its-password) · [SSO audit actions](#sso-audit-actions)
 8. [BloodHound-compatible API (`/api/v2`)](#8-bloodhound-compatible-api-apiv2)
@@ -274,6 +274,9 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET, PUT | `/collect/ldap` | admin | [LDAP collector](#built-in-ldap-collector-admin) |
 | DELETE | `/collect/ldap/{id}` | admin | [LDAP collector](#built-in-ldap-collector-admin) |
 | POST | `/collect/ldap/{id}/test`, `/collect/ldap/{id}/run` | admin | [LDAP collector](#built-in-ldap-collector-admin) |
+| GET, PUT | `/collect/entra` | admin | [Entra collector](#entra-collector-admin) |
+| DELETE | `/collect/entra/{id}` | admin | [Entra collector](#entra-collector-admin) |
+| POST | `/collect/entra/{id}/test`, `/collect/entra/{id}/run` | admin | [Entra collector](#entra-collector-admin) |
 | GET, POST | `/collectors` | admin | [Collector clients](#collector-clients-admin) |
 | DELETE | `/collectors/{id}` | admin | [Collector clients](#collector-clients-admin) |
 | GET | `/agent/targets` | viewer, uploader | [Agent](#agent-sessions-and-local-groups) |
@@ -1162,6 +1165,27 @@ LDIF as `copperhound-*` attributes. `assume_ntlm_allowed` (only with `probe`) re
 be derived without SharpHound. WebClient, LDAPS channel binding, HTTPS EPA and CA RPC encryption are not
 probed.
 
+### Entra collector (admin)
+
+Reads Conditional Access policies and OAuth2 permission grants from Microsoft Graph (client credentials),
+to go with AzureHound data:
+
+- `GET /collect/entra` → targets (`client_secret` never returned; `secret_set`, `running`, `last_run`,
+  `last_ok`, `last_error`, `last_policies`, `last_grants`, `last_seconds`).
+- `PUT /collect/entra` `{"id"?, "name", "enabled", "tenant_id", "client_id", "client_secret"?, "authority"?, "graph"?, "interval_hours"?: 24}`
+  — create or update. `tenant_id` and `client_id` are GUIDs. Omit `client_secret` to keep the stored one;
+  it is kept only while the tenant, client and endpoints stay the same. `authority` (default
+  `https://login.microsoftonline.com`) and `graph` (default `https://graph.microsoft.com`) select a sovereign
+  cloud and must be `https://`.
+- `POST /collect/entra/{id}/test` → `{"ok", "checks": {"policies": {"ok", "error"?}, "grants": {…}}}` or
+  `{"ok": false, "error"}` when sign-in fails.
+- `POST /collect/entra/{id}/run` → `{"started": "<id>"}`; 409 while running.
+- `DELETE /collect/entra/{id}` → `{"deleted": "<id>"}`.
+
+A run reads `/v1.0/identity/conditionalAccess/policies` (`Policy.Read.All`), `/v1.0/oauth2PermissionGrants`
+and service principal names (`Directory.Read.All`), following `@odata.nextLink` on the Graph host only and
+honouring `Retry-After`. It writes `uploads/entra-<name>.json` (`copperhound-entra`, replaced each run) and
+queues an ingest. The secret is stored in `<data>/entra_collect.json`.
 ### Collector clients (admin)
 
 - `POST /collectors` `{"name", "kind": "sharphound|azurehound|bloodhound-python|ldap|agent", "interval_hours"?: 24}`

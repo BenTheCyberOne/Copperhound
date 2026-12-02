@@ -15,6 +15,13 @@ Notable changes to CopperHound. The format follows
   removes older data. Earlier days' results are compacted into one file per day and expire after
   `agent.retention_days`.
 - An ingest requested while another runs (by an agent upload) starts when the first one finishes.
+- **Entra Conditional Access and consent**: an Entra collector (Admin → Collectors) reads Conditional Access
+  policies and OAuth2 permission grants from Microsoft Graph, next to AzureHound. New `AZConditionalAccessPolicy`
+  and `AZOAuth2PermissionGrant` nodes; `AZCAIncludes`, `AZCAExcludes`, `AZDelegatedGrant`, `AZGrantTo`,
+  `AZConsentFor` edges; and `AZMFAEnforced` from each policy to every user it really forces through MFA
+  (nested groups, eligible roles and exclusions resolved). Six findings: privileged users without enforced MFA,
+  MFA policies excluding privileged users, report-only MFA policies, directory-control delegated grants,
+  organisation-wide mail / file grants, users without enforced MFA.
 
 ### Fixed
 

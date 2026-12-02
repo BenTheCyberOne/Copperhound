@@ -29,6 +29,8 @@ export const AZURE_KINDS = [
   "AZManagedCluster",
   "AZVMScaleSet",
   "AZWebApp",
+  "AZConditionalAccessPolicy",
+  "AZOAuth2PermissionGrant",
 ] as const;
 
 export type NodeKind =
@@ -428,6 +430,39 @@ export interface LdapTarget extends Omit<LdapTargetInput, "password"> {
   last_error: string | null;
   last_objects: number;
   last_seconds: number;
+}
+
+export interface EntraTargetInput {
+  id?: string;
+  name: string;
+  enabled: boolean;
+  tenant_id: string;
+  client_id: string;
+  /** null/empty keeps the stored secret. */
+  client_secret?: string | null;
+  /** Empty: https://login.microsoftonline.com. */
+  authority: string;
+  /** Empty: https://graph.microsoft.com. */
+  graph: string;
+  interval_hours: number;
+}
+
+export interface EntraTarget extends Omit<EntraTargetInput, "client_secret"> {
+  id: string;
+  secret_set: boolean;
+  running: boolean;
+  last_run: string | null;
+  last_ok: string | null;
+  last_error: string | null;
+  last_policies: number;
+  last_grants: number;
+  last_seconds: number;
+}
+
+export interface EntraTest {
+  ok: boolean;
+  error?: string;
+  checks?: Record<string, { ok: boolean; error?: string }>;
 }
 
 export type CollectorKind = "sharphound" | "azurehound" | "bloodhound-python" | "ldap" | "agent";

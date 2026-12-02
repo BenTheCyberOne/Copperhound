@@ -581,6 +581,7 @@ let pathCostOverrides: { effort: Record<string, number>; stealth: Record<string,
 
 /** Mock LDAP collection targets. */
 let mockLdap: Record<string, unknown>[] = [];
+let mockEntra: Record<string, unknown>[] = [];
 
 /** Mock two-factor state of the signed-in account. */
 const mockMfa = { enabled: false, pending: false };
@@ -738,6 +739,28 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
       return ok({});
     }
     if (m[3] === "test") return ok({ ok: false, error: "mock mode: no domain controller to reach" });
+    if (m[3] === "run") return ok({ started: id });
+  }
+  if (p === "/collect/entra") {
+    if (method === "GET") return ok(mockEntra);
+    if (method === "PUT") {
+      const t = b as Record<string, unknown>;
+      const id = (t.id as string) || Math.random().toString(16).slice(2, 8);
+      const rec = { ...t, id, secret_set: true, running: false, last_run: null, last_ok: null, last_error: null, last_policies: 0, last_grants: 0, last_seconds: 0 };
+      delete (rec as Record<string, unknown>).client_secret;
+      const i = mockEntra.findIndex((x) => x.id === id);
+      if (i >= 0) mockEntra[i] = rec;
+      else mockEntra.push(rec);
+      return ok(rec);
+    }
+  }
+  if ((m = /^\/collect\/entra\/([^/]+)(\/(run|test))?$/.exec(p))) {
+    const id = m[1]!;
+    if (method === "DELETE") {
+      mockEntra = mockEntra.filter((x) => x.id !== id);
+      return ok({});
+    }
+    if (m[3] === "test") return ok({ ok: false, error: "mock mode: no tenant to sign in to" });
     if (m[3] === "run") return ok({ started: id });
   }
   if (method === "GET" && p === "/environments") {

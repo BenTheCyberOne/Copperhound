@@ -8,6 +8,7 @@ import { NumberField } from "../../components/NumberField";
 import { Modal } from "../../components/Modal";
 import { EmptyState } from "../../components/StatusView";
 import { useApp } from "../../state/AppContext";
+import { EntraTargets } from "./EntraTargets";
 import { LdapTargets } from "./LdapTargets";
 
 const KINDS: { id: CollectorKind; label: string }[] = [
@@ -203,6 +204,7 @@ export function CollectorsView() {
       )}
       {list?.some((c) => c.kind === "agent") && <AgentPanel />}
       <LdapTargets />
+      <EntraTargets />
       {created && <Created r={created} onClose={() => setCreated(null)} />}
     </div>
   );

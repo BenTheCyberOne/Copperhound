@@ -64,6 +64,8 @@ node_kinds! {
     AzManagedCluster = 30 => "AZManagedCluster",
     AzVmScaleSet = 31 => "AZVMScaleSet",
     AzWebApp = 32 => "AZWebApp",
+    AzCaPolicy = 33 => "AZConditionalAccessPolicy",
+    AzOAuth2Grant = 34 => "AZOAuth2PermissionGrant",
 }
 
 /// First raw kind value used for custom (OpenGraph) node kinds; built-in
@@ -309,6 +311,13 @@ pub const BUILTIN_EDGE_KINDS: &[(&str, bool)] = &[
     // ---- ADCS: rogue CA trust and EKUwu (docs/EDGES.md, "ADCS") ----
     ("ADCSESC5", true),
     ("ADCSESC15", true),
+    // Entra supplement (copperhound-entra): Conditional Access and consent grants.
+    ("AZCAIncludes", false),
+    ("AZCAExcludes", false),
+    ("AZMFAEnforced", false),
+    ("AZDelegatedGrant", false),
+    ("AZGrantTo", false),
+    ("AZConsentFor", false),
 ];
 
 /// Edge kinds appended after the Azure block that belong to the "ADCS" category.

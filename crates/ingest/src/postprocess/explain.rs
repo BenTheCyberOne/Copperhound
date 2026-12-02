@@ -71,6 +71,7 @@ pub const COMPOSITE_KINDS: &[&str] = &[
     "SyncedToADGroup",
     "EntraConnectCredentials",
     "SeamlessSSO",
+    "AZMFAEnforced",
 ];
 
 pub fn is_composite(kind: &str) -> bool {
@@ -117,6 +118,7 @@ pub fn compose(g: &Graph, src: u32, dst: u32, kind: u16) -> Option<Composition> 
         "DCFor" => b.dc_for(src, dst),
         "ClaimSpecialIdentity" => b.special_identity(src, dst),
         "ProtectAdminGroups" => b.adminsdholder(src, dst),
+        "AZMFAEnforced" => b.ca_enforced(src, dst),
         n if n.starts_with("AZMG") => b.ms_graph(src, dst, n),
         n if n.starts_with("AZ") => b.azure_role(src, dst, n),
         _ => b.adcs(src, dst, kind, &name),
@@ -1057,6 +1059,60 @@ impl<'g> B<'g> {
         };
         self.note(msg);
         self.note("Local administrators of the sync server can extract the sync accounts' credentials.");
+    }
+
+    /// `policy -AZMFAEnforced-> user`: the policy's effect and how it reaches
+    /// the user.
+    fn ca_enforced(&mut self, pol: u32, u: u32) {
+        let p = props(self.g, pol);
+        let control = if p.iter().any(|(k, v)| k.eq_ignore_ascii_case("blocks") && v.as_bool() == Some(true)) { "blocks sign-in" } else { "requires MFA" };
+        let msg = format!("{} is enabled and {control} for every cloud app and client, with no location, platform, device or risk condition.", self.name(pol));
+        self.note(msg);
+        let Some(inc) = self.kid("AZCAIncludes") else {
+            self.missing("the policy's AZCAIncludes edges");
+            return;
+        };
+        if self.edge_if(pol, u, "AZCAIncludes") {
+            return;
+        }
+        let targets: Vec<u32> = {
+            let (ds, ks) = self.g.out_edges(pol);
+            ds.iter().zip(ks).filter(|(_, &k)| k == inc).map(|(&d, _)| d).collect()
+        };
+        for &t in &targets {
+            if self.g.kind(t) == NodeKind::AzTenant && self.edge_if(t, u, "AZContains") {
+                self.edges.push((pol, t, inc));
+                let msg = format!("The policy targets all users of {}.", self.name(t));
+                self.note(msg);
+                return;
+            }
+        }
+        let member: Vec<u16> = self.kid("AZMemberOf").into_iter().collect();
+        let roles: Vec<u16> = ["AZHasRole", "AZRoleEligible"].iter().filter_map(|k| self.kid(k)).collect();
+        for &t in &targets {
+            let kinds = match self.g.kind(t) {
+                NodeKind::AzGroup => &member,
+                NodeKind::AzRole => &roles,
+                _ => continue,
+            };
+            if let Some(chain) = self.membership_path(u, t, kinds) {
+                if chain.iter().any(|e| Some(e.2) == self.kid("AZRoleEligible")) {
+                    let msg = format!("{} is eligible for {}: covered once the role is activated.", self.name(u), self.name(t));
+                    self.note(msg);
+                }
+                self.edges.extend(chain);
+                self.edges.push((pol, t, inc));
+                return;
+            }
+        }
+        let guest = prop_text(&props(self.g, u), "userType").is_some_and(|t| t.eq_ignore_ascii_case("Guest"));
+        if guest && self.g.props(pol).to_ascii_lowercase().contains("guestsorexternalusers") {
+            let msg = format!("The policy includes guests and external users; {} is a guest.", self.name(u));
+            self.note(msg);
+            return;
+        }
+        let msg = format!("the policy including {}", self.name(u));
+        self.missing(msg);
     }
 
     fn seamless_sso(&mut self, c: u32, u: u32) {

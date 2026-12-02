@@ -5,6 +5,7 @@ mod ad;
 pub mod explain;
 mod adcs;
 mod azure;
+mod ca;
 mod hybrid;
 mod ntlm;
 mod repl;
@@ -33,6 +34,7 @@ pub const PASSES: &[(&str, Pass)] = &[
     ("ntlm", |g, _| ntlm::pass(g)),
     ("azure", |g, _| azure::pass(g)),
     ("hybrid", |g, _| hybrid::pass(g)),
+    ("ca", |g, _| ca::pass(g)),
 ];
 
 /// Nodes that post-processing tags Tier Zero once derived edges exist:

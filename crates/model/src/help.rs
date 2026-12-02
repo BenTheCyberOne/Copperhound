@@ -701,6 +701,36 @@ pub fn edge_help(name: &str) -> Option<EdgeHelp> {
             "None by itself.",
             "Informational.",
         ),
+        "AZCAIncludes" => h(
+            "The Conditional Access policy targets the principal: a user, a group (its members, nested ones included), a directory role (its holders) or, pointing at the tenant, all users.",
+            "Informational: which sign-ins the policy governs.",
+            "Informational.",
+        ),
+        "AZCAExcludes" => h(
+            "The Conditional Access policy leaves the principal out: a user, a group's members or a role's holders. Exclusions win over inclusions.",
+            "An excluded account signs in without the policy's controls; with a policy requiring MFA, a stolen or reset password is enough.",
+            "Keep exclusions to break-glass accounts that are monitored, have strong credentials and hold no standing privileged role besides Global Administrator for emergencies.",
+        ),
+        "AZMFAEnforced" => h(
+            "Derived: the enabled Conditional Access policy requires MFA (or an authentication strength) or blocks sign-in for every cloud app, with no location, platform, device, risk or client-app condition that could leave a sign-in uncovered, and the user is included and not excluded (holders of an eligible role count once they activate it).",
+            "Informational: a password alone does not sign this user in. Paths that end in resetting or stealing the user's password still need a second factor or a session token.",
+            "Informational.",
+        ),
+        "AZDelegatedGrant" => h(
+            "The client application (service principal) holds delegated permissions (OAuth2 scopes) described by the grant node: it acts as the signed-in user with those scopes.",
+            "Whoever controls the application (owners, holders of AZAddSecret / AZAddOwner) receives tokens with these scopes each time a consenting user signs in to it, and can lure users into doing so.",
+            "Review consented applications regularly, remove unused grants, allow user consent only to verified publishers for low-impact permissions, and require admin consent workflows.",
+        ),
+        "AZGrantTo" => h(
+            "The delegated permission grant is for this resource API (for example Microsoft Graph or Exchange Online).",
+            "Informational.",
+            "Informational.",
+        ),
+        "AZConsentFor" => h(
+            "Who the delegated permissions apply to: one user (that user consented, or an admin consented on their behalf) or, pointing at the tenant, every user (admin consent for the organisation).",
+            "With admin consent for the organisation, any user who signs in to the application gives it the granted access to their data, or to the directory for privileged scopes held by an administrator.",
+            "Revoke grants that are not needed (Remove-MgOauth2PermissionGrant) and prefer per-user consent for broad scopes.",
+        ),
         "SeamlessSSO" => h(
             "The AZUREADSSOACC computer account holds the Kerberos key Entra ID uses for Seamless SSO. The edge points to every synced Entra user of the account's AD domain.",
             "With the account's NT hash or AES key (DCSync, or control of the object), forge a Kerberos service ticket for any synced user and exchange it at Entra ID for a sign-in as that user.",

@@ -98,6 +98,10 @@ pub mod cat {
     /// Role-filter records (`AZKeyVaultOwner`, …): `AZ_RBAC_LIST + i` for
     /// the i-th list key in [`super::RBAC_LISTS`].
     pub const AZ_RBAC_LIST: u8 = 8;
+    /// Conditional Access policy targets (`AZCAIncludes` / `AZCAExcludes`).
+    pub const AZ_CA: u8 = 20;
+    /// Delegated permission grant edges.
+    pub const AZ_GRANT: u8 = 21;
 
     /// Session categories (subject to the session window).
     pub fn is_session(c: u8) -> bool {

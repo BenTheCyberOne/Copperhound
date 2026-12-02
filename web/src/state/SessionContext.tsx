@@ -15,6 +15,8 @@ interface SessionState {
   me: Me | null;
   reloadMe: () => void;
   atLeast: (r: Role) => boolean;
+  /** Limited to some environments: graph-wide pages (posture, data, alerts) are closed. */
+  scoped: boolean;
   /** Props for a control that needs role `r`: disabled with an explanatory tooltip when too low. */
   gate: (r: Role, title?: string) => { disabled: boolean; title: string | undefined };
 }
@@ -40,6 +42,7 @@ export function SessionProvider({ username, role: loginRole, children }: { usern
       me,
       reloadMe,
       atLeast,
+      scoped: !!me?.scoped,
       gate: (r, title) =>
         atLeast(r)
           ? { disabled: false, title }

@@ -245,14 +245,14 @@ fn items_for(g: &Graph, edges: &[EdgeRef]) -> (Vec<FixItem>, Vec<Value>) {
     (items, missing)
 }
 
-async fn with_items(st: &std::sync::Arc<AppState>, edges: Vec<EdgeRef>) -> Result<(Vec<FixItem>, Vec<Value>), ApiError> {
+async fn with_items(st: &std::sync::Arc<AppState>, who: &Principal, edges: Vec<EdgeRef>) -> Result<(Vec<FixItem>, Vec<Value>), ApiError> {
     if edges.is_empty() || edges.len() > MAX_EDGES {
         return Err(ApiError::bad(format!("1-{MAX_EDGES} edges")));
     }
     let st = st.clone();
+    let who = who.clone();
     tokio::task::spawn_blocking(move || {
-        let guard = st.graph.read_recursive();
-        let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
+        let l = crate::view::loaded(&st, &who)?;
         Ok(items_for(&l.graph, &edges))
     })
     .await
@@ -265,8 +265,8 @@ pub struct CommandsReq {
 }
 
 /// `POST /remediation/commands` — guidance and a suggested command per edge.
-pub async fn commands(State(st): St, Json(r): Json<CommandsReq>) -> Result<Json<Value>, ApiError> {
-    let (items, missing) = with_items(&st, r.edges).await?;
+pub async fn commands(State(st): St, Extension(who): Extension<Principal>, Json(r): Json<CommandsReq>) -> Result<Json<Value>, ApiError> {
+    let (items, missing) = with_items(&st, &who, r.edges).await?;
     Ok(Json(json!({"items": items, "missing": missing})))
 }
 
@@ -539,7 +539,7 @@ pub async fn create(State(st): St, Extension(who): Extension<Principal>, Json(r)
     if r.note.len() > 4000 || r.title.len() > 250 {
         return Err(ApiError::bad("title at most 250 and note at most 4000 characters"));
     }
-    let (items, missing) = with_items(&st, r.edges).await?;
+    let (items, missing) = with_items(&st, &who, r.edges).await?;
     if items.is_empty() {
         return Err(ApiError::bad("none of the edges' objects are in the loaded graph"));
     }

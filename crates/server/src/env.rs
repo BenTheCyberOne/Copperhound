@@ -106,22 +106,27 @@ pub fn compute(g: &Graph) -> Envs {
     Envs { of, list }
 }
 
-type Cache = Mutex<Option<(u64, Arc<Envs>)>>;
+/// By [`Loaded::cache_key`]: the loaded graph and its environment views.
+type Cache = Mutex<ahash::AHashMap<u64, Arc<Envs>>>;
 
 fn cache() -> &'static Cache {
     static C: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
-    C.get_or_init(|| Mutex::new(None))
+    C.get_or_init(Default::default)
 }
 
-/// Environments of the loaded graph (computed once per generation).
+/// Environments of a loaded graph or view (computed once per generation).
 pub fn of_loaded(l: &Loaded) -> Arc<Envs> {
-    if let Some((g, e)) = cache().lock().as_ref() {
-        if *g == l.generation {
-            return e.clone();
-        }
+    let key = l.cache_key();
+    if let Some(e) = cache().lock().get(&key) {
+        return e.clone();
     }
     let e = Arc::new(compute(&l.graph));
-    *cache().lock() = Some((l.generation, e.clone()));
+    let mut c = cache().lock();
+    c.retain(|k, _| crate::state::key_generation(*k) == l.generation);
+    if c.len() > 64 {
+        c.clear();
+    }
+    c.insert(key, e.clone());
     e
 }
 

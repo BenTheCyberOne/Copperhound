@@ -390,6 +390,63 @@ impl Graph {
         Ok(g)
     }
 
+    /// The induced subgraph of the nodes with `keep[i]`: their columns,
+    /// flags and properties, the edges and sessions between kept nodes, and
+    /// the same edge kind table (edge kind ids stay valid). Node ids are
+    /// renumbered in order; the second value maps new ids to old ones.
+    /// Ingest provenance is not carried over.
+    pub fn subgraph(&self, keep: &[bool]) -> Result<(Graph, Vec<u32>)> {
+        let n = self.node_count();
+        ensure!(keep.len() == n, "keep length mismatch");
+        let old: Vec<u32> = (0..n as u32).filter(|&i| keep[i as usize]).collect();
+        let mut new_of = vec![u32::MAX; n];
+        for (j, &i) in old.iter().enumerate() {
+            new_of[i as usize] = j as u32;
+        }
+        let edges: Vec<Edge> = old
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(j, &u)| {
+                let (d, k) = self.out_edges(u);
+                let new_of = &new_of;
+                d.iter().zip(k).filter_map(move |(&v, &k)| {
+                    let nv = new_of[v as usize];
+                    (nv != u32::MAX).then(|| Edge::new(j as u32, nv, k))
+                })
+            })
+            .collect();
+        let sessions: Vec<SessionMeta> = self
+            .sessions()
+            .iter()
+            .filter_map(|s| {
+                let (c, u) = (new_of[s.computer as usize], new_of[s.user as usize]);
+                (c != u32::MAX && u != u32::MAX).then_some(SessionMeta { computer: c, user: u, ..*s })
+            })
+            .collect();
+        let name_of = |i: u32| -> Option<String> {
+            let n = self.raw_name(i);
+            (!n.is_empty()).then(|| n.to_string())
+        };
+        let props_of = |i: u32| -> Option<String> {
+            let p = self.props(i);
+            (!p.is_empty()).then(|| p.to_string())
+        };
+        let parts = GraphParts {
+            kinds: old.iter().map(|&i| self.kind_raw(i)).collect(),
+            flags: old.iter().map(|&i| self.flags(i)).collect(),
+            names: old.iter().map(|&i| name_of(i)).collect(),
+            oids: old.iter().map(|&i| self.oid(i).to_string()).collect(),
+            props: old.iter().map(|&i| props_of(i)).collect(),
+            edge_chunks: vec![edges],
+            edge_kinds: self.meta.edge_kinds.clone(),
+            traversable: self.meta.traversable.clone(),
+            node_kinds: self.meta.node_kinds.clone(),
+            sessions,
+        };
+        let (g, _) = Graph::build(parts)?;
+        Ok((g, old))
+    }
+
     /// Persist the graph to `dir`. `meta.json` is written last so a partially
     /// written directory never opens.
     pub fn write(&self, dir: &Path) -> Result<()> {
@@ -1011,6 +1068,34 @@ mod tests {
             traversable,
             node_kinds: Vec::new(),
         }
+    }
+
+    #[test]
+    fn subgraph_keeps_columns_edges_and_sessions() {
+        let mut p = parts();
+        p.flags = vec![1, 2, 4];
+        p.sessions = vec![
+            SessionMeta { computer: 2, user: 0, first_seen: 5, last_seen: 9, sources: 1, logon_types: 0, pad: 0 },
+            SessionMeta { computer: 1, user: 0, first_seen: 1, last_seen: 2, sources: 1, logon_types: 0, pad: 0 },
+        ];
+        let (g, _) = Graph::build(p).unwrap();
+        let (s, old) = g.subgraph(&[true, false, true]).unwrap();
+        assert_eq!(old, [0, 2]);
+        assert_eq!(s.node_count(), 2);
+        assert_eq!((s.oid(0), s.name(0), s.flags(0), s.props(0)), ("S-1", "ALICE@X", 1, r#"{"name":"ALICE@X"}"#));
+        assert_eq!((s.oid(1), s.name(1), s.flags(1), s.kind_raw(1)), ("S-3", "PC1.X", 4, 3));
+        assert_eq!(s.lookup("S-3"), Some(1));
+        assert_eq!(s.lookup("S-2"), None);
+        // 0 -> 2 (kind 2) survives; 0 -> 1 and 1 -> 2 touch the dropped node.
+        assert_eq!(s.out_edges(0), (&[1u32][..], &[2u16][..]));
+        assert_eq!(s.in_edges(1), (&[0u32][..], &[2u16][..]));
+        assert_eq!(s.edge_count(), 1);
+        assert_eq!(s.edge_kind_name(2), g.edge_kind_name(2));
+        assert_eq!(s.sessions().len(), 1);
+        assert_eq!((s.sessions()[0].computer, s.sessions()[0].user, s.sessions()[0].last_seen), (1, 0, 9));
+        let (e, old) = g.subgraph(&[false; 3]).unwrap();
+        assert_eq!((e.node_count(), old.len()), (0, 0));
+        assert!(g.subgraph(&[true]).is_err());
     }
 
     /// Zero nodes (e.g. an ingest of empty collector files) round-trips:

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage } from "../../api/client";
-import { ROLES, type ApiTokenInfo, type Role, type RoleInfo, type UserInfo } from "../../api/types";
+import { ROLES, type ApiTokenInfo, type Environment, type Role, type RoleInfo, type UserInfo } from "../../api/types";
 import { Modal } from "../../components/Modal";
 import { useApp } from "../../state/AppContext";
 import { ROLE_LABEL, RoleBadge, useSession } from "../../state/SessionContext";
@@ -8,6 +8,65 @@ import { when } from "../../util/format";
 import { TokenTable } from "../AccountView";
 
 const MIN_PASSWORD = 12;
+
+const limitable = (r: Role) => r === "viewer" || r === "analyst";
+
+/** Checkboxes for the domains and tenants an account may see; none ticked = all. */
+function EnvironmentPicker({ envs, value, onChange }: { envs: Environment[]; value: string[]; onChange: (v: string[]) => void }) {
+  if (envs.length === 0) return <p className="muted small-text">No domains or tenants loaded yet.</p>;
+  const on = (id: string) => value.some((v) => v.toUpperCase() === id.toUpperCase());
+  return (
+    <div className="form-stack env-picker">
+      {envs.map((e) => (
+        <label key={e.id} className="check">
+          <input
+            type="checkbox"
+            checked={on(e.id)}
+            onChange={(x) => onChange(x.target.checked ? [...value, e.id] : value.filter((v) => v.toUpperCase() !== e.id.toUpperCase()))}
+          />
+          {e.name} <span className="muted small-text">{e.kind === "ad" ? "domain" : "tenant"}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** "All" or the names of the environments an account is limited to. */
+function accessText(u: UserInfo, envs: Environment[]): string {
+  const ids = u.environments ?? [];
+  if (ids.length === 0) return "All";
+  return ids.map((id) => envs.find((e) => e.id.toUpperCase() === id.toUpperCase())?.name ?? id).join(", ");
+}
+
+function AccessDialog({ user, envs, onClose, onSave }: { user: UserInfo; envs: Environment[]; onClose: () => void; onSave: (v: string[]) => void }) {
+  const [value, setValue] = useState<string[]>(user.environments ?? []);
+  return (
+    <Modal title={`What ${user.username} can see`} onClose={onClose}>
+      <form
+        className="form-stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave(value);
+        }}
+      >
+        <p className="muted small-text">
+          Tick the domains and tenants this account may see. Nothing ticked means everything. Paths into other environments stop at the
+          border.
+        </p>
+        <EnvironmentPicker envs={envs} value={value} onChange={setValue} />
+        <div className="row gap">
+          <span className="spacer" />
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="primary">
+            Save
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
 
 function PasswordField({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
   return (
@@ -19,10 +78,11 @@ function PasswordField({ value, onChange, label }: { value: string; onChange: (v
   );
 }
 
-function CreateUserDialog({ roles, onClose, onCreated }: { roles: RoleInfo[]; onClose: () => void; onCreated: (u: UserInfo) => void }) {
+function CreateUserDialog({ roles, envs, onClose, onCreated }: { roles: RoleInfo[]; envs: Environment[]; onClose: () => void; onCreated: (u: UserInfo) => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<Role>("viewer");
+  const [environments, setEnvironments] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -31,7 +91,7 @@ function CreateUserDialog({ roles, onClose, onCreated }: { roles: RoleInfo[]; on
     setBusy(true);
     setError(null);
     try {
-      onCreated(await api.createUser(username.trim(), password, role));
+      onCreated(await api.createUser(username.trim(), password, role, limitable(role) ? environments : []));
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -56,6 +116,12 @@ function CreateUserDialog({ roles, onClose, onCreated }: { roles: RoleInfo[]; on
             </label>
           ))}
         </fieldset>
+        {limitable(role) && envs.length > 0 && (
+          <details className="advanced">
+            <summary>Limit to some domains or tenants</summary>
+            <EnvironmentPicker envs={envs} value={environments} onChange={setEnvironments} />
+          </details>
+        )}
         {error && (
           <p className="error" role="alert">
             {error}
@@ -120,6 +186,11 @@ export function UsersView() {
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<UserInfo | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [envs, setEnvs] = useState<Environment[]>([]);
+  const [access, setAccess] = useState<UserInfo | null>(null);
+  useEffect(() => {
+    api.environments().then(setEnvs, () => setEnvs([]));
+  }, []);
 
   const load = useCallback(() => {
     api.users().then(
@@ -212,6 +283,7 @@ export function UsersView() {
               <tr>
                 <th>User</th>
                 <th>Role</th>
+                <th>Can see</th>
                 <th>Status</th>
                 <th>Last sign-in</th>
                 <th>Created</th>
@@ -226,6 +298,8 @@ export function UsersView() {
                 <UserRow
                   key={u.username}
                   u={u}
+                  envs={envs}
+                  onAccess={() => setAccess(u)}
                   self={u.username === self}
                   expanded={expanded === u.username}
                   onToggleTokens={() => setExpanded((x) => (x === u.username ? null : u.username))}
@@ -245,11 +319,24 @@ export function UsersView() {
       {creating && (
         <CreateUserDialog
           roles={roles}
+          envs={envs}
           onClose={() => setCreating(false)}
           onCreated={(u) => {
             setCreating(false);
             setUsers((us) => [...(us ?? []), u]);
             notify(`User ${u.username} created as ${u.role}.`);
+          }}
+        />
+      )}
+      {access && (
+        <AccessDialog
+          user={access}
+          envs={envs}
+          onClose={() => setAccess(null)}
+          onSave={(v) => {
+            const u = access;
+            setAccess(null);
+            void update(u, { environments: v }, v.length ? `limited to ${v.length} environment${v.length === 1 ? "" : "s"}` : "can see everything");
           }}
         />
       )}
@@ -269,6 +356,8 @@ export function UsersView() {
 
 interface RowProps {
   u: UserInfo;
+  envs: Environment[];
+  onAccess: () => void;
   self: boolean;
   expanded: boolean;
   onToggleTokens: () => void;
@@ -280,7 +369,7 @@ interface RowProps {
   onRevoke: (t: ApiTokenInfo) => void;
 }
 
-function UserRow({ u, self, expanded, onToggleTokens, onRole, onToggleDisabled, onReset, onResetMfa, onDelete, onRevoke }: RowProps) {
+function UserRow({ u, envs, onAccess, self, expanded, onToggleTokens, onRole, onToggleDisabled, onReset, onResetMfa, onDelete, onRevoke }: RowProps) {
   return (
     <>
       <tr className={u.disabled ? "row-disabled" : ""}>
@@ -311,6 +400,15 @@ function UserRow({ u, self, expanded, onToggleTokens, onRole, onToggleDisabled, 
               </option>
             ))}
           </select>
+        </td>
+        <td>
+          {limitable(u.role) ? (
+            <button type="button" className="link-btn" onClick={onAccess} title="Choose the domains and tenants this account may see">
+              {accessText(u, envs)}
+            </button>
+          ) : (
+            <span className="muted">All</span>
+          )}
         </td>
         <td>
           <label className="toggle" title={self ? "You cannot disable your own account here" : undefined}>
@@ -352,7 +450,7 @@ function UserRow({ u, self, expanded, onToggleTokens, onRole, onToggleDisabled, 
       </tr>
       {expanded && u.tokens.length > 0 && (
         <tr className="subrow">
-          <td colSpan={7}>
+          <td colSpan={8}>
             <TokenTable tokens={u.tokens} onRevoke={onRevoke} />
           </td>
         </tr>

@@ -35,6 +35,7 @@ pub mod state;
 pub mod tickets;
 pub mod tls;
 pub mod users;
+pub mod view;
 pub mod watch;
 pub mod zonereview;
 

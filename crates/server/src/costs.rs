@@ -20,9 +20,9 @@ pub fn overrides(st: &AppState) -> CostOverrides {
 
 /// `GET /path-costs` → `{"overrides": {effort, stealth}, "defaults": {effort: {kind: cost}, stealth: {...}},
 /// "default_custom": 2, "max": 1000}` (defaults for the loaded graph's kinds).
-pub async fn get_costs(State(st): St) -> ApiResult {
+pub async fn get_costs(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> ApiResult {
     let o = overrides(&st);
-    with_graph_gen(st, move |g, _| {
+    with_graph_gen(st, who, move |g, _| {
         let mut defaults = json!({"effort": {}, "stealth": {}});
         for p in [Profile::Effort, Profile::Stealth] {
             let m = defaults[p.as_str()].as_object_mut().expect("object");
@@ -82,12 +82,12 @@ fn actor(k: NodeKind) -> bool {
 /// `GET /tier0/cheapest?profile=effort&limit=50`: the principals outside Tier
 /// Zero with the cheapest path to it, by cost then name, and how many
 /// principals reach Tier Zero at each cost.
-pub async fn cheapest(State(st): St, Query(q): Query<CheapestQ>) -> ApiResult {
+pub async fn cheapest(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Query(q): Query<CheapestQ>) -> ApiResult {
     let profile = Profile::parse(&q.profile).ok_or_else(|| ApiError::bad("profile must be effort or stealth"))?;
     let o = overrides(&st);
     let unified = st.settings.lock().analysis.unified_tier0;
     let limit = q.limit.clamp(1, 1000);
-    with_graph_gen(st, move |g, generation| {
+    with_graph_gen(st, who, move |g, generation| {
         let t = std::time::Instant::now();
         let f = crate::api::with_session_age(edge_filter(g, false, &[])?.unified_tier0(unified), g, q.session_max_age_days);
         let model = CostModel::new(g, profile, &o);

@@ -39,32 +39,31 @@ pub fn model(st: &AppState, g: &Graph) -> Result<NetModel, ApiError> {
     build_model(g, &c).map(|(m, _)| m).map_err(|e| ApiError::bad(format!("network conduits: {e}")))
 }
 
-fn status(st: &AppState) -> Value {
+fn status(st: &AppState, who: &crate::auth::Principal) -> Value {
     let Some(c) = load(st) else {
         return json!({"conduits": null, "zones": [], "error": null});
     };
-    let guard = st.graph.read_recursive();
-    match guard.as_ref() {
-        None => json!({"conduits": c, "zones": [], "error": null}),
-        Some(l) => match build_model(&l.graph, &c) {
+    match crate::view::loaded(st, who) {
+        Err(_) => json!({"conduits": c, "zones": [], "error": null}),
+        Ok(l) => match build_model(&l.graph, &c) {
             Ok((_, zones)) => json!({"conduits": c, "zones": zones, "error": null}),
             Err(e) => json!({"conduits": c, "zones": [], "error": e}),
         },
     }
 }
 
-pub async fn get_network(State(st): St) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || Json(status(&st))).await.map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+pub async fn get_network(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> Result<Json<Value>, ApiError> {
+    tokio::task::spawn_blocking(move || Json(status(&st, &who))).await.map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-pub async fn put_network(State(st): St, Json(c): Json<Conduits>) -> Result<Json<Value>, ApiError> {
+pub async fn put_network(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Json(c): Json<Conduits>) -> Result<Json<Value>, ApiError> {
     c.validate().map_err(ApiError::bad)?;
     tokio::task::spawn_blocking(move || {
         if let Some(l) = st.graph.read_recursive().as_ref() {
             build_model(&l.graph, &c).map_err(ApiError::bad)?;
         }
         store_json(&path(&st), &c)?;
-        Ok(Json(status(&st)))
+        Ok(Json(status(&st, &who)))
     })
     .await
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -85,14 +84,13 @@ pub struct ExposureQ {
 }
 
 /// Identity exposure vs network-feasible exposure toward a zone (default Tier Zero).
-pub async fn network_exposure(State(st): St, Query(q): Query<ExposureQ>) -> Result<Json<Value>, ApiError> {
+pub async fn network_exposure(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Query(q): Query<ExposureQ>) -> Result<Json<Value>, ApiError> {
     let zone = q.zone.unwrap_or_else(|| crate::analysis::TIER0_ZONE.to_string());
     tokio::task::spawn_blocking(move || {
-        let guard = st.graph.read_recursive();
-        let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
+        let l = crate::view::loaded(&st, &who)?;
         let g = &l.graph;
         let m = model(&st, g)?;
-        let members = crate::analysis::zone_members(&st, g, l.generation, &zone)?;
+        let members = crate::analysis::zone_members(&st, &l, &zone)?;
         let t = Instant::now();
         let identity = exposure_with(g, &members, &Removal::default(), 0);
         let f = EdgeFilter::traversable(g);

@@ -1099,15 +1099,38 @@ At sign-in, send the code as `otp` to `POST /login` (see [Authentication](#authe
 ### Users (admin)
 
 - `GET /users` → `{"users":[User],"roles":[{"id","description"}]}` where
-  `User = {"username","role","created_at","disabled","last_login","tokens":[Token],"source":"local"|"oidc","mfa"}` (SAML accounts also report `"oidc"`)
-- `POST /users` `{"username","password","role"}`
-- `PUT /users/{name}` `{"role"?,"password"?,"disabled"?}`
+  `User = {"username","role","created_at","disabled","last_login","tokens":[Token],"source":"local"|"oidc","mfa","environments":[]}` (SAML accounts also report `"oidc"`)
+- `POST /users` `{"username","password","role","environments"?:[]}`
+- `PUT /users/{name}` `{"role"?,"password"?,"disabled"?,"environments"?}` — `environments` replaces the list,
+  `[]` lifts it; see [Environment-limited accounts](#environment-limited-accounts).
 - `DELETE /users/{name}` → `{"deleted": "<name>"}`
 - `DELETE /users/{name}/tokens/{id}` revokes another user's token → `{"deleted": "<id>"}`
 - The last enabled admin cannot be demoted, disabled or deleted (`400`). Disabling or resetting a password
   ends that user's sessions. SSO accounts have no password (`password` → `400`; see
   [SSO accounts](#sso-accounts)).
 - Stored in `<data>/users.json` (Argon2id hashes).
+
+### Environment-limited accounts
+
+`environments` lists the AD domains (domain SIDs) and Entra tenants (tenant ids) a viewer or analyst may see,
+as `/environments` reports them; empty means all. Ids are stored upper-case, at most 200. Admins and uploaders
+cannot be limited (`400`); changing an account's role to one of those clears the list. `GET /me` reports
+`"scoped": true` for limited accounts. Changes apply to open sessions and API tokens immediately.
+
+A limited account works on a view of the graph: the objects of its environments, plus objects that belong to
+no domain or tenant but are directly connected to them, and the relationships between those. Node ids are
+the view's own; `generation` is the graph's. Every open route answers from the view: `/stats`, `/search`,
+`/nodes…`, `/columns`, `/subgraph`, `/path`, `/query`, `/tier0`, `/tier0/cheapest`, `/edges/…`, `/edge-kinds`,
+`/node-kinds`, `/environments`, `/quality`, `/findings…` (computed for the view on first request: `202`
+until ready), `/simulate`, `/remediation-plan`, `/remediation/commands`, `/zones` (members, exposure,
+membership; hand-added objects outside the view are left out), `/network`, `/network/exposure` and `/report`
+(without posture history). Reading saved queries, accepted risks, path costs and kind styles, and managing
+one's own saved queries, account and tokens, also work.
+
+Every other route answers `403` (`"not available to accounts limited to some environments"`): uploads,
+sources, jobs, ingest, posture, finding history, risk acceptance, marks, zone changes, tickets and alerts.
+Views are built on first use (about 0.25 s for 375,000 objects and 2 million relationships) and rebuilt after
+an ingest or a change of marks; each limited account's findings are then computed once per view.
 
 ### Audit log (admin)
 

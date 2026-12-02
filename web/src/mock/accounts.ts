@@ -79,6 +79,7 @@ const publicUser = (u: MockUser): UserInfo => ({
   disabled: u.disabled,
   last_login: u.last_login,
   tokens: u.tokens.map(({ secret: _secret, ...t }) => t),
+  environments: u.environments ?? [],
 });
 
 export function record(e: Omit<AuditEntry, "ts">): void {
@@ -282,6 +283,7 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
       ...publicUser(me),
       via_token: who.viaToken,
       permissions: { analyse: atLeast(who, "viewer"), upload: who.role === "uploader" || atLeast(who, "analyst"), modify: atLeast(who, "analyst"), admin: atLeast(who, "admin") },
+      scoped: (me.role === "viewer" || me.role === "analyst") && (me.environments ?? []).length > 0,
     });
   }
   if (method === "PUT" && p === "/me/password") {
@@ -342,7 +344,9 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
     if (typeof b.password !== "string" || b.password.length < MIN_PASSWORD_LEN) {
       return fail(400, `password must be at least ${MIN_PASSWORD_LEN} characters`);
     }
-    const u: MockUser = { username: name, role: b.role, source: "local", password: b.password, created_at: now(), disabled: false, last_login: null, tokens: [] };
+    const envs = Array.isArray(b.environments) ? (b.environments as string[]).map((e) => e.toUpperCase()) : [];
+    if (envs.length && b.role !== "viewer" && b.role !== "analyst") return fail(400, "only viewers and analysts can be limited to environments");
+    const u: MockUser = { username: name, role: b.role, source: "local", password: b.password, created_at: now(), disabled: false, last_login: null, tokens: [], environments: envs };
     users.push(u);
     return ok(publicUser(u));
   }
@@ -359,6 +363,10 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
         return fail(400, `password must be at least ${MIN_PASSWORD_LEN} characters`);
       }
       if (validRole(b.role)) u.role = b.role;
+      if (Array.isArray(b.environments)) {
+        if (b.environments.length && u.role !== "viewer" && u.role !== "analyst") return fail(400, "only viewers and analysts can be limited to environments");
+        u.environments = (b.environments as string[]).map((e) => e.toUpperCase());
+      } else if (u.role !== "viewer" && u.role !== "analyst") u.environments = [];
       if (typeof b.disabled === "boolean") u.disabled = b.disabled;
       if (typeof b.password === "string") u.password = b.password;
       if (u.disabled || b.password !== undefined) for (const [t, n] of sessions) if (n === u.username) sessions.delete(t);

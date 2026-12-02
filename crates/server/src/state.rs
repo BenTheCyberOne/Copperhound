@@ -22,10 +22,18 @@ pub struct Loaded {
     pub node_kinds: Vec<(String, u64)>,
     pub edge_kinds: Vec<(String, u64)>,
     pub tier0_cache: Option<(usize, Tier0Report, f64)>,
+    /// 0 for the loaded graph; an environment view's id otherwise
+    /// ([`crate::view`]). Node ids differ between them.
+    pub scope: u32,
 }
 
 impl Loaded {
     /// Stable id of this snapshot (the graph directory name).
+    /// Cache key for data tied to node ids: the generation and the scope.
+    pub fn cache_key(&self) -> u64 {
+        cache_key(self.generation, self.scope)
+    }
+
     pub fn snapshot_id(&self) -> String {
         self.dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
     }
@@ -53,8 +61,20 @@ impl Loaded {
             .map(|(k, c)| (graph.edge_kind_name(k as u16).to_string(), c))
             .collect();
         edge_kinds.sort_by_key(|e| std::cmp::Reverse(e.1));
-        Loaded { graph, dir, generation, loaded_at: SystemTime::now(), node_kinds, edge_kinds, tier0_cache: None }
+        Loaded { graph, dir, generation, loaded_at: SystemTime::now(), node_kinds, edge_kinds, tier0_cache: None, scope: 0 }
     }
+}
+
+const GEN_BITS: u32 = 40;
+
+/// See [`Loaded::cache_key`].
+pub fn cache_key(generation: u64, scope: u32) -> u64 {
+    (generation & ((1 << GEN_BITS) - 1)) | ((scope as u64) << GEN_BITS)
+}
+
+/// The generation part of a [`cache_key`].
+pub fn key_generation(key: u64) -> u64 {
+    key & ((1 << GEN_BITS) - 1)
 }
 
 /// Operator marks, keyed by object id so they survive re-ingest.
@@ -159,6 +179,11 @@ pub struct AppState {
     pub notify: crate::notify::NotifyState,
     /// An agent upload arrived while an ingest ran: ingest again afterwards.
     pub ingest_rerun: std::sync::atomic::AtomicBool,
+    /// Environment views by environment set ([`crate::view`]).
+    pub views: crate::view::Views,
+    /// Bumped when the loaded graph's flags change, retiring every view.
+    pub view_epoch: AtomicU64,
+    pub view_seq: std::sync::atomic::AtomicU32,
 }
 
 /// Zone members keyed by (graph generation, zone id).
@@ -301,6 +326,9 @@ impl AppState {
             zone_cache: Mutex::new(AHashMap::new()),
             notify: crate::notify::NotifyState::load(&data_dir_notify),
             ingest_rerun: std::sync::atomic::AtomicBool::new(false),
+            views: Default::default(),
+            view_epoch: AtomicU64::new(0),
+            view_seq: std::sync::atomic::AtomicU32::new(0),
         });
         if let Some(dir) = latest_graph_dir(&st.graphs_dir()) {
             match Graph::open(&dir) {

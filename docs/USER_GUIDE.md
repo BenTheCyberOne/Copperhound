@@ -270,3 +270,15 @@ Database management (clearing data) is on the **Data** page for admins.
 | `uploader` | Upload and start an ingest only (for collector service accounts) |
 
 Personal API tokens (`cht_…`, under **Account**) act with their owner's role.
+
+### Limiting what someone can see
+
+Viewers and analysts can be limited to some AD domains and Entra tenants: on
+**Users**, click **Can see** and tick them. They then work on just that part
+of the graph. Search, queries, paths, findings, zones and reports all leave
+the rest out, and paths that lead into another domain or tenant stop at the
+border. Posture history, the Data page, alerts and tickets cover the whole
+graph, so they're hidden. Marking objects, accepting risks and editing zones
+change things for everyone, so they're off too.
+
+Changes apply straight away, API tokens included.

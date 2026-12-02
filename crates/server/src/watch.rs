@@ -331,6 +331,7 @@ pub async fn put_settings(State(st): St, Json(new): Json<Settings>) -> Result<Js
         if let Some(l) = st.graph.write().as_mut() {
             l.tier0_cache = None;
         }
+        crate::view::invalidate(&st);
     }
     Ok(get_settings(State(st)).await)
 }

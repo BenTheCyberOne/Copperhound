@@ -380,7 +380,8 @@ export const api = {
     call<CreatedToken>("POST", "/me/tokens", { body: { name, ...(expires_days ? { expires_days } : {}) } }),
   deleteToken: (id: string) => call<object>("DELETE", `/me/tokens/${encodeURIComponent(id)}`),
   users: () => call<UsersResponse>("GET", "/users"),
-  createUser: (username: string, password: string, role: Role) => call<UserInfo>("POST", "/users", { body: { username, password, role } }),
+  createUser: (username: string, password: string, role: Role, environments: string[] = []) =>
+    call<UserInfo>("POST", "/users", { body: { username, password, role, environments } }),
   updateUser: (name: string, update: UserUpdate) => call<UserInfo>("PUT", `/users/${encodeURIComponent(name)}`, { body: update }),
   deleteUser: (name: string) => call<object>("DELETE", `/users/${encodeURIComponent(name)}`),
   revokeUserToken: (name: string, id: string) =>

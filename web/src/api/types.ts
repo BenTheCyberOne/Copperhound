@@ -1003,11 +1003,15 @@ export interface UserInfo {
   tokens: ApiTokenInfo[];
   /** Two-factor sign-in on (absent on older servers). */
   mfa?: boolean;
+  /** Viewers and analysts: the domain / tenant ids they may see; empty or absent = all. */
+  environments?: string[];
 }
 
 export interface Me extends UserInfo {
   via_token: boolean;
   permissions: { analyse: boolean; upload?: boolean; modify: boolean; admin: boolean };
+  /** Limited to some environments (absent on older servers). */
+  scoped?: boolean;
 }
 
 export interface RoleInfo {
@@ -1024,6 +1028,8 @@ export interface UserUpdate {
   role?: Role;
   password?: string;
   disabled?: boolean;
+  /** Replaces the list; [] lifts the limit. */
+  environments?: string[];
 }
 
 export interface AuditEntry {

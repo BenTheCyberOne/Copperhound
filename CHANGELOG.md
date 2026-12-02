@@ -15,6 +15,11 @@ Notable changes to CopperHound. The format follows
   removes older data. Earlier days' results are compacted into one file per day and expire after
   `agent.retention_days`.
 - An ingest requested while another runs (by an agent upload) starts when the first one finishes.
+- **Environment-limited accounts**: viewers and analysts can be limited to some AD domains and Entra tenants
+  (Admin → Users → *Can see*). They work on a view of the graph holding only those environments: search,
+  queries, paths, Tier Zero, findings, zones and reports never show other objects, and paths into other
+  environments stop at the border. Graph-wide pages (posture history, data, alerts, tickets) and changes
+  that affect everyone (marks, risk acceptance, zone edits) are closed to them.
 - **Entra Conditional Access and consent**: an Entra collector (Admin → Collectors) reads Conditional Access
   policies and OAuth2 permission grants from Microsoft Graph, next to AzureHound. New `AZConditionalAccessPolicy`
   and `AZOAuth2PermissionGrant` nodes; `AZCAIncludes`, `AZCAExcludes`, `AZDelegatedGrant`, `AZGrantTo`,

@@ -36,7 +36,7 @@ impl ApiError {
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, msg)
     }
-    fn no_graph() -> Self {
+    pub fn no_graph() -> Self {
         Self::new(StatusCode::CONFLICT, "no graph loaded yet — upload collector data and run an ingest")
     }
 }
@@ -56,29 +56,34 @@ impl From<anyhow::Error> for ApiError {
 
 pub(crate) type ApiResult<T = Json<Value>> = Result<T, ApiError>;
 
-/// Run CPU-heavy work off the async runtime with read access to the graph.
+/// Run CPU-heavy work off the async runtime with read access to the graph
+/// `who` may see (the loaded graph, or its environment view).
 async fn with_graph<T: Send + 'static>(
     st: Arc<AppState>,
+    who: crate::auth::Principal,
     f: impl FnOnce(&Graph) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(move || {
-        let guard = st.graph.read_recursive();
-        let loaded = guard.as_ref().ok_or_else(ApiError::no_graph)?;
-        f(&loaded.graph)
-    })
-    .await
-    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    with_loaded(st, who, move |l| f(&l.graph)).await
 }
 
 /// Like [`with_graph`], also passing the graph generation.
 pub(crate) async fn with_graph_gen<T: Send + 'static>(
     st: Arc<AppState>,
+    who: crate::auth::Principal,
     f: impl FnOnce(&Graph, u64) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
+    with_loaded(st, who, move |l| f(&l.graph, l.generation)).await
+}
+
+/// Like [`with_graph`], passing the whole [`Loaded`] (for cache keys).
+pub(crate) async fn with_loaded<T: Send + 'static>(
+    st: Arc<AppState>,
+    who: crate::auth::Principal,
+    f: impl FnOnce(&crate::state::Loaded) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(move || {
-        let guard = st.graph.read_recursive();
-        let loaded = guard.as_ref().ok_or_else(ApiError::no_graph)?;
-        f(&loaded.graph, loaded.generation)
+        let l = crate::view::loaded(&st, &who)?;
+        f(&l)
     })
     .await
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -281,6 +286,21 @@ pub async fn require_auth(State(st): St, req: Request, next: Next) -> Response {
     let ip = client_ip(&req);
     let need = required_role(&method, &template);
     let allowed = if who.role == Role::Uploader { uploader_may(&method, &template) } else { who.role >= need };
+    let scope_ok = !who.scoped() || crate::view::scoped_may(&method, &template);
+    if allowed && !scope_ok {
+        st.audit.record(AuditEntry {
+            ts: now_rfc3339(),
+            user: who.username.clone(),
+            role: who.role.as_str().into(),
+            action: "denied".into(),
+            method: method.to_string(),
+            path,
+            status: 403,
+            ip,
+            detail: Some("limited to environments".into()),
+        });
+        return ApiError::new(StatusCode::FORBIDDEN, "not available to accounts limited to some environments").into_response();
+    }
     if !allowed {
         st.audit.record(AuditEntry {
             ts: now_rfc3339(),
@@ -420,9 +440,8 @@ pub async fn health(State(st): St) -> Json<Value> {
     }))
 }
 
-pub async fn stats(State(st): St) -> Json<Value> {
-    let guard = st.graph.read_recursive();
-    let Some(l) = guard.as_ref() else {
+pub async fn stats(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> Json<Value> {
+    let Ok(l) = crate::view::loaded(&st, &who) else {
         return Json(json!({"nodes":0,"edges":0,"tier0":0,"owned":0,"node_kinds":{},"edge_kinds":{},"loaded_at":null,"generation":0}));
     };
     let g = &l.graph;
@@ -444,11 +463,10 @@ pub async fn stats(State(st): St) -> Json<Value> {
     }))
 }
 
-pub async fn edge_kinds(State(st): St) -> Json<Value> {
-    let guard = st.graph.read_recursive();
-    let (names, trav, counts): (Vec<String>, Vec<bool>, Vec<(String, u64)>) = match guard.as_ref() {
-        Some(l) => (l.graph.meta().edge_kinds.clone(), l.graph.meta().traversable.clone(), l.edge_kinds.clone()),
-        None => {
+pub async fn edge_kinds(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> Json<Value> {
+    let (names, trav, counts): (Vec<String>, Vec<bool>, Vec<(String, u64)>) = match crate::view::loaded(&st, &who) {
+        Ok(l) => (l.graph.meta().edge_kinds.clone(), l.graph.meta().traversable.clone(), l.edge_kinds.clone()),
+        Err(_) => {
             let (n, t) = ch_model::builtin_kind_tables();
             (n, t, Vec::new())
         }
@@ -468,10 +486,11 @@ pub async fn edge_kinds(State(st): St) -> Json<Value> {
     ))
 }
 
-pub async fn node_kinds(State(st): St) -> Json<Value> {
-    let guard = st.graph.read_recursive();
-    let counts = guard.as_ref().map(|l| l.node_kinds.clone()).unwrap_or_default();
-    let custom: Vec<String> = guard.as_ref().map(|l| l.graph.custom_node_kinds().to_vec()).unwrap_or_default();
+pub async fn node_kinds(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> Json<Value> {
+    let l = crate::view::loaded(&st, &who).ok();
+    let counts = l.as_ref().map(|l| l.node_kinds.clone()).unwrap_or_default();
+    let custom: Vec<String> = l.as_ref().map(|l| l.graph.custom_node_kinds().to_vec()).unwrap_or_default();
+    drop(l);
     let count = |name: &str| counts.iter().find(|(n, _)| n == name).map(|c| c.1).unwrap_or(0);
     let mut out: Vec<Value> = NodeKind::ALL
         .iter()
@@ -494,8 +513,8 @@ pub struct SearchQ {
     limit: Option<usize>,
 }
 
-pub async fn search(State(st): St, Query(q): Query<SearchQ>) -> ApiResult {
-    with_graph(st, move |g| {
+pub async fn search(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Query(q): Query<SearchQ>) -> ApiResult {
+    with_graph(st, who, move |g| {
         let limit = q.limit.unwrap_or(20).min(200);
         let kind = q.kind.as_deref().and_then(|k| g.raw_kind_of(k)).filter(|&k| k != NodeKind::Unknown as u8);
         // Exact name / objectid, then prefix matches, then substring matches
@@ -521,8 +540,8 @@ pub struct FilterReq {
 pub const MAX_FILTER_PAGE: usize = 10_000;
 
 /// Nodes matching a property filter, in id order, paged.
-pub async fn filter_nodes(State(st): St, Json(r): Json<FilterReq>) -> ApiResult {
-    with_graph(st, move |g| {
+pub async fn filter_nodes(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Json(r): Json<FilterReq>) -> ApiResult {
+    with_graph(st, who, move |g| {
         let t = Instant::now();
         let hits = g.filter(&r.filter);
         let filter_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -541,8 +560,8 @@ pub async fn filter_nodes(State(st): St, Json(r): Json<FilterReq>) -> ApiResult 
 }
 
 /// Property columns of the loaded graph (`null` while they are being built).
-pub async fn columns(State(st): St) -> ApiResult {
-    with_graph(st, move |g| {
+pub async fn columns(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> ApiResult {
+    with_graph(st, who, move |g| {
         Ok(Json(match g.columns_ready() {
             None => json!({ "ready": false }),
             Some(c) => json!({ "ready": true, "origin": c.origin, "complete": c.complete(), "columns": c.info() }),
@@ -553,8 +572,8 @@ pub async fn columns(State(st): St) -> ApiResult {
 
 // -------------------------------------------------------------- nodes
 
-pub async fn node(State(st): St, Path(id): Path<u32>) -> ApiResult {
-    with_graph(st, move |g| {
+pub async fn node(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Path(id): Path<u32>) -> ApiResult {
+    with_graph(st, who, move |g| {
         check_id(g, id)?;
         let mut v = node_json(g, id);
         let props: Value = serde_json::from_str(g.props(id)).unwrap_or_else(|_| json!({}));
@@ -602,8 +621,8 @@ pub struct EdgesQ {
     limit: Option<usize>,
 }
 
-pub async fn node_edges(State(st): St, Path(id): Path<u32>, Query(q): Query<EdgesQ>) -> ApiResult {
-    with_graph(st, move |g| {
+pub async fn node_edges(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Path(id): Path<u32>, Query(q): Query<EdgesQ>) -> ApiResult {
+    with_graph(st, who, move |g| {
         let t = Instant::now();
         check_id(g, id)?;
         let limit = q.limit.unwrap_or(500).min(20_000);
@@ -667,6 +686,7 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
         let mut marks = st2.marks.lock();
         marks.mark(&oid, r.owned, r.tier0, ingest_t0);
         marks.save(&st2.marks_path())?;
+        crate::view::invalidate(&st2);
         Ok(Json(node_json(&loaded.graph, id)))
     })
     .await
@@ -719,15 +739,16 @@ pub(crate) fn with_session_age(f: EdgeFilter, g: &Graph, days: Option<u64>) -> E
 /// Edges drawn at most for `all: true`.
 const ALL_PATHS_MAX_EDGES: usize = 2000;
 
-pub async fn path(State(st): St, Json(r): Json<PathReq>) -> ApiResult {
+pub async fn path(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Json(r): Json<PathReq>) -> ApiResult {
     let st2 = st.clone();
-    with_graph_gen(st, move |g, generation| {
+    with_loaded(st, who, move |l| {
+        let (g, generation) = (&l.graph, l.generation);
         let t = Instant::now();
         let unified = st2.settings.lock().analysis.unified_tier0;
         let f = with_session_age(edge_filter(g, r.all_edges, &r.exclude)?.unified_tier0(unified), g, r.session_max_age_days);
         let src = resolve(g, &r.from)?;
         let targets = if let Some(zone) = &r.to_zone {
-            crate::analysis::zone_members(&st2, g, generation, zone)?.iter().copied().filter(|&x| x != src).collect()
+            crate::analysis::zone_members(&st2, l, zone)?.iter().copied().filter(|&x| x != src).collect()
         } else if r.to_tier0 {
             g.nodes_with_flag(flags::TIER0).into_iter().filter(|&x| x != src).collect()
         } else {
@@ -831,15 +852,15 @@ pub struct Tier0Q {
     session_max_age_days: Option<u64>,
 }
 
-pub async fn tier0(State(st): St, Query(q): Query<Tier0Q>) -> ApiResult {
+pub async fn tier0(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Query(q): Query<Tier0Q>) -> ApiResult {
     let top = q.top.unwrap_or(25).min(1000);
     let st2 = st.clone();
     if let Some(days) = q.session_max_age_days.filter(|&d| d > 0) {
         // A one-off analysis with a session age limit; the cache keeps the default report.
         return tokio::task::spawn_blocking(move || -> ApiResult {
             let t = Instant::now();
-            let guard = st2.graph.read_recursive();
-            let g = &guard.as_ref().ok_or_else(ApiError::no_graph)?.graph;
+            let l = crate::view::loaded(&st2, &who)?;
+            let g = &l.graph;
             let f = EdgeFilter::traversable(g).unified_tier0(st2.settings.lock().analysis.unified_tier0).session_max_age(g, days);
             let rep = tier0_analysis(g, &f, top.max(25));
             let mut out = tier0_json(g, &rep, top, t.elapsed().as_secs_f64() * 1e3);
@@ -850,6 +871,25 @@ pub async fn tier0(State(st): St, Query(q): Query<Tier0Q>) -> ApiResult {
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
     tokio::task::spawn_blocking(move || -> ApiResult {
+        if who.scoped() {
+            // An environment view keeps its own cache.
+            let l = crate::view::loaded(&st2, &who)?;
+            let v = l.view().expect("scoped principals get a view").clone();
+            drop(l);
+            if let Some((k, rep, ms)) = &*v.tier0.lock() {
+                if *k >= top {
+                    return Ok(Json(tier0_json(&v.loaded.graph, rep, top, *ms)));
+                }
+            }
+            let t = Instant::now();
+            let g = &v.loaded.graph;
+            let f = EdgeFilter::traversable(g).unified_tier0(st2.settings.lock().analysis.unified_tier0);
+            let rep = tier0_analysis(g, &f, top.max(25));
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            let out = tier0_json(g, &rep, top, ms);
+            *v.tier0.lock() = Some((top.max(25), rep, ms));
+            return Ok(Json(out));
+        }
         // Fast path: cached report with enough choke points.
         {
             let guard = st2.graph.read_recursive();
@@ -939,7 +979,7 @@ impl Drop for RunningGuard {
     }
 }
 
-pub async fn query(State(st): St, Json(r): Json<QueryReq>) -> ApiResult {
+pub async fn query(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Json(r): Json<QueryReq>) -> ApiResult {
     if r.query_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 64) {
         return Err(ApiError::bad("query_id must be 1-64 characters"));
     }
@@ -951,7 +991,7 @@ pub async fn query(State(st): St, Json(r): Json<QueryReq>) -> ApiResult {
     let guard = RunningGuard(st.clone(), r.query_id.clone());
     // cheapestPath / stealthiestPath / cost() use the admin's path-cost overrides.
     let opts = ch_query::ExecOptions { costs: Some(std::sync::Arc::new(crate::costs::overrides(&st))), ..Default::default() };
-    let res = with_graph_gen(st, move |g, generation| {
+    let res = with_graph_gen(st, who, move |g, generation| {
         let t = Instant::now();
         let res = ch_query::run_opts(g, &r.query, r.limit.unwrap_or(1000), ch_query::MAX_LIMIT, &cancel, &opts).map_err(|e| {
             let status = match e.code {
@@ -985,8 +1025,8 @@ pub struct ResolveReq {
 }
 
 /// Bulk objectid → Node (unknown ids omitted; max 5000).
-pub async fn resolve_nodes(State(st): St, Json(r): Json<ResolveReq>) -> ApiResult {
-    with_graph(st, move |g| {
+pub async fn resolve_nodes(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Json(r): Json<ResolveReq>) -> ApiResult {
+    with_graph(st, who, move |g| {
         Ok(Json(Value::Array(
             r.objectids.iter().take(5000).filter_map(|o| g.lookup(o)).map(|id| node_json(g, id)).collect(),
         )))
@@ -1004,8 +1044,8 @@ pub struct CompositionQ {
 /// Why a derived edge exists: the collected edges and facts it was built from
 /// (`ch_ingest::postprocess::explain`). GraphResult plus `edge`, `notes` and
 /// `complete`.
-pub async fn edge_composition(State(st): St, Query(q): Query<CompositionQ>) -> ApiResult {
-    with_graph_gen(st, move |g, generation| {
+pub async fn edge_composition(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Query(q): Query<CompositionQ>) -> ApiResult {
+    with_graph_gen(st, who, move |g, generation| {
         let t = Instant::now();
         if !ch_ingest::postprocess::explain::is_composite(&q.kind) {
             return Err(ApiError::bad(format!("{} is not a derived edge kind", q.kind)));
@@ -1030,8 +1070,8 @@ pub struct SessionQ {
 
 /// When and how the `src -HasSession-> dst` session was seen (`sessions.bin`).
 /// 404 when the graph holds no record of it (older graphs, or no such edge).
-pub async fn edge_session(State(st): St, Query(q): Query<SessionQ>) -> ApiResult {
-    with_graph_gen(st, move |g, generation| {
+pub async fn edge_session(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Query(q): Query<SessionQ>) -> ApiResult {
+    with_graph_gen(st, who, move |g, generation| {
         let m = g.session(q.src, q.dst).ok_or_else(|| ApiError::not_found("no session record for this edge"))?;
         let time = |t: i64| if t > 0 { json!(ch_ingest::merge::rfc3339(t)) } else { Value::Null };
         Ok(Json(json!({
@@ -1053,8 +1093,8 @@ pub struct SubgraphReq {
 }
 
 /// The given nodes plus every edge (any kind) among them. Max 5000 ids.
-pub async fn subgraph(State(st): St, Json(r): Json<SubgraphReq>) -> ApiResult {
-    with_graph_gen(st, move |g, generation| {
+pub async fn subgraph(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Json(r): Json<SubgraphReq>) -> ApiResult {
+    with_graph_gen(st, who, move |g, generation| {
         let t = Instant::now();
         let mut ids: Vec<u32> = r.ids.into_iter().filter(|&i| (i as usize) < g.node_count()).take(5000).collect();
         ids.sort_unstable();
@@ -1091,8 +1131,8 @@ pub struct NodesQ {
     ids: String,
 }
 
-pub async fn nodes_batch(State(st): St, Query(q): Query<NodesQ>) -> ApiResult {
-    with_graph(st, move |g| {
+pub async fn nodes_batch(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Query(q): Query<NodesQ>) -> ApiResult {
+    with_graph(st, who, move |g| {
         let ids: Vec<u32> = q
             .ids
             .split(',')

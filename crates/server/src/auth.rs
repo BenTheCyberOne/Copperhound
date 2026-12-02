@@ -118,12 +118,51 @@ pub struct User {
     /// Two-factor sign-in (TOTP); pending until confirmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mfa: Option<crate::mfa::Mfa>,
+    /// Viewers and analysts only: the AD domains / Entra tenants (object ids)
+    /// the account may see. Empty: all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<String>,
 }
 
 impl User {
     pub fn mfa_enabled(&self) -> bool {
         self.mfa.as_ref().is_some_and(|m| m.enabled)
     }
+
+    /// The caller this account authenticates as.
+    pub fn principal(&self, via_token: bool) -> Principal {
+        let scoped = matches!(self.role, Role::Viewer | Role::Analyst) && !self.environments.is_empty();
+        Principal {
+            username: self.username.clone(),
+            role: self.role,
+            via_token,
+            envs: scoped.then(|| self.environments.clone().into()),
+        }
+    }
+}
+
+/// Most environments one account can be limited to.
+pub const MAX_ENVIRONMENTS: usize = 200;
+
+/// Check and normalise an environment list (object ids, deduplicated,
+/// upper-case, sorted) for an account with `role`.
+pub fn normalize_environments(role: Role, envs: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = envs.iter().map(|e| e.trim().to_ascii_uppercase()).filter(|e| !e.is_empty()).collect();
+    out.sort();
+    out.dedup();
+    if out.is_empty() {
+        return Ok(out);
+    }
+    if !matches!(role, Role::Viewer | Role::Analyst) {
+        bail!("only viewers and analysts can be limited to environments");
+    }
+    if out.len() > MAX_ENVIRONMENTS {
+        bail!("at most {MAX_ENVIRONMENTS} environments per account");
+    }
+    if let Some(bad) = out.iter().find(|e| e.len() > 128 || !e.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')) {
+        bail!("not a domain SID or tenant id: {bad}");
+    }
+    Ok(out)
 }
 
 fn token_expired(t: &ApiToken, now: SystemTime) -> bool {
@@ -137,6 +176,15 @@ pub struct Principal {
     pub role: Role,
     /// Authenticated with a personal API token rather than a session.
     pub via_token: bool,
+    /// Limited to these environments (upper-case object ids, sorted); `None`:
+    /// every environment.
+    pub envs: Option<std::sync::Arc<[String]>>,
+}
+
+impl Principal {
+    pub fn scoped(&self) -> bool {
+        self.envs.is_some()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -300,6 +348,7 @@ impl Auth {
                         oidc_issuer: None,
                         oidc_subject: None,
                         mfa: None,
+                        environments: Vec::new(),
                     },
                 ),
             }
@@ -504,7 +553,7 @@ impl Auth {
             let mut us = self.users.write();
             let u = us.iter_mut().find(|u| u.username == username && !u.disabled)?;
             u.last_login = Some(now_rfc3339());
-            Principal { username: u.username.clone(), role: u.role, via_token: false }
+            u.principal(false)
         };
         let _ = self.persist();
         let now = Instant::now();
@@ -555,6 +604,7 @@ impl Auth {
                         oidc_issuer: Some(issuer.to_string()),
                         oidc_subject: Some(subject.to_string()),
                         mfa: None,
+                        environments: Vec::new(),
                     };
                     us.push(u.clone());
                     u
@@ -596,7 +646,7 @@ impl Auth {
         };
         let us = self.users.read();
         let u = us.iter().find(|u| u.username == username && !u.disabled)?;
-        Some(Principal { username: u.username.clone(), role: u.role, via_token: false })
+        Some(u.principal(false))
     }
 
     fn check_api_token(&self, token: &str) -> Option<Principal> {
@@ -636,7 +686,7 @@ impl Auth {
                         t.last_used = Some(now_rfc3339());
                         dirty = true;
                     }
-                    found = Some(Principal { username: u.username.clone(), role: u.role, via_token: true });
+                    found = Some(u.principal(true));
                     break;
                 }
             }
@@ -681,9 +731,14 @@ impl Auth {
     }
 
     pub fn create(&self, username: &str, password: &str, role: Role) -> Result<User> {
+        self.create_scoped(username, password, role, &[])
+    }
+
+    pub fn create_scoped(&self, username: &str, password: &str, role: Role, environments: &[String]) -> Result<User> {
         if !valid_username(username) {
             bail!("usernames are 1-64 characters: letters, digits and . _ - @");
         }
+        let environments = normalize_environments(role, environments)?;
         check_password_policy(password)?;
         let hash = hash_password(password)?;
         let user = User {
@@ -698,6 +753,7 @@ impl Auth {
             oidc_issuer: None,
             oidc_subject: None,
             mfa: None,
+            environments,
         };
         {
             let mut us = self.users.write();
@@ -713,6 +769,11 @@ impl Auth {
     /// Change role, password or disabled state. Refuses to leave the server
     /// without an enabled admin.
     pub fn update(&self, username: &str, role: Option<Role>, password: Option<&str>, disabled: Option<bool>) -> Result<User> {
+        self.update_scoped(username, role, password, disabled, None)
+    }
+
+    /// [`Self::update`], also replacing the environment list when given.
+    pub fn update_scoped(&self, username: &str, role: Option<Role>, password: Option<&str>, disabled: Option<bool>, environments: Option<&[String]>) -> Result<User> {
         if let Some(p) = password {
             check_password_policy(p)?;
         }
@@ -728,9 +789,15 @@ impl Auth {
             if others == 0 && !will_admin {
                 bail!("at least one enabled admin must remain");
             }
-            if let Some(r) = role {
-                u.role = r;
-            }
+            let new_role = role.unwrap_or(u.role);
+            let envs = match environments {
+                Some(e) => normalize_environments(new_role, e)?,
+                // Admins and uploaders cannot be limited: a role change drops the list.
+                None if !matches!(new_role, Role::Viewer | Role::Analyst) => Vec::new(),
+                None => u.environments.clone(),
+            };
+            u.role = new_role;
+            u.environments = envs;
             if let Some(h) = hash {
                 u.password_hash = h;
             }

@@ -286,19 +286,20 @@ fn cache() -> &'static Cache {
     C.get_or_init(|| Mutex::new(None))
 }
 
-pub async fn quality(State(st): St) -> Result<Json<Value>, ApiError> {
+pub async fn quality(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> Result<Json<Value>, ApiError> {
     let st2: Arc<AppState> = st.clone();
     let v = tokio::task::spawn_blocking(move || -> Result<Arc<Value>, ApiError> {
-        let guard = st2.graph.read_recursive();
-        let l = guard.as_ref().ok_or_else(|| ApiError::new(axum::http::StatusCode::CONFLICT, "no graph loaded yet"))?;
+        let l = crate::view::loaded(&st2, &who)?;
         if let Some((g, v)) = cache().lock().as_ref() {
-            if *g == l.generation {
+            if *g == l.cache_key() {
                 return Ok(v.clone());
             }
         }
-        let sources: Vec<Value> = l.graph.meta().ingest.as_ref().and_then(|m| m.get("sources")).and_then(Value::as_array).cloned().unwrap_or_default();
+        // Views carry no ingest provenance; sources only count toward the
+        // domains and tenants of the graph at hand, so the loaded graph's do.
+        let sources: Vec<Value> = st2.graph.read_recursive().as_ref().and_then(|f| f.graph.meta().ingest.as_ref()).and_then(|m| m.get("sources")).and_then(Value::as_array).cloned().unwrap_or_default();
         let v = Arc::new(compute(&l.graph, &sources));
-        *cache().lock() = Some((l.generation, v.clone()));
+        *cache().lock() = Some((l.cache_key(), v.clone()));
         Ok(v)
     })
     .await

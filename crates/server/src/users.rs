@@ -25,7 +25,7 @@ fn user_json(u: &User) -> Value {
     json!({
         "username": u.username, "role": u.role, "created_at": u.created_at, "disabled": u.disabled,
         "last_login": u.last_login, "tokens": u.tokens.iter().map(token_json).collect::<Vec<_>>(),
-        "source": u.source, "mfa": u.mfa_enabled(),
+        "source": u.source, "mfa": u.mfa_enabled(), "environments": u.environments,
     })
 }
 
@@ -46,6 +46,7 @@ pub async fn me(State(st): St, Extension(who): Extension<Principal>) -> ApiResul
         "modify": who.role >= Role::Analyst,
         "admin": who.role >= Role::Admin,
     });
+    v["scoped"] = json!(who.scoped());
     Ok(Json(v))
 }
 
@@ -163,12 +164,14 @@ pub struct CreateUserReq {
     username: String,
     password: String,
     role: String,
+    #[serde(default)]
+    environments: Vec<String>,
 }
 
 pub async fn create_user(State(st): St, Json(r): Json<CreateUserReq>) -> ApiResult {
     let role = Role::parse(&r.role).ok_or_else(|| ApiError::bad("role must be viewer, analyst or admin"))?;
     let st2 = st.clone();
-    let u = blocking(move || st2.auth.create(&r.username, &r.password, role)).await?.map_err(bad)?;
+    let u = blocking(move || st2.auth.create_scoped(&r.username, &r.password, role, &r.environments)).await?.map_err(bad)?;
     Ok(Json(user_json(&u)))
 }
 
@@ -180,6 +183,9 @@ pub struct UpdateUserReq {
     password: Option<String>,
     #[serde(default)]
     disabled: Option<bool>,
+    /// Replaces the list when present; `[]` lifts the limit.
+    #[serde(default)]
+    environments: Option<Vec<String>>,
 }
 
 pub async fn update_user(State(st): St, Path(name): Path<String>, Json(r): Json<UpdateUserReq>) -> ApiResult {
@@ -189,7 +195,7 @@ pub async fn update_user(State(st): St, Path(name): Path<String>, Json(r): Json<
         .map(|s| Role::parse(s).ok_or_else(|| ApiError::bad("role must be viewer, analyst or admin")))
         .transpose()?;
     let st2 = st.clone();
-    let u = blocking(move || st2.auth.update(&name, role, r.password.as_deref(), r.disabled)).await?.map_err(bad)?;
+    let u = blocking(move || st2.auth.update_scoped(&name, role, r.password.as_deref(), r.disabled, r.environments.as_deref())).await?.map_err(bad)?;
     Ok(Json(user_json(&u)))
 }
 

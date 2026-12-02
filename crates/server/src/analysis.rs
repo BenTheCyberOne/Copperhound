@@ -131,9 +131,53 @@ pub fn current_analysis(st: &AppState) -> Option<Arc<AnalysisResult>> {
     }
 }
 
-/// `202 {"status":"computing"}` until analysis for the current graph is ready.
+/// Findings for an environment view, computed in the background on first use.
+fn start_view_analysis(v: &Arc<crate::view::View>) {
+    {
+        let mut a = v.analysis.write();
+        if !matches!(*a, Analysis::Idle) {
+            return;
+        }
+        *a = Analysis::Computing { generation: v.loaded.generation, progress: 0 };
+    }
+    let v = v.clone();
+    std::thread::spawn(move || {
+        let t = Instant::now();
+        let g = &v.loaded.graph;
+        let tier0 = g.nodes_with_flag(flags::TIER0);
+        let base = baseline(g, &tier0);
+        let cancel = ch_query::Cancel::never();
+        let mut findings = Vec::new();
+        for (i, def) in CATALOG.iter().enumerate() {
+            if let Analysis::Computing { progress, .. } = &mut *v.analysis.write() {
+                *progress = (100 * i / CATALOG.len()) as u8;
+            }
+            findings.extend(evaluate_one(g, def, &tier0, base, &cancel));
+        }
+        sort_results(&mut findings);
+        let r = AnalysisResult { generation: v.loaded.generation, snapshot_id: v.loaded.snapshot_id(), computed_ms: t.elapsed().as_secs_f64() * 1e3, findings };
+        *v.analysis.write() = Analysis::Ready(Arc::new(r));
+        tracing::info!("analysis of environment view {} ready in {:.0} ms", v.envs.join(","), t.elapsed().as_secs_f64() * 1e3);
+    });
+}
+
+/// `202 {"status":"computing"}` until analysis of what `who` sees is ready.
 #[allow(clippy::result_large_err)] // the error is the HTTP response itself
-fn ready(st: &AppState) -> Result<Arc<AnalysisResult>, Response> {
+fn ready(st: &AppState, who: &Principal) -> Result<Arc<AnalysisResult>, Response> {
+    if who.scoped() {
+        let l = crate::view::loaded(st, who).map_err(IntoResponse::into_response)?;
+        let v = l.view().expect("scoped principals get a view").clone();
+        drop(l);
+        let state = match &*v.analysis.read() {
+            Analysis::Ready(r) => return Ok(r.clone()),
+            Analysis::Computing { progress, .. } => Some(*progress),
+            Analysis::Idle => None,
+        };
+        if state.is_none() {
+            start_view_analysis(&v);
+        }
+        return Err((StatusCode::ACCEPTED, Json(json!({"status": "computing", "progress": state.unwrap_or(0)}))).into_response());
+    }
     let gen = st.graph.read_recursive().as_ref().map(|l| l.generation);
     match (&*st.analysis.read(), gen) {
         (_, None) => Err(ApiError::new(StatusCode::CONFLICT, "no graph loaded yet").into_response()),
@@ -167,23 +211,21 @@ pub struct EnvQ {
 }
 
 /// Findings of `a`, restricted to environment `env` when given.
-pub(crate) fn scoped_findings(st: &AppState, a: &AnalysisResult, env: Option<&str>) -> Result<(Vec<FindingResult>, Option<crate::env::EnvInfo>), ApiError> {
+pub(crate) fn scoped_findings(st: &AppState, who: &Principal, a: &AnalysisResult, env: Option<&str>) -> Result<(Vec<FindingResult>, Option<crate::env::EnvInfo>), ApiError> {
     let Some(env) = env.filter(|e| !e.is_empty()) else {
         return Ok((a.findings.clone(), None));
     };
-    let guard = st.graph.read_recursive();
-    let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
-    let envs = crate::env::of_loaded(l);
+    let l = crate::view::loaded(st, who)?;
+    let envs = crate::env::of_loaded(&l);
     let ix = envs.index(env).ok_or_else(|| ApiError::not_found(format!("no domain or tenant '{env}'")))?;
     Ok((crate::env::scope(&a.findings, &envs, ix), Some(envs.list[ix as usize].clone())))
 }
 
-pub async fn environments(State(st): St) -> Result<Json<Value>, ApiError> {
+pub async fn environments(State(st): St, Extension(who): Extension<Principal>) -> Result<Json<Value>, ApiError> {
     let st2 = st.clone();
     tokio::task::spawn_blocking(move || {
-        let guard = st2.graph.read_recursive();
-        let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
-        let mut list = crate::env::of_loaded(l).list.clone();
+        let l = crate::view::loaded(&st2, &who)?;
+        let mut list = crate::env::of_loaded(&l).list.clone();
         list.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
         Ok(Json(json!(list)))
     })
@@ -191,12 +233,12 @@ pub async fn environments(State(st): St) -> Result<Json<Value>, ApiError> {
     .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))?
 }
 
-pub async fn findings(State(st): St, Query(q): Query<EnvQ>) -> Response {
-    match ready(&st) {
+pub async fn findings(State(st): St, Extension(who): Extension<Principal>, Query(q): Query<EnvQ>) -> Response {
+    match ready(&st, &who) {
         Err(r) => r,
         Ok(a) => {
             let st2 = st.clone();
-            let scoped = tokio::task::spawn_blocking(move || scoped_findings(&st2, &a, q.env.as_deref()).map(|r| (a, r))).await;
+            let scoped = tokio::task::spawn_blocking(move || scoped_findings(&st2, &who, &a, q.env.as_deref()).map(|r| (a, r))).await;
             let (a, (list, env)) = match scoped {
                 Ok(Ok(x)) => x,
                 Ok(Err(e)) => return e.into_response(),
@@ -228,8 +270,8 @@ pub struct PageQ {
     env: Option<String>,
 }
 
-pub async fn finding(State(st): St, Path(id): Path<String>, Query(q): Query<PageQ>) -> Response {
-    let a = match ready(&st) {
+pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Query(q): Query<PageQ>) -> Response {
+    let a = match ready(&st, &who) {
         Err(r) => return r,
         Ok(a) => a,
     };
@@ -238,7 +280,8 @@ pub async fn finding(State(st): St, Path(id): Path<String>, Query(q): Query<Page
         Some(env) => {
             let st2 = st.clone();
             let env = env.to_string();
-            match tokio::task::spawn_blocking(move || scoped_findings(&st2, &a, Some(&env))).await {
+            let who = who.clone();
+            match tokio::task::spawn_blocking(move || scoped_findings(&st2, &who, &a, Some(&env))).await {
                 Ok(Ok((l, _))) => l,
                 Ok(Err(e)) => return e.into_response(),
                 Err(e) => return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -251,8 +294,10 @@ pub async fn finding(State(st): St, Path(id): Path<String>, Query(q): Query<Page
     let (offset, limit) = (q.offset.unwrap_or(0), q.limit.unwrap_or(100).min(5000));
     let st2 = st.clone();
     tokio::task::spawn_blocking(move || {
-        let guard = st2.graph.read_recursive();
-        let Some(l) = guard.as_ref() else { return ApiError::new(StatusCode::CONFLICT, "no graph").into_response() };
+        let l = match crate::view::loaded(&st2, &who) {
+            Ok(l) => l,
+            Err(e) => return e.into_response(),
+        };
         let g = &l.graph;
         let mut v = finding_json(&f, crate::risk::active(&st2).get(f.def.id));
         type Drawn = (Vec<Value>, Vec<u32>, Vec<(u32, u32, u16)>);
@@ -289,7 +334,8 @@ pub async fn finding(State(st): St, Path(id): Path<String>, Query(q): Query<Page
 
 const PALETTE: &[&str] = &["#e5484d", "#f76b15", "#ffc53d", "#30a46c", "#12a594", "#0090ff", "#6e56cf", "#d6409f"];
 
-pub(crate) fn zone_members(st: &AppState, g: &Graph, generation: u64, zone: &str) -> Result<Arc<Vec<u32>>, ApiError> {
+pub(crate) fn zone_members(st: &AppState, l: &crate::state::Loaded, zone: &str) -> Result<Arc<Vec<u32>>, ApiError> {
+    let (g, generation) = (&l.graph, l.cache_key());
     if zone == TIER0_ZONE {
         return Ok(Arc::new(g.nodes_with_flag(flags::TIER0)));
     }
@@ -304,7 +350,10 @@ pub(crate) fn zone_members(st: &AppState, g: &Graph, generation: u64, zone: &str
     }
     let m = Arc::new(nodes);
     let mut cache = st.zone_cache.lock();
-    cache.retain(|(gen, _), _| *gen == generation);
+    cache.retain(|(key, _), _| crate::state::key_generation(*key) == crate::state::key_generation(generation));
+    if cache.len() > 512 {
+        cache.clear();
+    }
     cache.insert((generation, zone.to_string()), m.clone());
     Ok(m)
 }
@@ -389,24 +438,34 @@ fn store_weight(st: &AppState, id: &str, w: Option<u32>) -> Result<(), ApiError>
 
 fn zone_json(st: &AppState, z: Option<&ZoneDef>) -> Value {
     let guard = st.graph.read_recursive();
+    zone_json_in(st, guard.as_ref(), z)
+}
+
+/// A zone as seen in `l` (the loaded graph or an environment view). In a
+/// view, objects added by hand that are not part of it are left out.
+fn zone_json_in(st: &AppState, l: Option<&crate::state::Loaded>, z: Option<&ZoneDef>) -> Value {
     let id = z.map(|z| z.id.as_str()).unwrap_or(TIER0_ZONE);
-    let count = guard.as_ref().and_then(|l| zone_members(st, &l.graph, l.generation, id).ok().map(|m| m.len()));
+    let count = l.and_then(|l| zone_members(st, l, id).ok().map(|m| m.len()));
+    let visible = |o: &String| l.is_none_or(|l| l.scope == 0 || node_by_oid(&l.graph, o).is_some());
+    let objects: Vec<&String> = z.map(|z| z.objects.iter().filter(|o| visible(o)).collect()).unwrap_or_default();
     let weight = zone_weight(st, id);
     match z {
         None => json!({"id": TIER0_ZONE, "name": "Tier Zero", "description": "Objects tagged Tier Zero by ingest rules and operator marks.",
                        "selector": "MATCH (t {tier0:true}) RETURN t", "color": "#e5484d", "builtin": true, "member_count": count.unwrap_or(0),
                        "weight": weight, "objects": []}),
         Some(z) => json!({"id": z.id, "name": z.name, "description": z.description, "selector": z.selector, "color": z.color,
-                          "builtin": false, "member_count": count.unwrap_or(0), "weight": weight, "objects": z.objects}),
+                          "builtin": false, "member_count": count.unwrap_or(0), "weight": weight, "objects": objects}),
     }
 }
 
-pub async fn list_zones(State(st): St) -> Json<Value> {
+pub async fn list_zones(State(st): St, Extension(who): Extension<Principal>) -> Json<Value> {
     let st2 = st.clone();
     let v = tokio::task::spawn_blocking(move || {
         let zones = st2.zones.lock().clone();
-        let mut out = vec![zone_json(&st2, None)];
-        out.extend(zones.iter().map(|z| zone_json(&st2, Some(z))));
+        let l = crate::view::loaded(&st2, &who).ok();
+        let l = l.as_deref();
+        let mut out = vec![zone_json_in(&st2, l, None)];
+        out.extend(zones.iter().map(|z| zone_json_in(&st2, l, Some(z))));
         Value::Array(out)
     })
     .await
@@ -613,30 +672,30 @@ pub async fn set_zone_weight(State(st): St, Path(id): Path<String>, Json(r): Jso
 
 async fn with_zone<T: Send + 'static>(
     st: Arc<AppState>,
+    who: Principal,
     zone: String,
     f: impl FnOnce(&Graph, &[u32]) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(move || {
-        let guard = st.graph.read_recursive();
-        let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
-        let members = zone_members(&st, &l.graph, l.generation, &zone)?;
+        let l = crate::view::loaded(&st, &who)?;
+        let members = zone_members(&st, &l, &zone)?;
         f(&l.graph, &members)
     })
     .await
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
-pub async fn zone_members_api(State(st): St, Path(id): Path<String>, Query(q): Query<PageQ>) -> Result<Json<Value>, ApiError> {
+pub async fn zone_members_api(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Query(q): Query<PageQ>) -> Result<Json<Value>, ApiError> {
     let (offset, limit) = (q.offset.unwrap_or(0), q.limit.unwrap_or(200).min(20_000));
-    with_zone(st, id, move |g, m| {
+    with_zone(st, who, id, move |g, m| {
         Ok(Json(json!({"total": m.len(), "items": m.iter().skip(offset).take(limit).map(|&n| node_json(g, n)).collect::<Vec<_>>()})))
     })
     .await
 }
 
-pub async fn zone_exposure(State(st): St, Path(id): Path<String>, Query(q): Query<PageQ>) -> Result<Json<Value>, ApiError> {
+pub async fn zone_exposure(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Query(q): Query<PageQ>) -> Result<Json<Value>, ApiError> {
     let top = q.top.unwrap_or(25).min(1000);
-    with_zone(st, id, move |g, m| {
+    with_zone(st, who, id, move |g, m| {
         let t = Instant::now();
         let rep = exposure_with(g, m, &Removal::default(), top);
         Ok(Json(crate::api::tier0_json(g, &rep, top, t.elapsed().as_secs_f64() * 1e3)))
@@ -650,17 +709,17 @@ pub struct IdsReq {
 }
 
 /// Zone ids each node belongs to: `{"<node id>": ["tier0", "z-…"]}` (max 20000 ids).
-pub async fn zone_membership(State(st): St, Json(r): Json<IdsReq>) -> Result<Json<Value>, ApiError> {
+pub async fn zone_membership(State(st): St, Extension(who): Extension<Principal>, Json(r): Json<IdsReq>) -> Result<Json<Value>, ApiError> {
     let st2 = st.clone();
     tokio::task::spawn_blocking(move || {
-        let guard = st2.graph.read_recursive();
-        let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
+        let l = crate::view::loaded(&st2, &who)?;
+        let l: &crate::state::Loaded = &l;
         let mut ids: Vec<String> = vec![TIER0_ZONE.to_string()];
         ids.extend(st2.zones.lock().iter().map(|z| z.id.clone()));
         let wanted: Vec<u32> = r.ids.into_iter().take(20_000).collect();
         let mut out = serde_json::Map::new();
         for zid in &ids {
-            let members = zone_members(&st2, &l.graph, l.generation, zid)?;
+            let members = zone_members(&st2, l, zid)?;
             for &n in &wanted {
                 // Member lists are sorted (Tier Zero via an ordered parallel scan).
                 if members.binary_search(&n).is_ok() {
@@ -680,8 +739,8 @@ pub struct InvolvingQ {
 }
 
 /// Findings whose items involve a node: `[{"id","title","severity","items": n}]`.
-pub async fn findings_involving(State(st): St, Query(q): Query<InvolvingQ>) -> Response {
-    let a = match ready(&st) {
+pub async fn findings_involving(State(st): St, Extension(who): Extension<Principal>, Query(q): Query<InvolvingQ>) -> Response {
+    let a = match ready(&st, &who) {
         Err(r) => return r,
         Ok(a) => a,
     };
@@ -722,9 +781,9 @@ fn summary(r: &ch_engine::Tier0Report) -> Value {
     json!({"exposed_principals": r.exposed_principals, "total_principals": r.total_principals, "exposure": r.exposure, "max_depth": r.max_depth})
 }
 
-pub async fn simulate_api(State(st): St, Json(r): Json<SimReq>) -> Result<Json<Value>, ApiError> {
+pub async fn simulate_api(State(st): St, Extension(who): Extension<Principal>, Json(r): Json<SimReq>) -> Result<Json<Value>, ApiError> {
     let zone = r.zone.clone().unwrap_or_else(|| TIER0_ZONE.into());
-    with_zone(st, zone, move |g, members| {
+    with_zone(st, who, zone, move |g, members| {
         let t = Instant::now();
         let kind = |k: &str| g.edge_kind_id(k).ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("unknown edge kind '{k}'")));
         let mut removal = Removal::default();
@@ -790,12 +849,12 @@ fn plan_edges_json(g: &Graph, edges: &[ch_analysis::EdgeKey]) -> Value {
     edges.iter().take(50).map(|&(a, b, k)| json!({"src": node_json(g, a), "dst": node_json(g, b), "kind": g.edge_kind_name(k)})).collect()
 }
 
-pub async fn plan_api(State(st): St, Json(r): Json<PlanReq>) -> Result<Json<Value>, ApiError> {
+pub async fn plan_api(State(st): St, Extension(who): Extension<Principal>, Json(r): Json<PlanReq>) -> Result<Json<Value>, ApiError> {
     if r.weighted {
-        return plan_weighted_api(st, r).await;
+        return plan_weighted_api(st, who, r).await;
     }
     let zone = r.zone.clone().unwrap_or_else(|| TIER0_ZONE.into());
-    with_zone(st, zone, move |g, members| {
+    with_zone(st, who, zone, move |g, members| {
         let t = Instant::now();
         let opts = r.options(g)?;
         let p = plan(g, members, &opts, &r.cancel());
@@ -818,7 +877,7 @@ pub async fn plan_api(State(st): St, Json(r): Json<PlanReq>) -> Result<Json<Valu
 }
 
 /// Cross-zone plan: every zone with a weight above 0, scored by weight.
-async fn plan_weighted_api(st: Arc<AppState>, r: PlanReq) -> Result<Json<Value>, ApiError> {
+async fn plan_weighted_api(st: Arc<AppState>, who: Principal, r: PlanReq) -> Result<Json<Value>, ApiError> {
     for &w in r.weights.values() {
         check_weight(w)?;
     }
@@ -833,15 +892,15 @@ async fn plan_weighted_api(st: Arc<AppState>, r: PlanReq) -> Result<Json<Value>,
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "every zone has weight 0"));
     }
     tokio::task::spawn_blocking(move || {
-        let guard = st.graph.read_recursive();
-        let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
+        let l = crate::view::loaded(&st, &who)?;
+        let l: &crate::state::Loaded = &l;
         let g = &l.graph;
         let t = Instant::now();
         // Weight-0 zones are left out (their members are not resolved).
         let used: Vec<usize> = (0..list.len()).filter(|&i| weights[i] > 0).collect();
         let mut members = Vec::with_capacity(used.len());
         for &i in &used {
-            members.push(zone_members(&st, g, l.generation, &list[i].0)?);
+            members.push(zone_members(&st, l, &list[i].0)?);
         }
         let wz: Vec<WeightedZone> = used.iter().zip(&members).map(|(&i, m)| WeightedZone { weight: weights[i], targets: m }).collect();
         let opts = r.options(g)?;
@@ -991,9 +1050,25 @@ pub fn render_report(
     plan_steps: usize,
     items: usize,
 ) -> Result<(String, String), ApiError> {
-    let posture: Vec<Snapshot> = load_json(&st.posture_path());
     let guard = st.graph.read_recursive();
     let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
+    render_report_in(st, l, true, res, ext, title, plan_steps, items)
+}
+
+/// [`render_report`] over `l` (the loaded graph or an environment view);
+/// `with_posture` adds the server's posture history (graph-wide).
+#[allow(clippy::too_many_arguments)]
+pub fn render_report_in(
+    st: &AppState,
+    l: &crate::state::Loaded,
+    with_posture: bool,
+    res: &AnalysisResult,
+    ext: &str,
+    title: Option<&str>,
+    plan_steps: usize,
+    items: usize,
+) -> Result<(String, String), ApiError> {
+    let posture: Vec<Snapshot> = if with_posture { load_json(&st.posture_path()) } else { Vec::new() };
     let g = &l.graph;
     let tier0 = g.nodes_with_flag(flags::TIER0);
     let rep = exposure_with(g, &tier0, &Removal::default(), 10);
@@ -1008,7 +1083,7 @@ pub fn render_report(
         let defs = st.zones.lock().clone();
         let mut zs: Vec<(String, u32, Vec<u32>)> = vec![("Tier Zero".into(), zone_weight(st, TIER0_ZONE), tier0.clone())];
         for z in &defs {
-            if let Ok(m) = zone_members(st, g, l.generation, &z.id) {
+            if let Ok(m) = zone_members(st, l, &z.id) {
                 zs.push((z.name.clone(), zone_weight(st, &z.id), m.to_vec()));
             }
         }
@@ -1064,8 +1139,8 @@ pub fn render_report(
 }
 
 /// Assessment report for the current snapshot (`GET /report`).
-pub async fn report(State(st): St, Query(q): Query<ReportQ>) -> Response {
-    let res = match ready(&st) {
+pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q): Query<ReportQ>) -> Response {
+    let res = match ready(&st, &who) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1078,14 +1153,15 @@ pub async fn report(State(st): St, Query(q): Query<ReportQ>) -> Response {
     };
     let st2 = st.clone();
     let body = tokio::task::spawn_blocking(move || {
-        let (findings, env) = scoped_findings(&st2, &res, q.env.as_deref())?;
+        let (findings, env) = scoped_findings(&st2, &who, &res, q.env.as_deref())?;
         let res = AnalysisResult { generation: res.generation, snapshot_id: res.snapshot_id.clone(), computed_ms: res.computed_ms, findings };
         let title = match (&q.title, &env) {
             (Some(t), _) if !t.trim().is_empty() => t.clone(),
             (_, Some(e)) => format!("Attack path assessment — {}", e.name),
             _ => String::new(),
         };
-        render_report(&st2, &res, ext, Some(&title), q.plan_steps.unwrap_or(10), q.items.unwrap_or(25))
+        let l = crate::view::loaded(&st2, &who)?;
+        render_report_in(&st2, &l, !who.scoped(), &res, ext, Some(&title), q.plan_steps.unwrap_or(10), q.items.unwrap_or(25))
     })
     .await;
     let (text, snap) = match body {

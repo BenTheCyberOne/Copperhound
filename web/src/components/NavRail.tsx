@@ -123,16 +123,17 @@ const ICONS: Record<IconName, ReactNode> = {
   ),
 };
 
-const ITEMS: { view: View; label: string; need?: Role }[] = [
+/** `global`: graph-wide pages, closed to accounts limited to some environments. */
+const ITEMS: { view: View; label: string; need?: Role; global?: boolean }[] = [
   { view: "explore", label: "Explore" },
   { view: "filter", label: "Filter" },
   { view: "findings", label: "Findings" },
   { view: "remediation", label: "Remediation" },
-  { view: "posture", label: "Posture" },
+  { view: "posture", label: "Posture", global: true },
   { view: "zones", label: "Zones" },
-  { view: "data", label: "Data" },
+  { view: "data", label: "Data", global: true },
   { view: "reports", label: "Reports" },
-  { view: "alerts", label: "Alerts", need: "analyst" },
+  { view: "alerts", label: "Alerts", need: "analyst", global: true },
 ];
 
 const ADMIN_ITEMS: { id: string; label: string; icon: IconName }[] = [
@@ -156,11 +157,11 @@ function Icon({ name }: { name: IconName }) {
 export function NavRail({ route }: { route: Route }) {
   const { openSettings } = useApp();
   const { size } = useFixList();
-  const { atLeast } = useSession();
+  const { atLeast, scoped } = useSession();
   const current = route.view;
   return (
     <nav className="rail" aria-label="Views">
-      {ITEMS.filter((i) => !i.need || atLeast(i.need)).map((i) => (
+      {ITEMS.filter((i) => (!i.need || atLeast(i.need)) && !(scoped && i.global)).map((i) => (
         <a key={i.view} href={routeHref(i.view)} className={`rail-item ${current === i.view ? "active" : ""}`} aria-current={current === i.view ? "page" : undefined}>
           <Icon name={i.view} />
           <span className="rail-label">{i.label}</span>

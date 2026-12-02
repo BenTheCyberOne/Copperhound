@@ -237,6 +237,7 @@ let settings: ServerSettings = {
   watch: { enabled: false, dir: "", mode: "replace", settle_seconds: 30, archive: true, keep_archives: 5 },
   analysis: { unified_tier0: true },
   ingest: { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0, esc15_unpatched_cas: false },
+  agent: { retention_days: 30, stale_days: 90 },
 };
 
 /** Ingest options the next mock ingest job uses (v1.5). */
@@ -393,7 +394,12 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
     const w = (b as Partial<ServerSettings>).watch;
     const analysis = (b as Partial<ServerSettings>).analysis;
     const ingest = (b as Partial<ServerSettings>).ingest;
+    const agent = (b as Partial<ServerSettings>).agent;
     if (!w) return fail(400, "missing watch settings");
+    const keep = agent?.retention_days ?? 30;
+    if (!(Number.isInteger(keep) && keep >= 1 && keep <= 3650)) return fail(400, "agent.retention_days must be 1-3650");
+    const stale = agent?.stale_days ?? 90;
+    if (!(Number.isInteger(stale) && stale >= 0 && stale <= 3650)) return fail(400, "agent.stale_days must be 0-3650");
     if (!(w.settle_seconds >= 5 && w.settle_seconds <= 86400)) return fail(400, "watch.settle_seconds must be 5-86400");
     if (!(w.keep_archives >= 1 && w.keep_archives <= 100)) return fail(400, "watch.keep_archives must be 1-100");
     const hours = ingest?.session_window_hours ?? 0;
@@ -408,7 +414,13 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
     settings = {
       watch: { ...w },
       analysis: { unified_tier0: analysis?.unified_tier0 ?? true },
-      ingest: { merge_policy: ingest?.merge_policy ?? "newest", session_window_hours: hours },
+      ingest: {
+        merge_policy: ingest?.merge_policy ?? "newest",
+        session_window_hours: hours,
+        session_max_age_days: ingest?.session_max_age_days ?? 0,
+        esc15_unpatched_cas: ingest?.esc15_unpatched_cas ?? false,
+      },
+      agent: { retention_days: keep, stale_days: stale },
     };
     if (w.enabled) watchStatus.last_scan = now();
     return ok(settingsResponse());

@@ -25,7 +25,7 @@ use std::time::SystemTime;
 pub struct Collector {
     pub id: String,
     pub name: String,
-    /// `sharphound`, `azurehound`, `bloodhound-python` or `ldap`.
+    /// `sharphound`, `azurehound`, `bloodhound-python`, `ldap` or `agent`.
     pub kind: String,
     pub interval_hours: u32,
     pub username: String,
@@ -38,9 +38,12 @@ pub struct Collector {
     pub last_files: Vec<String>,
     #[serde(default)]
     pub uploads: u64,
+    /// `agent` clients: counters of the last run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_stats: Option<ch_ingest::agent::Stats>,
 }
 
-const KINDS: &[&str] = &["sharphound", "azurehound", "bloodhound-python", "ldap"];
+const KINDS: &[&str] = &["sharphound", "azurehound", "bloodhound-python", "ldap", "agent"];
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn path(st: &AppState) -> std::path::PathBuf {
@@ -85,6 +88,17 @@ pub fn record_upload(st: &AppState, username: &str, files: &[String]) {
     }
 }
 
+/// Record the counters of an agent run by `username`.
+pub fn record_agent_stats(st: &AppState, username: &str, stats: ch_ingest::agent::Stats) {
+    let _g = LOCK.lock();
+    let mut all = load(st);
+    let Some(c) = all.iter_mut().find(|c| c.username == username) else { return };
+    c.last_stats = Some(stats);
+    if let Err(e) = store_json(&path(st), &all) {
+        tracing::warn!("saving collectors: {e:#}");
+    }
+}
+
 pub async fn list(State(st): St) -> Json<Value> {
     let now = SystemTime::now();
     Json(json!(load(&st).iter().map(|c| json_of(c, now)).collect::<Vec<_>>()))
@@ -107,8 +121,18 @@ fn slug(s: &str) -> String {
     s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-").chars().take(40).collect()
 }
 
+/// `schtasks /SC … /MO …` for a repeat interval (MINUTE allows 1-1439,
+/// HOURLY 1-23, DAILY 1-365).
+fn schtasks_every(hours: u32) -> String {
+    match hours.max(1) {
+        h if h < 24 => format!("/SC HOURLY /MO {h}"),
+        h if h % 24 == 0 => format!("/SC DAILY /MO {}", (h / 24).min(365)),
+        h => format!("/SC MINUTE /MO {}", (h * 60).min(1439)),
+    }
+}
+
 /// Collection + upload commands for a client.
-pub fn commands(kind: &str, base: &str, token: &str) -> Value {
+pub fn commands(kind: &str, base: &str, token: &str, interval_hours: u32) -> Value {
     let upload_ps = format!(
         "curl.exe -sf -H \"Authorization: Bearer {token}\" -F \"files=@$($f.FullName)\" {base}/api/v1/upload\ncurl.exe -sf -X POST -H \"Authorization: Bearer {token}\" {base}/api/v1/ingest"
     );
@@ -118,6 +142,23 @@ pub fn commands(kind: &str, base: &str, token: &str) -> Value {
         )
     };
     match kind {
+        "agent" => json!({
+            "script_name": "install-agent.ps1",
+            "script": format!(
+                r#"# Run as administrator on the agent host, with copperhound-agent.exe in C:\CopperHound.
+# The task account (CORP\svc-agent here) needs local admin rights on the computers it polls.
+$dir = 'C:\CopperHound'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Set-Content -Path "$dir\agent.token" -Value '{token}' -NoNewline -Encoding ascii
+icacls "$dir\agent.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R' 'CORP\svc-agent:R' | Out-Null
+& "$dir\copperhound-agent.exe" run --server {base} --token-file "$dir\agent.token"
+"#
+            ),
+            "schedule": format!(
+                r#"schtasks /Create /TN CopperHound-Agent {} /RU CORP\svc-agent /RP * /TR "C:\CopperHound\copperhound-agent.exe run --server {base} --token-file C:\CopperHound\agent.token""#,
+                schtasks_every(interval_hours)
+            ),
+        }),
         "sharphound" => json!({
             "script_name": "collect.ps1",
             "script": format!(
@@ -186,6 +227,7 @@ pub async fn create(State(st): St, Extension(who): Extension<Principal>, headers
         last_upload_at: None,
         last_files: Vec::new(),
         uploads: 0,
+        last_stats: None,
     };
     {
         let _g = LOCK.lock();
@@ -200,7 +242,7 @@ pub async fn create(State(st): St, Extension(who): Extension<Principal>, headers
         "token_id": c.token_id,
         "bloodhound_key": token_rec_hash,
         "note": "store this token now; it is not shown again",
-        "commands": commands(&c.kind, &base, &token),
+        "commands": commands(&c.kind, &base, &token, c.interval_hours),
     })))
 }
 
@@ -217,4 +259,15 @@ pub async fn delete(State(st): St, Path(id): Path<String>) -> Result<Json<Value>
     };
     let _ = st.auth.delete(&removed.username);
     Ok(Json(json!({ "deleted": id, "account_removed": removed.username })))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn schtasks_intervals() {
+        assert_eq!(super::schtasks_every(1), "/SC HOURLY /MO 1");
+        assert_eq!(super::schtasks_every(23), "/SC HOURLY /MO 23");
+        assert_eq!(super::schtasks_every(48), "/SC DAILY /MO 2");
+        assert_eq!(super::schtasks_every(30), "/SC MINUTE /MO 1439", "no exact unit: the longest MINUTE interval");
+    }
 }

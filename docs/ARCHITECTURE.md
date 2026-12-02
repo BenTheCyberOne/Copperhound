@@ -130,16 +130,21 @@ emitting the edges of a record field and say whether the record *claims* the
 category — carries it completely. The ingest-time `Edge::pad` (ignored by the
 CSR build) stores the category and which endpoint is the owner; edges whose
 owner is neither endpoint are left unowned. Claims are per-record
-`(owner, category bitmask)` pairs. At merge, per node, the newest dated claim
-rank and the categories claimed at that rank are computed (8 B per node); an
-owned edge is dropped iff its owner has a claim of its category from a
-strictly newer dated source. Hence:
+`(owner, category bitmask)` pairs. At merge, the newest dated claim rank is
+computed per owner **and category**: claims are sorted by owner and rank, and
+each owner keeps a short list of `(rank, categories first claimed at that
+rank)` entries, newest first (usually one or two, at most 32). An owned edge
+is dropped iff its owner has a claim of its category from a strictly newer
+dated source. Hence:
 
 - an edge stated by the newest data is never dropped (its own source is the
   newest for that owner and category);
 - edges of objects absent from the newer collection, unowned edges, unclaimed
   categories and undated sources are never dropped;
-- two copies of one collection produce the graph of one copy.
+- two copies of one collection produce the graph of one copy;
+- a newer but narrower collection (a session loop, an agent poll that only
+  read sessions) does not hide what an older full collection superseded: a
+  category's newest claim counts, not the object's newest record.
 
 Session edges (`Sessions`, `PrivilegedSessions`, `RegistrySessions`) can be
 kept from older collections within `session_window_secs` of the newest
@@ -160,6 +165,8 @@ referenced DN was resolved.
 | SharpHound | `AllowedToDelegate`, `AllowedToAct`, `HasSIDHistory` | `AllowedToDelegate`, `AllowedToAct`, `HasSIDHistory` (one category each) | present |
 | SharpHound | `Sessions`, `PrivilegedSessions`, `RegistrySessions` | `HasSession` computer → user (one category each) | `Collected: true`; a session naming another computer is unowned |
 | SharpHound | `LocalAdmins`, `RemoteDesktopUsers`, `DcomUsers`, `PSRemoteUsers`, `LocalGroups` (-544/-555/-562/-580) | `AdminTo`, `CanRDP`, `ExecuteDCOM`, `CanPSRemote` (one category per right) | `Collected: true` (bare v3 arrays never claim) |
+| copperhound-agent | `localgroups` (RID 544/555/562/580) | `AdminTo`, `CanRDP`, `ExecuteDCOM`, `CanPSRemote` (same categories as SharpHound) | `collected: true` |
+| copperhound-agent | `sessions` | `HasSession` | never: timestamped like logon data |
 | SharpHound | `ChildObjects` / `ContainedBy` | `Contains` container → child (`CHILDREN` on the container, `CONTAINED_BY` on the child) | present / non-null |
 | SharpHound | `Links` | `GPLink` (`GP_LINKS`) | present |
 | SharpHound | `Trusts` (domain) | `TrustedBy`, `SameForestTrust`, `CrossForestTrust`, `SpoofSIDHistory`, `AbuseTGTDelegation` (`TRUSTS`) | present |

@@ -157,6 +157,8 @@ pub struct AppState {
     pub zone_cache: Mutex<ZoneCache>,
     /// Notification channels, report schedules and alert rules.
     pub notify: crate::notify::NotifyState,
+    /// An agent upload arrived while an ingest ran: ingest again afterwards.
+    pub ingest_rerun: std::sync::atomic::AtomicBool,
 }
 
 /// Zone members keyed by (graph generation, zone id).
@@ -298,6 +300,7 @@ impl AppState {
             zone_weights: Mutex::new(load_json(&data_dir_zones.with_file_name("zone_weights.json"))),
             zone_cache: Mutex::new(AHashMap::new()),
             notify: crate::notify::NotifyState::load(&data_dir_notify),
+            ingest_rerun: std::sync::atomic::AtomicBool::new(false),
         });
         if let Some(dir) = latest_graph_dir(&st.graphs_dir()) {
             match Graph::open(&dir) {

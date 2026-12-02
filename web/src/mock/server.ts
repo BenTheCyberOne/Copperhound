@@ -601,6 +601,21 @@ const mockCollectors: CollectorInfo[] = [
     uploads: 34,
     status: "stale",
   },
+  {
+    id: "c2",
+    name: "HQ session agent",
+    kind: "agent",
+    interval_hours: 1,
+    username: "collector-hq-session-agent",
+    token_id: "t2",
+    created_at: "2026-11-20T08:00:00Z",
+    created_by: "admin",
+    last_upload_at: "2026-12-01T10:00:41Z",
+    last_files: ["agent-collector-hq-session-agent-20261201T100041.json"],
+    uploads: 312,
+    status: "ok",
+    last_stats: { targets: 1840, reachable: 1702, failed_calls: 96, sessions: 5311, seconds: 41 },
+  },
 ];
 
 /** Mock SAML settings (in memory). */
@@ -653,11 +668,18 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
         collector: c,
         token,
         note: "store this token now; it is not shown again",
-        commands: {
-          script_name: "collect.ps1",
-          script: `& C:\\CopperHound\\SharpHound.exe -c All --outputdirectory C:\\CopperHound\ncurl.exe -H "Authorization: Bearer ${token}" -F "files=@..." ${location.origin}/api/v1/upload`,
-          schedule: "schtasks /Create /TN CopperHound-Collect /SC DAILY /ST 02:00 ...",
-        },
+        commands:
+          c.kind === "agent"
+            ? {
+                script_name: "install-agent.ps1",
+                script: `$dir = 'C:\\CopperHound'\nSet-Content -Path "$dir\\agent.token" -Value '${token}' -NoNewline -Encoding ascii\n& "$dir\\copperhound-agent.exe" run --server ${location.origin} --token-file "$dir\\agent.token"`,
+                schedule: `schtasks /Create /TN CopperHound-Agent /SC HOURLY /MO ${c.interval_hours} /RU CORP\\svc-agent /RP * /TR "..."`,
+              }
+            : {
+                script_name: "collect.ps1",
+                script: `& C:\\CopperHound\\SharpHound.exe -c All --outputdirectory C:\\CopperHound\ncurl.exe -H "Authorization: Bearer ${token}" -F "files=@..." ${location.origin}/api/v1/upload`,
+                schedule: "schtasks /Create /TN CopperHound-Collect /SC DAILY /ST 02:00 ...",
+              },
       } satisfies NewCollectorResponse);
     }
   }

@@ -422,24 +422,7 @@ pub(crate) fn merge(
 
     // --- stale owned edges
     if newest && times.len() >= 2 {
-        // Newest claim rank per owner, and the categories claimed at it.
-        let mut top = vec![0u32; n];
-        let mut top_mask = vec![0u32; n];
-        for o in &outputs {
-            let r = rank_of(o);
-            if r == 0 {
-                continue;
-            }
-            for &(owner, m) in &o.claims {
-                let i = owner as usize;
-                if r > top[i] {
-                    top[i] = r;
-                    top_mask[i] = m;
-                } else if r == top[i] {
-                    top_mask[i] |= m;
-                }
-            }
-        }
+        let frontier = ClaimFrontier::build(n, outputs.iter().map(|o| (rank_of(o), &o.claims[..])));
         let window = opts.session_window_secs as i64;
         let dropped: Vec<(u32, u64)> = outputs
             .par_iter_mut()
@@ -454,10 +437,10 @@ pub(crate) fn merge(
                     if side == 0 {
                         return true;
                     }
-                    let owner = if side == 1 { e.src } else { e.dst } as usize;
-                    let t = top[owner];
+                    let owner = if side == 1 { e.src } else { e.dst };
                     let c = (e.pad >> 2) as u8;
-                    if t <= r || top_mask[owner] >> c & 1 == 0 {
+                    let t = frontier.newest(owner, c);
+                    if t <= r {
                         return true;
                     }
                     cat::is_session(c) && window > 0 && times[t as usize - 1] - times[r as usize - 1] <= window
@@ -1017,8 +1000,86 @@ fn permute<T: Send>(mut v: Vec<T>, order: &[u32]) -> Vec<T> {
     out
 }
 
+/// Newest claim rank per (owner, category), stored per owner as a short
+/// list of `(rank, categories first claimed at that rank)`, newest first:
+/// each category appears once, under the newest rank that claimed it.
+/// Owners usually have one or two entries (at most 32).
+pub(crate) struct ClaimFrontier {
+    offsets: Vec<u32>,
+    entries: Vec<(u32, u32)>,
+}
+
+impl ClaimFrontier {
+    /// `claims`: per output, its source rank (0 = unordered, ignored) and its
+    /// `(owner, category mask)` claims.
+    pub(crate) fn build<'a>(n: usize, claims: impl Iterator<Item = (u32, &'a [(u32, u32)])>) -> Self {
+        let mut all: Vec<(u32, u32, u32)> = Vec::new();
+        for (r, cs) in claims {
+            if r == 0 {
+                continue;
+            }
+            all.extend(cs.iter().map(|&(owner, m)| (owner, r, m)));
+        }
+        all.par_sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        let mut offsets = vec![0u32; n + 1];
+        let mut entries: Vec<(u32, u32)> = Vec::new();
+        let mut i = 0;
+        while i < all.len() {
+            let owner = all[i].0;
+            let mut covered = 0u32;
+            while i < all.len() && all[i].0 == owner {
+                let rank = all[i].1;
+                let mut m = 0u32;
+                while i < all.len() && all[i].0 == owner && all[i].1 == rank {
+                    m |= all[i].2;
+                    i += 1;
+                }
+                let new = m & !covered;
+                if new != 0 {
+                    entries.push((rank, new));
+                    covered |= m;
+                }
+            }
+            offsets[owner as usize + 1] = entries.len() as u32;
+        }
+        // Owners without claims inherit the previous end offset.
+        for k in 1..offsets.len() {
+            if offsets[k] < offsets[k - 1] {
+                offsets[k] = offsets[k - 1];
+            }
+        }
+        Self { offsets, entries }
+    }
+
+    /// Rank of the newest claim of `owner` for category `c` (0 = none).
+    #[inline]
+    pub(crate) fn newest(&self, owner: u32, c: u8) -> u32 {
+        let (a, b) = (self.offsets[owner as usize] as usize, self.offsets[owner as usize + 1] as usize);
+        self.entries[a..b].iter().find(|&&(_, m)| m >> c & 1 == 1).map_or(0, |&(r, _)| r)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claim_frontier_is_newest_per_category() {
+        use super::ClaimFrontier;
+        // owner 1: rank 3 claims {0}, rank 2 claims {1}, rank 1 claims {0,2}.
+        // owner 3: rank 5 claims {4}. Unordered (rank 0) claims are ignored.
+        let a = [(1, 0b001), (3, 0b10000)];
+        let b = [(1, 0b010)];
+        let c = [(1, 0b101), (2, 0b1)];
+        let d = [(1, 0b1000)];
+        let f = ClaimFrontier::build(5, [(3, &a[..1]), (2, &b[..]), (1, &c[..]), (5, &a[1..]), (0, &d[..])].into_iter());
+        assert_eq!([f.newest(1, 0), f.newest(1, 1), f.newest(1, 2), f.newest(1, 3)], [3, 2, 1, 0]);
+        assert_eq!(f.newest(2, 0), 1);
+        assert_eq!([f.newest(3, 4), f.newest(3, 0)], [5, 0]);
+        assert_eq!([f.newest(0, 0), f.newest(4, 0)], [0, 0]);
+        // Each category is listed once, under its newest rank.
+        let o1 = &f.entries[f.offsets[1] as usize..f.offsets[2] as usize];
+        assert_eq!(o1, [(3, 0b001), (2, 0b010), (1, 0b100)]);
+    }
+
     use super::*;
 
     #[test]

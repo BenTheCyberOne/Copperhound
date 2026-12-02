@@ -17,6 +17,7 @@ and how several collections are merged into one graph.
 | OpenGraph (BloodHound CE format, any system) | `{"metadata":{"source_kind":…},"graph":{"nodes":[…],"edges":[…]}}` | custom node and edge kinds; see [Custom data (OpenGraph)](#custom-data-opengraph) |
 | CopperHound logon export | `{"meta":{"type":"copperhound-logons"},"data":[…]}` from `scripts/Export-CopperHoundLogons.ps1` | sessions from Security event 4624; see [Sessions from logon data](#sessions-from-logon-data) |
 | Microsoft Defender XDR `DeviceLogonEvents` | advanced hunting export as JSON array or `.csv` | sessions; same section |
+| `copperhound-agent` | `{"meta":{"type":"copperhound-agent"},"data":[…]}` | sessions and local group members; see [Session and local-group agent](#session-and-local-group-agent) |
 
 All inputs can be given as files, directories or `.zip` archives (zips may
 contain LDIF, `.ldif.gz` and snapshots too), on the CLI or uploaded to the
@@ -121,10 +122,52 @@ Rules:
   input (collection and logon times, not the wall clock, so re-ingesting the
   same files gives the same graph). Sessions with no known time are kept.
 
+## Session and local-group agent
+
+`copperhound-agent.exe` is a small Windows collector for what LDAP cannot
+see: who is logged on where, and who is in each computer's local
+Administrators, Remote Desktop Users, Distributed COM Users and Remote
+Management Users groups. Register it under **Admin → Collectors** (type
+*CopperHound agent*): you get a token, an install script and a scheduled-task
+line. Each run it
+
+1. asks the server which computers to poll (`GET /agent/targets`: enabled
+   computers that logged on within `agent.stale_days`, default 90);
+2. checks TCP 445, then calls NetWkstaUserEnum, NetSessionEnum and
+   NetLocalGroupGetMembers on each (32 at a time, `--threads`);
+3. uploads the result (`POST /agent/upload`), which starts an ingest.
+
+Run it as a domain account that is local admin on the computers it polls:
+current Windows only answers NetWkstaUserEnum and remote SAM calls for
+administrators. Calls that fail are listed per computer and never remove
+older data.
+
+How the results merge:
+- **Sessions** carry the poll time, so repeated polls extend first / last
+  seen and old sessions age out with `session_max_age_days`. A NetSessionEnum
+  session is recorded on the computer the user connected *from* (reverse DNS
+  or NetBIOS name matched against the targets); unknown or ambiguous clients
+  are dropped. The agent's own sessions, computer accounts and local accounts
+  are skipped; users must resolve to domain SIDs.
+- **Local groups** work like SharpHound's: a successful enumeration replaces
+  that group's members from older collections; a failed one changes nothing.
+  Local accounts are not modelled; Authenticated Users, Everyone and similar
+  are scoped to the computer's domain.
+- **Storage**: each result is saved as `uploads/agent-<account>-<time>.json`.
+  Earlier days are compacted into one `agent-<account>-day-<date>.json` per
+  day, which ingests to the same graph (tested), and days older than
+  `agent.retention_days` (default 30) are deleted. Compaction can shift a
+  local-group claim to later in the same day, which matters only if another
+  collector read the same computer's local groups in between.
+
+Without a server: `copperhound-agent run --targets hosts.txt --no-upload --out
+results\` writes the JSON for a manual upload. `copperhound-agent check
+HOST` prints what the agent sees on one computer.
+
 ## Derived edges
 
 - **AD:** `DCSync` (from `GetChanges` + `GetChangesAll`), local-group rights
-  (`AdminTo`, `CanRDP`, `ExecuteDCOM`, `CanPSRemote`) from SharpHound `LocalGroups`.
+  (`AdminTo`, `CanRDP`, `ExecuteDCOM`, `CanPSRemote`) from SharpHound `LocalGroups` and the agent.
 - **ADCS:** `PublishedTo`, `HostsCAService`, `IssuedSignedBy`,
   `EnterpriseCAFor`, `TrustedForNTAuth`, `RootCAFor`, `NTAuthStoreFor`,
   `ExtendedByPolicy`, `OIDGroupLink`, `EnrollOnBehalfOf`,

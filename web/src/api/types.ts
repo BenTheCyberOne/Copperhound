@@ -430,7 +430,16 @@ export interface LdapTarget extends Omit<LdapTargetInput, "password"> {
   last_seconds: number;
 }
 
-export type CollectorKind = "sharphound" | "azurehound" | "bloodhound-python" | "ldap";
+export type CollectorKind = "sharphound" | "azurehound" | "bloodhound-python" | "ldap" | "agent";
+
+/** Counters of an agent run (copperhound-agent). */
+export interface AgentStats {
+  targets: number;
+  reachable: number;
+  failed_calls: number;
+  sessions: number;
+  seconds: number;
+}
 
 export interface CollectorInfo {
   id: string;
@@ -445,6 +454,8 @@ export interface CollectorInfo {
   last_files: string[];
   uploads: number;
   status: "ok" | "stale" | "never";
+  /** Agent clients: the last run. */
+  last_stats?: AgentStats;
 }
 
 export interface NewCollectorResponse {
@@ -1024,6 +1035,14 @@ export interface ServerSettings {
   analysis?: AnalysisSettings;
   /** Absent on servers before v1.5. */
   ingest?: IngestSettings;
+  agent?: AgentSettings;
+}
+
+export interface AgentSettings {
+  /** Days of agent results kept (1-3650). */
+  retention_days: number;
+  /** Skip computers whose last logon is older than this (0 = all). */
+  stale_days: number;
 }
 
 export interface WatchStatus {

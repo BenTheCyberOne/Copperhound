@@ -58,6 +58,7 @@ pub struct Settings {
     pub watch: WatchSettings,
     pub analysis: AnalysisSettings,
     pub ingest: IngestSettings,
+    pub agent: crate::agent::AgentSettings,
 }
 
 /// How uploads describing the same objects are combined (see
@@ -308,6 +309,12 @@ pub async fn put_settings(State(st): St, Json(new): Json<Settings>) -> Result<Js
     }
     if new.ingest.session_max_age_days > 3650 {
         return Err(ApiError::bad("ingest.session_max_age_days must be 0-3650"));
+    }
+    if !(1..=3650).contains(&new.agent.retention_days) {
+        return Err(ApiError::bad("agent.retention_days must be 1-3650"));
+    }
+    if new.agent.stale_days > 3650 {
+        return Err(ApiError::bad("agent.stale_days must be 0-3650"));
     }
     let dir = watch_dir(&st, &new.watch);
     if new.watch.enabled {

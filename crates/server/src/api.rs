@@ -193,7 +193,13 @@ pub fn uploader_may(method: &axum::http::Method, path: &str) -> bool {
     }
     matches!(
         (method, p),
-        (&Method::POST, "/upload") | (&Method::POST, "/ingest") | (&Method::GET, "/uploads") | (&Method::GET, "/jobs") | (&Method::GET, "/jobs/{id}")
+        (&Method::POST, "/upload")
+            | (&Method::POST, "/ingest")
+            | (&Method::GET, "/uploads")
+            | (&Method::GET, "/jobs")
+            | (&Method::GET, "/jobs/{id}")
+            | (&Method::GET, "/agent/targets")
+            | (&Method::POST, "/agent/upload")
     )
 }
 
@@ -1388,6 +1394,11 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
             }
         }
     });
+    if st.ingest_rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if let Err(e) = queue_ingest(&st, "agent") {
+            tracing::warn!("re-queueing the ingest for agent uploads: {:?}", e.1);
+        }
+    }
 }
 
 pub async fn jobs(State(st): St) -> Json<Value> {

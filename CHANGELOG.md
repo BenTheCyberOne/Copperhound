@@ -6,6 +6,23 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **copperhound-agent**: a Windows collector for sessions (NetSessionEnum, NetWkstaUserEnum) and local
+  Administrators / Remote Desktop / DCOM / Remote Management members. Register it under Admin → Collectors
+  (type *CopperHound agent*); it fetches its targets from the server (`GET /agent/targets`), polls them in
+  parallel and uploads (`POST /agent/upload`). Sessions accumulate with first / last seen; a failed call never
+  removes older data. Earlier days' results are compacted into one file per day and expire after
+  `agent.retention_days`.
+- An ingest requested while another runs (by an agent upload) starts when the first one finishes.
+
+### Fixed
+
+- Merging dated collections: a newer collection that read only some relationships of an object (a
+  SharpHound session loop, for example) hid what an older full collection had removed. ACEs, members or
+  local admins dropped between two full collections came back. The newest claim now counts per relationship
+  category.
+
 ## [0.5.0] - 2026-11-30
 
 More AD CS edges, cost tuning and CHQL cheapest paths.

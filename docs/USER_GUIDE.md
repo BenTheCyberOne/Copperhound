@@ -75,6 +75,12 @@ Other ways in: the watch folder (**Admin → Server**), the built-in LDAP collec
 collector clients (**Admin → Collectors**), and the BloodHound-compatible upload API, which
 lets existing SharpHound / AzureHound upload jobs point at CopperHound.
 
+**Sessions and local admins.** LDAP can't tell you who's logged on where or who's in
+each machine's local Administrators group. Register a *CopperHound agent* under
+**Admin → Collectors**, run the install script on one domain-joined Windows box, and
+it polls your computers every hour. Its account needs local admin on them. Details:
+[Session and local-group agent](DATA.md#session-and-local-group-agent).
+
 NTLM relay edges (`CoerceAndRelayNTLMTo…`) need data LDAP does not hold: SMB
 signing, LDAP signing, the WebClient service, AD CS web enrollment and each
 computer's outgoing NTLM policy. SharpHound collects all of them. The built-in

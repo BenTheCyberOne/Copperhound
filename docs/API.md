@@ -276,6 +276,8 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | POST | `/collect/ldap/{id}/test`, `/collect/ldap/{id}/run` | admin | [LDAP collector](#built-in-ldap-collector-admin) |
 | GET, POST | `/collectors` | admin | [Collector clients](#collector-clients-admin) |
 | DELETE | `/collectors/{id}` | admin | [Collector clients](#collector-clients-admin) |
+| GET | `/agent/targets` | viewer, uploader | [Agent](#agent-sessions-and-local-groups) |
+| POST | `/agent/upload` | analyst, uploader | [Agent](#agent-sessions-and-local-groups) |
 | GET, PUT | `/kind-styles` | viewer, admin | [Kind styles](#node-kind-styles) |
 | GET | `/backup` | admin | [Backup](#backup-and-restore-admin) |
 | POST | `/restore` | admin | [Backup](#backup-and-restore-admin) |
@@ -1114,12 +1116,14 @@ At sign-in, send the code as `otp` to `POST /login` (see [Authentication](#authe
 
 ### Settings and watch folder (admin)
 
-- `GET /settings` → `{"settings":{"watch":{"enabled","dir","mode","settle_seconds","archive","keep_archives"},"analysis":{"unified_tier0":true},"ingest":{"merge_policy":"newest","session_window_hours":0,"session_max_age_days":0,"esc15_unpatched_cas":false}},"watch_dir_resolved","watch_status":{"last_scan","last_import","last_job","imported_files","pending":[],"last_error"}}`
+- `GET /settings` → `{"settings":{"watch":{"enabled","dir","mode","settle_seconds","archive","keep_archives"},"analysis":{"unified_tier0":true},"ingest":{"merge_policy":"newest","session_window_hours":0,"session_max_age_days":0,"esc15_unpatched_cas":false},"agent":{"retention_days":30,"stale_days":90}},"watch_dir_resolved","watch_status":{"last_scan","last_import","last_job","imported_files","pending":[],"last_error"}}`
 - `PUT /settings` with the `settings` object. Omitted fields take their defaults.
 - `analysis.unified_tier0` (default `true`): AD and Entra ID Tier Zero form one target set and `/tier0` and
   `/path` follow edges across the hybrid boundary (`SyncedTo*`, `SeamlessSSO`, `EntraConnectCredentials`).
   `false` keeps each realm separate. Changing it drops the cached `/tier0` report.
 - `ingest`: see [Collection-aware merging](#collection-aware-merging-and-sources).
+- `agent.retention_days` (1–3650, default 30) and `agent.stale_days` (0–3650, default 90): see
+  [Agent](#agent-sessions-and-local-groups).
 - **Watch folder.** When enabled, the server polls the folder (default `<data>/watch`; see
   [`COPPERHOUND_WATCH_DIR`](#9-environment-variables)) every 10 s. A collector file (any upload extension) is imported once its size and
   mtime are unchanged for `settle_seconds` and every file in the drop has settled. Files are **moved** into
@@ -1160,15 +1164,31 @@ probed.
 
 ### Collector clients (admin)
 
-- `POST /collectors` `{"name", "kind": "sharphound|azurehound|bloodhound-python|ldap", "interval_hours"?: 24}`
+- `POST /collectors` `{"name", "kind": "sharphound|azurehound|bloodhound-python|ldap|agent", "interval_hours"?: 24}`
   → `{"collector": Collector, "token": "cht_…" (shown once), "token_id", "bloodhound_key", "note", "commands": {"script_name", "script", "schedule"}}`.
   Creates the upload-only account `collector-<name>` with an API token; the commands collect, upload with
   that token and start an ingest.
 - `GET /collectors` → `[Collector]` with `status`: `ok`, `stale` (no upload within twice `interval_hours`) or
-  `never`, plus `last_upload_at`, `last_files`, `uploads`.
+  `never`, plus `last_upload_at`, `last_files`, `uploads`, and for agents `last_stats`
+  (`{"targets", "reachable", "failed_calls", "sessions", "seconds"}` of the last run).
 - `DELETE /collectors/{id}` deletes the client and its account and token → `{"deleted": "<id>", "account_removed": "collector-<name>"}`.
 
 Each upload by a collector account counts as its check-in. Stored in `<data>/collectors.json`.
+
+### Agent (sessions and local groups)
+
+Used by `copperhound-agent` with a collector token (upload-only accounts may call both; `targets` is also
+open to viewers, `upload` to analysts):
+
+- `GET /agent/targets[?stale_days=N]` → `{"targets": [{"sid", "name", "domain"}], "stale_days"}`: enabled
+  computers by DNS name (lower case, sorted), skipping those whose `lastlogontimestamp` / `lastlogon` is older
+  than N days (default `agent.stale_days`; 0 = all; an unknown last logon is kept).
+- `POST /agent/upload` with a `copperhound-agent` result (JSON body, up to 1 GiB) →
+  `{"saved", "compacted": ["YYYYMMDD"], "expired": [file], "ingest": job id | null, "note"}`. Rejected with
+  400 unless `meta.type` is `copperhound-agent`, `meta.version` is 1 and `meta.collected` is RFC 3339. Earlier
+  days of the same account are compacted and days older than `agent.retention_days` deleted (see
+  [docs/DATA.md](DATA.md#session-and-local-group-agent)). When an ingest is already running, another starts
+  when it finishes (`trigger: "agent"`).
 
 ### Node kind styles
 

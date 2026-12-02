@@ -523,3 +523,31 @@ fn adexplorer_snapshot_time_orders_snapshots() {
     assert_eq!(a.collected_at.as_deref(), Some("2024-02-01T00:00:00Z"));
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A newer, narrower collection (a session loop: `-c Session`) must not hide
+/// what the collection before it removed: the newest claim counts per
+/// category, not per object.
+#[test]
+fn narrow_newer_collection_keeps_per_category_supersession() {
+    let root = tmp("narrow");
+    let (old, new) = two_collections(&root);
+    // Feb: the GenericAll ACE on C3001 and its admin are gone.
+    write(&old, &format!("{OLD}_computers.json"), "computers", json!([
+        computer(3001, json!({"Aces": [ace(1102, "GenericAll")], "LocalAdmins": {"Collected": true, "Results": [member(1102)]}}))
+    ]));
+    write(&new, &format!("{NEW}_computers.json"), "computers", json!([
+        computer(3001, json!({"Aces": [], "LocalAdmins": {"Collected": true, "Results": []}}))
+    ]));
+    // Mar: sessions only, no ACEs or local groups.
+    let loop_dir = root.join("loop");
+    fs::create_dir_all(&loop_dir).unwrap();
+    write(&loop_dir, "20240301000000_computers.json", "computers", json!([
+        {"ObjectIdentifier": sid(3001), "Properties": {"name": "C3001.CORP.LOCAL"}, "Sessions": sessions(true, &[1101], 3001)}
+    ]));
+    let b = build(&[old, new, loop_dir], MergePolicy::Newest, 0);
+    let g = &b.graph;
+    assert!(has_edge(g, &sid(3001), &sid(1101), "HasSession"));
+    assert!(!has_edge(g, &sid(1102), &sid(3001), "GenericAll"), "removed in Feb");
+    assert!(!has_edge(g, &sid(1102), &sid(3001), "AdminTo"), "removed in Feb");
+    let _ = fs::remove_dir_all(&root);
+}

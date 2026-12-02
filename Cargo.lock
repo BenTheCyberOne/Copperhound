@@ -343,6 +343,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "ch-agent"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "ch-ingest",
+ "ch-model",
+ "ch-store",
+ "clap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ch-analysis"
 version = "0.5.0"
 dependencies = [
@@ -420,6 +437,7 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
+ "ch-agent",
  "ch-analysis",
  "ch-engine",
  "ch-ingest",
@@ -2167,7 +2185,9 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",

@@ -11,6 +11,7 @@ pub mod api;
 pub mod audit;
 pub mod auth;
 pub mod backup;
+pub mod agent;
 pub mod collectors;
 pub mod compat;
 pub mod dbadmin;
@@ -130,6 +131,8 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/findings/{id}/acceptance", axum::routing::put(risk::accept).delete(risk::revoke))
         .route("/node-kinds", get(api::node_kinds))
         .route("/upload", post(api::upload).layer(DefaultBodyLimit::disable()))
+        .route("/agent/targets", get(agent::targets))
+        .route("/agent/upload", post(agent::upload).layer(DefaultBodyLimit::max(1 << 30)))
         .route("/uploads", get(api::list_uploads))
         .route("/sources", get(api::sources))
         .route("/uploads/{name}", delete(api::delete_upload))

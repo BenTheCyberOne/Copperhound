@@ -66,6 +66,10 @@ Computed in the background after every ingest:
   (ESC8 web enrollment, ESC11 RPC), modelled like BloodHound CE, plus ESC5
   (rogue CA trust), ESC14, ESC15 (opt-in, for unpatched CAs) and ESC16. The built-in LDAP collector can optionally probe SMB signing, DC LDAP
   signing and AD CS web enrollment itself.
+- **Session and local-admin agent** — `copperhound-agent` polls domain computers
+  on a schedule (NetSessionEnum, NetWkstaUserEnum, local Administrators / RDP /
+  DCOM / WinRM groups) and uploads to the server, which hands it the computer
+  list. Sessions keep first/last seen; failed calls never erase older data.
 - **Sessions from logon data** — where SharpHound cannot see sessions, upload
   Security event 4624 exports (`scripts/Export-CopperHoundLogons.ps1`) or Defender
   XDR `DeviceLogonEvents`. Every session records when it was first and last
@@ -187,7 +191,8 @@ SharpHound (v4–v6, CE) and bloodhound-python JSON, SharpHound ADCS, AzureHound
 Explorer snapshots and OpenGraph JSON for custom node and edge kinds, as files,
 directories or `.zip` archives. Sessions can also come from logon data (Security
 event 4624 via `scripts/Export-CopperHoundLogons.ps1`, or Defender XDR
-`DeviceLogonEvents`). CopperHound can also collect over LDAP itself.
+`DeviceLogonEvents`). CopperHound can also collect over LDAP itself, and
+`copperhound-agent` (Windows) polls computers for sessions and local group members.
 Several collections of the same domain merge object by object, newest wins.
 Formats, raw LDAP collection, derived edges, Tier Zero defaults and merge rules:
 [docs/DATA.md](docs/DATA.md).
@@ -204,6 +209,7 @@ Formats, raw LDAP collection, derived edges, Tier Zero defaults and merge rules:
 | `ch-server` | REST API (axum), auth, uploads, ingest jobs, static UI |
 | `ch-synth` | synthetic dataset generator |
 | `copperhound` | CLI (`ingest`, `serve`, `query`, `path`, `tier0`, `reach`, `stats`, `synth`) |
+| `ch-agent` | `copperhound-agent`: Windows session and local-group collector |
 | `web/` | React + TypeScript + sigma.js UI |
 | `scripts/` | `demo_data.py`: fabricated demo environment; `accuracy-diff.sh`; `Export-CopperHoundLogons.ps1`: session data from logon events |
 | `tools/` | helper scripts (`ldap-member-ranges.sh` / `.ps1`: complete large-group `member` ranges for LDIF dumps) |

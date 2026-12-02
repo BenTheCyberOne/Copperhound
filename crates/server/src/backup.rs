@@ -50,6 +50,7 @@ const ROOT_FILES: &[&str] = &[
     "kind_styles.json",
     "ldap_collect.json",
     "entra_collect.json",
+    "scim.json",
     "zone_reviews.json",
     "ticket_targets.json",
     "tickets.json",

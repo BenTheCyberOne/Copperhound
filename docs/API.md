@@ -16,9 +16,9 @@ The web UI (served from `/`) is built on this API, and scripts can use it too. P
 5. [Reports, notifications, schedules and alerts](#5-reports-notifications-schedules-and-alerts)
    - [Reports](#reports) · [Notification channels](#notification-channels-admin) · [Scheduled reports](#scheduled-reports-admin) · [Change alerts](#change-alerts)
 6. [Administration](#6-administration)
-   - [Own account and API tokens](#own-account-and-api-tokens) · [Two-factor sign-in](#two-factor-sign-in-totp) · [Users](#users-admin) · [Audit log](#audit-log-admin) · [Settings and watch folder](#settings-and-watch-folder-admin) · [Built-in LDAP collector](#built-in-ldap-collector-admin) · [Entra collector](#entra-collector-admin) · [Collector clients](#collector-clients-admin) · [Node kind styles](#node-kind-styles) · [Network conduits](#network-conduits) · [Backup and restore](#backup-and-restore-admin) · [Database management](#database-management-admin)
+   - [Own account and API tokens](#own-account-and-api-tokens) · [Two-factor sign-in](#two-factor-sign-in-totp) · [Users](#users-admin) · [Audit log](#audit-log-admin) · [Settings and watch folder](#settings-and-watch-folder-admin) · [Retention](#retention-admin) · [Built-in LDAP collector](#built-in-ldap-collector-admin) · [Entra collector](#entra-collector-admin) · [Collector clients](#collector-clients-admin) · [Node kind styles](#node-kind-styles) · [Network conduits](#network-conduits) · [Backup and restore](#backup-and-restore-admin) · [Database management](#database-management-admin)
 7. [Single sign-on](#7-single-sign-on)
-   - [Sign-in providers](#sign-in-providers) · [OpenID Connect](#openid-connect) · [SSO accounts](#sso-accounts) · [OIDC configuration](#oidc-configuration-admin) · [SAML 2.0](#saml-20) · [Break-glass](#break-glass-when-may-the-built-in-admin-use-its-password) · [SSO audit actions](#sso-audit-actions)
+   - [Sign-in providers](#sign-in-providers) · [OpenID Connect](#openid-connect) · [SSO accounts](#sso-accounts) · [OIDC configuration](#oidc-configuration-admin) · [SAML 2.0](#saml-20) · [Break-glass](#break-glass-when-may-the-built-in-admin-use-its-password) · [SSO audit actions](#sso-audit-actions) · [SCIM provisioning](#scim-provisioning)
 8. [BloodHound-compatible API (`/api/v2`)](#8-bloodhound-compatible-api-apiv2)
 9. [Environment variables](#9-environment-variables)
 
@@ -67,7 +67,7 @@ curl -s -H "$AUTH" "$CH/report?format=md" -o report.md
 `POST /login` `{"username":"admin","password":"...","otp"?:"123456"}` →
 `{"token":"...","username":"admin","role":"admin"}`.
 
-Every other endpoint except `/health`, `/login` and the single sign-on endpoints under `/auth/`
+Every other endpoint except `/health`, `/ready`, `/login` and the single sign-on endpoints under `/auth/`
 (see [Single sign-on](#7-single-sign-on)) requires authentication; missing/invalid credentials →
 `401 {"error":"unauthorized"}`. Three ways to authenticate a request:
 
@@ -303,6 +303,10 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 ## 2. Graph and data
 
 ### Health and statistics
+
+`GET /ready` (public) → `200 {"status":"ready"}` on the active instance, `503` on a standby (see
+[High availability](DEPLOYMENT.md#high-availability)). Use it as the load balancer / readiness check; `/health`
+answers on both (`"status":"standby"` on a standby) and suits liveness checks.
 
 `GET /health` (public) →
 ```json
@@ -1150,6 +1154,8 @@ an ingest or a change of marks; each limited account's findings are then compute
 - `ingest`: see [Collection-aware merging](#collection-aware-merging-and-sources).
 - `agent.retention_days` (1–3650, default 30) and `agent.stale_days` (0–3650, default 90): see
   [Agent](#agent-sessions-and-local-groups).
+- `retention`: `{"history_days","archive_days","uploads_days","audit_days"}`, each 0–36500, 0 (default) keeps
+  forever. See [Retention](#retention-admin).
 - **Watch folder.** When enabled, the server polls the folder (default `<data>/watch`; see
   [`COPPERHOUND_WATCH_DIR`](#9-environment-variables)) every 10 s. A collector file (any upload extension) is imported once its size and
   mtime are unchanged for `settle_seconds` and every file in the drop has settled. Files are **moved** into
@@ -1157,6 +1163,22 @@ an ingest or a change of marks; each limited account's findings are then compute
   `<data>/archive/` (last `keep_archives` kept; deleted if `archive` is false); `merge` adds to them.
 
 SSO settings live under `/settings/sso` and `/settings/saml` (see [Single sign-on](#7-single-sign-on)).
+
+### Retention (admin)
+
+A pass runs at start-up and daily with `settings.retention`:
+
+| Setting | Removes |
+|---|---|
+| `history_days` | posture snapshots older than this (the newest is always kept) |
+| `archive_days` | watch-folder archives (`<data>/archive/<stamp>`) older than this |
+| `uploads_days` | uploads not modified for this long; the graph is rebuilt without them |
+| `audit_days` | audit log and fired-alert entries older than this |
+
+- `GET /retention` → `{"settings": {...}, "would_remove": Report}`: what a pass would remove now.
+- `POST /retention/run` → `{"removed": Report}`; recorded in the audit log as `retention`.
+
+`Report` = `{"snapshots": [id], "archives": [name], "uploads": [name], "audit_entries": n, "alert_entries": n}`.
 
 ### Built-in LDAP collector (admin)
 
@@ -1500,6 +1522,42 @@ IdP itself is unavailable, set `COPPERHOUND_SSO_BREAK_GLASS=1` and restart (or e
 `login-failed` with status `403`.
 
 ---
+
+### SCIM provisioning
+
+Identity providers (Entra ID, Okta) can manage single sign-on accounts over SCIM 2.0 at `/scim/v2`
+(outside `/api/v1`). It authenticates with a bearer token made by an admin, not with user sessions.
+
+Admin API:
+
+- `GET /scim` → `{"enabled","token_set","token_created","default_role","allow_admin","users","endpoint":"/scim/v2"}`
+- `PUT /scim` `{"enabled": true, "default_role": "viewer"|"analyst", "allow_admin": false}`
+- `POST /scim/token` → the config plus `"token": "chscim_…"`, shown once. The previous token stops working.
+
+SCIM endpoints (`Content-Type: application/scim+json`, errors use the SCIM error schema):
+
+| Endpoint | |
+|---|---|
+| `GET /Users?filter=userName eq "x"&startIndex=1&count=100` | filters: `userName`, `externalId`, `id` with `eq`; at most 200 per page |
+| `POST /Users` | `userName` required; `externalId`, `displayName`, `active`, `roles[].value` kept, other attributes ignored |
+| `GET` / `PUT` / `PATCH` / `DELETE /Users/{id}` | PATCH takes `replace` / `add` with or without `path`, and string booleans (`"False"`) |
+| `GET /Groups` | always empty; group changes → `501` |
+| `GET /ServiceProviderConfig`, `/ResourceTypes` | discovery |
+
+Rules:
+
+- SCIM sees only accounts it created or adopted. Creating a user whose name belongs to an existing SSO account
+  adopts it; a local account of that name → `409 uniqueness`.
+- `roles[].value` (`viewer`, `analyst`, `admin`) sets the role, else `default_role`. `admin` becomes `analyst`
+  unless `allow_admin` is on. SSO sign-in still applies its group mapping.
+- `active: false` disables the account, ends its sessions and stops its API tokens; `DELETE` removes it.
+  Renames end sessions. The last enabled admin cannot be disabled or demoted.
+- A provisioned account has no password. Its first SSO sign-in with the same username binds it to that
+  identity; later sign-ins must come from the same identity.
+- Audit actions: `scim-user-created`, `scim-user-updated`, `scim-user-replaced`, `scim-user-deleted`,
+  `scim-token-created` (user `scim`).
+
+`GET /users` rows carry `"scim": true` for provisioned accounts.
 
 ## 8. BloodHound-compatible API (`/api/v2`)
 

@@ -59,6 +59,21 @@ impl Audit {
         }
     }
 
+    /// Drop entries older than `before` (both generations); returns how many.
+    pub fn prune(&self, before: std::time::SystemTime, apply: bool) -> std::io::Result<u64> {
+        if self.path.as_os_str().is_empty() {
+            return Ok(0);
+        }
+        let mut f = self.file.lock();
+        // The open handle would keep appending to the replaced file.
+        *f = None;
+        let mut n = 0;
+        for p in crate::retention::rotated(&self.path) {
+            n += crate::retention::prune_jsonl(&p, "ts", before, apply)?;
+        }
+        Ok(n)
+    }
+
     /// Most recent entries first, optionally filtered by user or action prefix.
     pub fn recent(&self, limit: usize, user: Option<&str>, action: Option<&str>) -> Vec<AuditEntry> {
         let mut out: Vec<AuditEntry> = Vec::new();

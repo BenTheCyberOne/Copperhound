@@ -16,6 +16,7 @@ pub mod collectors;
 pub mod compat;
 pub mod dbadmin;
 pub mod env;
+pub mod ha;
 pub mod hmac_auth;
 pub mod kindstyle;
 pub mod entracollect;
@@ -26,8 +27,10 @@ pub mod mfa;
 pub mod network;
 pub mod notify;
 pub mod quality;
+pub mod retention;
 pub mod risk;
 pub mod saml;
+pub mod scim;
 pub mod samlxml;
 pub mod schedule;
 pub mod sso;
@@ -122,6 +125,10 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/quality", get(quality::quality))
         .route("/kind-styles", get(kindstyle::get_styles).put(kindstyle::put_styles))
         .route("/environments", get(analysis::environments))
+        .route("/retention", get(retention::preview))
+        .route("/retention/run", post(retention::run_now))
+        .route("/scim", get(scim::get_config).put(scim::put_config))
+        .route("/scim/token", post(scim::new_token))
         .route("/collectors", get(collectors::list).post(collectors::create))
         .route("/collectors/{id}", delete(collectors::delete))
         .route("/collect/ldap", get(ldapcollect::list).put(ldapcollect::upsert))
@@ -163,6 +170,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(st.clone(), api::require_auth));
     let api = Router::new()
         .route("/health", get(api::health))
+        .route("/ready", get(api::ready))
         .route("/login", post(api::login))
         .merge(sso::public_routes())
         .merge(saml::public_routes())
@@ -182,7 +190,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .merge(v2_authed)
         .fallback(|| async { api::ApiError::new(axum::http::StatusCode::NOT_FOUND, "no such endpoint") });
 
-    let mut app = Router::new().nest("/api/v1", api).nest("/api/v2", v2);
+    let mut app = Router::new().nest("/api/v1", api).nest("/api/v2", v2).nest("/scim/v2", scim::routes(st.clone()));
     if let Some(web) = &st.web_dir {
         let index = web.join("index.html");
         // `fallback` (not `not_found_service`) so client-side routes get 200 + index.html.
@@ -208,6 +216,10 @@ async fn web_cache_headers(req: axum::extract::Request, next: axum::middleware::
 }
 
 pub async fn serve(cfg: ServerConfig) -> Result<()> {
+    // One active instance per data directory; others wait as standbys.
+    let Some(_lock) = ha::acquire_or_wait(&cfg.data_dir, cfg.listen, shutdown_signal()).await? else {
+        return Ok(());
+    };
     let web_dir = cfg.web_dir.filter(|d| d.join("index.html").exists());
     if web_dir.is_none() {
         tracing::warn!("web UI not found; serving the API only");
@@ -224,6 +236,18 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
     schedule::spawn(&st);
     ldapcollect::spawn(&st);
     entracollect::spawn(&st);
+    retention::spawn(&st);
+    {
+        // Session expiry extensions reach disk within a minute.
+        let st = st.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                st.auth.flush_sessions();
+            }
+        });
+    }
+    let st_for_exit = st.clone();
     if backup::take_ingest_marker(&cfg.data_dir) {
         match api::queue_ingest(&st, "restore") {
             Ok(id) => tracing::info!("rebuilding the graph from the restored uploads (job {id})"),
@@ -240,6 +264,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
         axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
             .with_graceful_shutdown(shutdown_signal())
             .await?;
+        st_for_exit.auth.persist_sessions();
         return Ok(());
     };
     let acceptor = Arc::new(tls::Reloading::new(files.clone())?);
@@ -269,6 +294,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
             }
         }
     }
+    st_for_exit.auth.persist_sessions();
     Ok(())
 }
 

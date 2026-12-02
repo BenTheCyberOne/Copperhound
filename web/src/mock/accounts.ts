@@ -3,6 +3,7 @@
 
 import type { ApiRequest, ApiResponse } from "../api/client";
 import type {
+  ScimConfig,
   ApiTokenInfo,
   AuditEntry,
   Role,
@@ -180,7 +181,7 @@ export function authenticate(token: string | null): Principal | null {
 
 /** Same rules as api::required_role on the server. */
 export function requiredRole(method: string, p: string): Role {
-  if (p.startsWith("/users") || p.startsWith("/audit") || p.startsWith("/settings")) return "admin";
+  if (p.startsWith("/users") || p.startsWith("/audit") || p.startsWith("/settings") || p.startsWith("/retention") || p.startsWith("/scim")) return "admin";
   if (p.startsWith("/notify") || p.startsWith("/schedules") || p.startsWith("/alerts/rules")) return "admin";
   if (p === "/alerts") return "analyst";
   if (method === "DELETE" && p.startsWith("/posture/")) return "admin";
@@ -239,7 +240,10 @@ let settings: ServerSettings = {
   analysis: { unified_tier0: true },
   ingest: { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0, esc15_unpatched_cas: false },
   agent: { retention_days: 30, stale_days: 90 },
+  retention: { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0 },
 };
+
+let scim: ScimConfig = { enabled: false, token_set: false, token_created: null, default_role: "viewer", allow_admin: false, users: 0, endpoint: "/scim/v2" };
 
 /** Ingest options the next mock ingest job uses (v1.5). */
 export function ingestSettings(): NonNullable<ServerSettings["ingest"]> {
@@ -429,9 +433,27 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
         esc15_unpatched_cas: ingest?.esc15_unpatched_cas ?? false,
       },
       agent: { retention_days: keep, stale_days: stale },
+      retention: { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0, ...(b as Partial<ServerSettings>).retention },
     };
     if (w.enabled) watchStatus.last_scan = now();
     return ok(settingsResponse());
+  }
+  if (p === "/scim") {
+    if (method === "PUT") {
+      if (b.default_role !== undefined && b.default_role !== "viewer" && b.default_role !== "analyst") return fail(400, "default_role must be viewer or analyst");
+      scim = { ...scim, enabled: !!b.enabled, default_role: (b.default_role as ScimConfig["default_role"]) ?? scim.default_role, allow_admin: !!b.allow_admin };
+    }
+    return ok(scim);
+  }
+  if (method === "POST" && p === "/scim/token") {
+    scim = { ...scim, token_set: true, token_created: now() };
+    return ok({ ...scim, token: "chscim_mock0000000000000000000000000000000000" });
+  }
+  // Retention: the mock keeps no files, so a pass would only trim history.
+  if (p === "/retention" || p === "/retention/run") {
+    const r = settings.retention!;
+    const report = { snapshots: r.history_days > 0 && r.history_days < 30 ? ["g-20261001"] : [], archives: [], uploads: [], audit_entries: r.audit_days > 0 && r.audit_days < 30 ? 12 : 0, alert_entries: 0 };
+    return ok(method === "GET" ? { settings: r, would_remove: report } : { removed: report });
   }
   return null;
 }

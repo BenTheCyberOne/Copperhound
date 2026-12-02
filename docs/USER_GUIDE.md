@@ -252,11 +252,11 @@ It is also available from the CLI (`copperhound report`, with `--zone` for zones
 | Page | What it does |
 |---|---|
 | **Users** | Local accounts with roles; reset passwords and 2FA; revoke tokens |
-| **SSO** | OpenID Connect and SAML 2.0 sign-in, group-to-role mapping, break-glass rules |
+| **SSO** | OpenID Connect and SAML 2.0 sign-in, group-to-role mapping, break-glass rules, SCIM provisioning |
 | **Collectors** | Built-in LDAP collection targets and upload-only collector clients |
 | **Notifications** | Channels (webhook, Slack, Teams, SMTP), scheduled reports, alert rules, ticketing targets |
 | **Audit log** | Every change, who made it and when |
-| **Server** | Watch folder, analysis and merge settings, node kind styles, backup and restore |
+| **Server** | Watch folder, analysis and merge settings, data retention, node kind styles, backup and restore |
 
 Database management (clearing data) is on the **Data** page for admins.
 
@@ -282,3 +282,6 @@ graph, so they're hidden. Marking objects, accepting risks and editing zones
 change things for everyone, so they're off too.
 
 Changes apply straight away, API tokens included.
+
+With SCIM on (**SSO** page), your identity provider creates accounts before
+people first sign in, so you can set this up ahead of time.

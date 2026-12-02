@@ -1,0 +1,55 @@
+image:
+  # Build with the Dockerfile in the repository and push to your registry.
+  repository: copperhound
+  tag: ""            # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Built-in admin password. Leave empty to have one generated on first start
+# (printed in the log and saved in the data volume), or name an existing
+# Secret with a "password" key.
+adminPassword: ""
+existingAdminSecret: ""
+
+# Extra environment (e.g. RUST_LOG).
+env: {}
+
+# Active / standby. Two replicas share one volume; only the instance holding
+# the data-directory lock is Ready, the other takes over if it goes away.
+# Needs ReadWriteMany storage that supports file locks (NFSv4, Azure Files,
+# EFS, CephFS).
+ha:
+  enabled: false
+
+persistence:
+  existingClaim: ""
+  storageClass: ""
+  size: 50Gi
+  # Forced to ReadWriteMany when ha.enabled.
+  accessMode: ReadWriteOnce
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: copperhound.example.com
+  tls: []
+  #  - secretName: copperhound-tls
+  #    hosts: [copperhound.example.com]
+
+# Graphs live in memory: allow roughly 2-3 GB per million objects.
+resources:
+  requests:
+    cpu: 500m
+    memory: 2Gi
+  limits:
+    memory: 8Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}

@@ -59,6 +59,7 @@ pub struct Settings {
     pub analysis: AnalysisSettings,
     pub ingest: IngestSettings,
     pub agent: crate::agent::AgentSettings,
+    pub retention: crate::retention::RetentionSettings,
 }
 
 /// How uploads describing the same objects are combined (see
@@ -316,6 +317,7 @@ pub async fn put_settings(State(st): St, Json(new): Json<Settings>) -> Result<Js
     if new.agent.stale_days > 3650 {
         return Err(ApiError::bad("agent.stale_days must be 0-3650"));
     }
+    new.retention.validate().map_err(ApiError::bad)?;
     let dir = watch_dir(&st, &new.watch);
     if new.watch.enabled {
         if dir.starts_with(st.uploads_dir()) || dir.starts_with(st.graphs_dir()) || dir == st.data_dir {

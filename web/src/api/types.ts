@@ -1005,6 +1005,8 @@ export interface UserInfo {
   mfa?: boolean;
   /** Viewers and analysts: the domain / tenant ids they may see; empty or absent = all. */
   environments?: string[];
+  /** Managed by SCIM provisioning. */
+  scim?: boolean;
 }
 
 export interface Me extends UserInfo {
@@ -1077,6 +1079,34 @@ export interface ServerSettings {
   /** Absent on servers before v1.5. */
   ingest?: IngestSettings;
   agent?: AgentSettings;
+  retention?: RetentionSettings;
+}
+
+export interface ScimConfig {
+  enabled: boolean;
+  token_set: boolean;
+  token_created: string | null;
+  default_role: "viewer" | "analyst";
+  allow_admin: boolean;
+  users: number;
+  /** Path of the SCIM base URL on this server. */
+  endpoint: string;
+}
+
+/** Days to keep each kind of data; 0 = forever. */
+export interface RetentionSettings {
+  history_days: number;
+  archive_days: number;
+  uploads_days: number;
+  audit_days: number;
+}
+
+export interface RetentionReport {
+  snapshots: string[];
+  archives: string[];
+  uploads: string[];
+  audit_entries: number;
+  alert_entries: number;
 }
 
 export interface AgentSettings {

@@ -38,6 +38,42 @@ able to reach Tier Zero, a watched user or group gaining a path to Tier Zero
 `COPPERHOUND_PUBLIC_URL` to include a link back to the UI. See
 [docs/API.md](API.md#5-reports-notifications-schedules-and-alerts).
 
+## Kubernetes
+
+A Helm chart is in [`deploy/helm/copperhound`](../deploy/helm/copperhound). Build the image from the
+`Dockerfile`, push it, then:
+
+```sh
+helm install copperhound deploy/helm/copperhound \
+  --set image.repository=registry.example.com/copperhound \
+  --set adminPassword=change-me \
+  --set ingress.enabled=true --set ingress.host=copperhound.example.com
+```
+
+It runs one pod as uid 10001 with a read-only root filesystem and keeps data on a PersistentVolumeClaim
+(kept on uninstall). Size memory for the graph: about 2–3 GB per million objects.
+
+## High availability
+
+Only one instance serves a data directory. It holds a lock on `<data>/server.lock`; a second instance
+started on the same directory waits as a **standby**: `/api/v1/health` answers, `/api/v1/ready` and
+everything else return 503. When the active instance stops or dies, the standby takes the lock within a few
+seconds, loads the data and starts serving. Sessions are saved in the data directory, so people stay signed
+in.
+
+- Point the load balancer's health check at `/api/v1/ready`.
+- The data directory must be shared storage that supports file locks: NFSv4, SMB, Azure Files, EFS, CephFS.
+  NFSv3 without a lock daemon does not work.
+- In the Helm chart, `--set ha.enabled=true` runs two replicas on a ReadWriteMany volume, on different nodes
+  where possible.
+- A standby holds no graph in memory; taking over costs one graph load.
+
+## Data retention
+
+Under **Admin → Server → Data retention**, set how many days to keep posture history, watch-folder archives,
+uploads and the audit log (0 keeps forever). A pass runs daily; *Run now* shows what will go first. Removing
+uploads rebuilds the graph without them. See [Retention](API.md#retention-admin).
+
 ## HTTPS
 
 CopperHound can terminate TLS itself with rustls, no proxy needed.
@@ -115,6 +151,17 @@ is only accepted, and only enforced, once an SSO account with the admin role has
 successfully signed in. If the IdP is down, start with
 `COPPERHOUND_SSO_BREAK_GLASS=1`. Every SSO sign-in, failure (with reason) and
 configuration change is in the audit log. Details: [docs/API.md](API.md#openid-connect).
+
+## Provisioning (SCIM)
+
+Entra ID and Okta can create, disable and remove single sign-on accounts through SCIM 2.0. Under
+**Admin → SSO → SCIM provisioning**, turn it on and make a token. In the identity provider, add a SCIM
+app with tenant URL `https://<copperhound>/scim/v2` and that token as the secret. Map `userName` to the
+same claim SSO uses for usernames (`username_claim`), or first sign-ins won't match.
+
+Accounts appear before people first sign in, so admins can limit their environments ahead of time.
+Disabling someone in the identity provider ends their sessions and API tokens here at the next sync.
+Details: [SCIM provisioning](API.md#scim-provisioning).
 
 ## Single sign-on (SAML 2.0)
 

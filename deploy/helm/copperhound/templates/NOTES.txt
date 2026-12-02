@@ -1,0 +1,11 @@
+CopperHound is starting.
+{{- if .Values.ingress.enabled }}
+Open https://{{ .Values.ingress.host }}
+{{- else }}
+  kubectl port-forward svc/{{ include "copperhound.fullname" . }} 8080:{{ .Values.service.port }}
+then open http://localhost:8080
+{{- end }}
+{{- if not (or .Values.adminPassword .Values.existingAdminSecret) }}
+Admin password (generated on first start):
+  kubectl logs deploy/{{ include "copperhound.fullname" . }} | grep "Initial admin password"
+{{- end }}

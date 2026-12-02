@@ -212,7 +212,7 @@ pub fn uploader_may(method: &axum::http::Method, path: &str) -> bool {
 pub fn required_role(method: &axum::http::Method, path: &str) -> Role {
     use axum::http::Method;
     let p = path.strip_prefix("/api/v1").unwrap_or(path);
-    if p.starts_with("/users") || p.starts_with("/audit") || p.starts_with("/settings") || p.starts_with("/database") || p.starts_with("/collectors") || p.starts_with("/collect/") || p == "/backup" || p == "/restore" {
+    if p.starts_with("/users") || p.starts_with("/audit") || p.starts_with("/settings") || p.starts_with("/database") || p.starts_with("/collectors") || p.starts_with("/collect/") || p.starts_with("/retention") || p.starts_with("/scim") || p == "/backup" || p == "/restore" {
         return Role::Admin;
     }
     // Notification channels, report schedules and alert rules hold webhook
@@ -416,6 +416,12 @@ pub async fn logout(State(st): St, req: Request) -> Json<Value> {
 
 pub const DEFAULT_QUERY_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_QUERY_TIMEOUT_MS: u64 = 300_000;
+
+/// Readiness: this instance is the active one and serves requests (a
+/// standby answers 503; see `crate::ha`). Loading data is not required.
+pub async fn ready() -> Json<Value> {
+    Json(json!({"status": "ready"}))
+}
 
 pub async fn health(State(st): St) -> Json<Value> {
     let (generation, snapshot_id) = st

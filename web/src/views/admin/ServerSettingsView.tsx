@@ -3,6 +3,7 @@ import { api, errorMessage } from "../../api/client";
 import type { AnalysisSettings, IngestSettings, ServerSettings, SettingsResponse, WatchSettings } from "../../api/types";
 import { MergeHelp } from "../../components/MergeHelp";
 import { NumberField } from "../../components/NumberField";
+import { RetentionPanel } from "./RetentionPanel";
 import { routeHref } from "../../hooks/useRoute";
 import { useApp } from "../../state/AppContext";
 import { useSession } from "../../state/SessionContext";
@@ -420,6 +421,7 @@ export function ServerSettingsView() {
           <div className="form-stack">
             <AnalysisPanel data={data} onSaved={setData} />
             <IngestPanel data={data} onSaved={setData} />
+            <RetentionPanel data={data} onSaved={setData} />
             <WatchStatusPanel data={data} />
             <BackupPanel />
             <KindStylesPanel />

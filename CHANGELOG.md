@@ -8,6 +8,17 @@ Notable changes to CopperHound. The format follows
 
 ### Added
 
+- **High availability**: a second instance on the same (shared) data directory waits as a standby and takes
+  over within seconds when the active one stops. New `GET /api/v1/ready` (503 on a standby). Sessions are
+  now saved (as token hashes), so restarts and failovers keep people signed in.
+- **Helm chart** in `deploy/helm/copperhound`: non-root, read-only root filesystem, PVC, ingress, readiness
+  on `/api/v1/ready`, optional active / standby (`ha.enabled`).
+- **SCIM 2.0 provisioning** at `/scim/v2` (Users; Groups empty): identity providers create, rename, disable
+  and delete single sign-on accounts. Admin → SSO → SCIM provisioning makes the bearer token. A provisioned
+  account binds to its SSO identity on first sign-in; deactivation ends sessions and stops API tokens.
+- **Data retention** (Admin → Server): days to keep posture history, watch-folder archives, uploads and
+  audit / alert entries, applied daily, with a preview and *Run now* (`GET /retention`, `POST /retention/run`).
+
 - **copperhound-agent**: a Windows collector for sessions (NetSessionEnum, NetWkstaUserEnum) and local
   Administrators / Remote Desktop / DCOM / Remote Management members. Register it under Admin → Collectors
   (type *CopperHound agent*); it fetches its targets from the server (`GET /agent/targets`), polls them in

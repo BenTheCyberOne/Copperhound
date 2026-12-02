@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "copperhound.fullname" . }}
+  labels: {{- include "copperhound.labels" . | nindent 4 }}
+spec:
+  replicas: {{ if .Values.ha.enabled }}2{{ else }}1{{ end }}
+  strategy:
+    {{- if .Values.ha.enabled }}
+    # The new pod waits as standby until an old one releases the lock.
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+    {{- else }}
+    # One writer per volume.
+    type: Recreate
+    {{- end }}
+  selector:
+    matchLabels: {{- include "copperhound.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "copperhound.selector" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: copperhound
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: COPPERHOUND_LISTEN
+              value: "0.0.0.0:8080"
+            - name: COPPERHOUND_DATA_DIR
+              value: /data
+            {{- if or .Values.adminPassword .Values.existingAdminSecret }}
+            - name: COPPERHOUND_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "copperhound.adminSecret" . }}
+                  key: password
+            {{- end }}
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # Alive while serving or waiting as standby.
+          livenessProbe:
+            httpGet: { path: /api/v1/health, port: http }
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 4
+          # Only the active instance receives traffic.
+          readinessProbe:
+            httpGet: { path: /api/v1/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          startupProbe:
+            httpGet: { path: /api/v1/health, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (printf "%s-data" (include "copperhound.fullname" .)) }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.affinity }}
+      affinity: {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else if .Values.ha.enabled }}
+      # Keep the standby on another node.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "copperhound.selector" . | nindent 20 }}
+      {{- end }}

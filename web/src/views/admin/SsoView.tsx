@@ -7,6 +7,7 @@ import { routeHref } from "../../hooks/useRoute";
 import { useApp } from "../../state/AppContext";
 import { RoleBadge } from "../../state/SessionContext";
 import { SamlSettings } from "./SamlSettings";
+import { ScimSettings } from "./ScimSettings";
 
 /** Config field → COPPERHOUND_OIDC_<suffix> (see docs/API.md, SSO → Environment variables). */
 const ENV_VAR: Record<string, string> = {
@@ -448,6 +449,7 @@ export function SsoView() {
         </div>
       </div>
       <SamlSettings />
+      <ScimSettings />
     </div>
   );
 }

@@ -511,6 +511,16 @@ impl AlertLog {
         }
     }
 
+    /// Drop alerts older than `before` (both generations); returns how many.
+    pub fn prune(&self, before: std::time::SystemTime, apply: bool) -> std::io::Result<u64> {
+        let _g = self.lock.lock();
+        let mut n = 0;
+        for p in crate::retention::rotated(&self.path) {
+            n += crate::retention::prune_jsonl(&p, "ts", before, apply)?;
+        }
+        Ok(n)
+    }
+
     /// Newest first.
     pub fn recent(&self, limit: usize) -> Vec<Alert> {
         let _g = self.lock.lock();

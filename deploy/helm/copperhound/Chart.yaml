@@ -1,0 +1,7 @@
+apiVersion: v2
+name: copperhound
+description: CopperHound attack-path analysis server
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords: [security, active-directory, entra, attack-paths]

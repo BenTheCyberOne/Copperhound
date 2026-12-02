@@ -384,6 +384,11 @@ function UserRow({ u, envs, onAccess, self, expanded, onToggleTokens, onRole, on
               local
             </span>
           )}
+          {u.scim && (
+            <span className="tag" title="Created and kept in sync by SCIM provisioning">
+              SCIM
+            </span>
+          )}
         </td>
         <td>
           <select

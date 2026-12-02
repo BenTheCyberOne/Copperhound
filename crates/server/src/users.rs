@@ -25,7 +25,7 @@ fn user_json(u: &User) -> Value {
     json!({
         "username": u.username, "role": u.role, "created_at": u.created_at, "disabled": u.disabled,
         "last_login": u.last_login, "tokens": u.tokens.iter().map(token_json).collect::<Vec<_>>(),
-        "source": u.source, "mfa": u.mfa_enabled(), "environments": u.environments,
+        "source": u.source, "mfa": u.mfa_enabled(), "environments": u.environments, "scim": u.scim_id.is_some(),
     })
 }
 

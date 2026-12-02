@@ -122,6 +122,14 @@ pub struct User {
     /// the account may see. Empty: all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environments: Vec<String>,
+    /// Provisioned over SCIM: the resource id (see `crate::scim`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scim_id: Option<String>,
+    /// SCIM `externalId` (the identity provider's id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 impl User {
@@ -214,7 +222,11 @@ pub enum OidcLinkError {
 pub struct Auth {
     path: PathBuf,
     users: RwLock<Vec<User>>,
-    sessions: Mutex<AHashMap<String, (String, Instant)>>,
+    /// SHA-256 of the session token → (username, expiry). Persisted (hashes
+    /// only) so a standby that takes over keeps everyone signed in.
+    sessions: Mutex<AHashMap<String, (String, SystemTime)>>,
+    /// Expiry extensions not yet written (see [`Auth::flush_sessions`]).
+    sessions_dirty: std::sync::atomic::AtomicBool,
     failures: Mutex<AHashMap<String, (u32, Instant)>>,
     /// Hash verified when the username is unknown, so timing does not reveal it.
     dummy_hash: String,
@@ -252,7 +264,12 @@ fn verify_password(hash: &str, password: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
 }
 
-fn sha256_hex(s: &str) -> String {
+/// Equal byte strings, in time independent of where they differ.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub fn sha256_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -277,6 +294,7 @@ impl Auth {
             Err(_) => Vec::new(),
         };
         let auth = Auth::from_users(path, users);
+        auth.load_sessions();
         let env = std::env::var("COPPERHOUND_ADMIN_PASSWORD").ok().filter(|p| !p.is_empty());
         let has_admin = auth.users.read().iter().any(|u| u.username == ADMIN_USER);
         let mut generated = None;
@@ -312,6 +330,7 @@ impl Auth {
             path,
             users: RwLock::new(users),
             sessions: Mutex::new(AHashMap::new()),
+            sessions_dirty: std::sync::atomic::AtomicBool::new(false),
             failures: Mutex::new(AHashMap::new()),
             dummy_hash: hash_password("copperhound-timing-equaliser").unwrap_or_default(),
         }
@@ -349,6 +368,9 @@ impl Auth {
                         oidc_subject: None,
                         mfa: None,
                         environments: Vec::new(),
+                        scim_id: None,
+                        external_id: None,
+                        display_name: None,
                     },
                 ),
             }
@@ -556,11 +578,14 @@ impl Auth {
             u.principal(false)
         };
         let _ = self.persist();
-        let now = Instant::now();
+        let now = SystemTime::now();
         let token = random_hex(32);
-        let mut s = self.sessions.lock();
-        s.retain(|_, (_, exp)| *exp > now);
-        s.insert(token.clone(), (principal.username.clone(), now + SESSION_TTL));
+        {
+            let mut s = self.sessions.lock();
+            s.retain(|_, (_, exp)| *exp > now);
+            s.insert(sha256_hex(&token), (principal.username.clone(), now + SESSION_TTL));
+        }
+        self.persist_sessions();
         Some((token, principal))
     }
 
@@ -588,6 +613,20 @@ impl Auth {
                     if !valid_username(username) {
                         return Err(OidcLinkError::Other(format!("unusable username {username:?}")));
                     }
+                    // An account provisioned over SCIM and not yet signed in is
+                    // bound to the first single sign-on identity with its name.
+                    if let Some(u) = us.iter_mut().find(|u| u.username.eq_ignore_ascii_case(username) && u.scim_id.is_some() && u.oidc_subject.is_none() && u.source == UserSource::Oidc) {
+                        if u.disabled {
+                            return Err(OidcLinkError::Disabled(u.username.clone()));
+                        }
+                        u.oidc_issuer = Some(issuer.to_string());
+                        u.oidc_subject = Some(subject.to_string());
+                        u.role = role;
+                        let out = u.clone();
+                        drop(us);
+                        self.persist().map_err(|e| OidcLinkError::Other(format!("{e:#}")))?;
+                        return Ok(out);
+                    }
                     if let Some(u) = us.iter().find(|u| u.username.eq_ignore_ascii_case(username)) {
                         let what = if u.source == UserSource::Local { "a local account" } else { "another single sign-on identity" };
                         return Err(OidcLinkError::Conflict(format!("username {} already belongs to {what}", u.username)));
@@ -605,6 +644,9 @@ impl Auth {
                         oidc_subject: Some(subject.to_string()),
                         mfa: None,
                         environments: Vec::new(),
+                        scim_id: None,
+                        external_id: None,
+                        display_name: None,
                     };
                     us.push(u.clone());
                     u
@@ -629,16 +671,18 @@ impl Auth {
         if token.starts_with(TOKEN_PREFIX) {
             return self.check_api_token(token);
         }
+        let key = sha256_hex(token);
         let username = {
             let mut s = self.sessions.lock();
-            let now = Instant::now();
-            match s.get_mut(token) {
+            let now = SystemTime::now();
+            match s.get_mut(&key) {
                 Some((u, exp)) if *exp > now => {
                     *exp = now + SESSION_TTL;
+                    self.sessions_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
                     u.clone()
                 }
                 Some(_) => {
-                    s.remove(token);
+                    s.remove(&key);
                     return None;
                 }
                 None => return None,
@@ -699,11 +743,59 @@ impl Auth {
     }
 
     pub fn logout(&self, token: &str) {
-        self.sessions.lock().remove(token);
+        self.sessions.lock().remove(&sha256_hex(token));
+        self.persist_sessions();
     }
 
     pub fn drop_sessions_of(&self, username: &str) {
         self.sessions.lock().retain(|_, (u, _)| u != username);
+        self.persist_sessions();
+    }
+
+    fn sessions_path(&self) -> Option<PathBuf> {
+        (!self.path.as_os_str().is_empty()).then(|| self.path.with_file_name("sessions.json"))
+    }
+
+    fn load_sessions(&self) {
+        let Some(p) = self.sessions_path() else { return };
+        let stored: std::collections::BTreeMap<String, (String, u64)> = crate::state::load_json(&p);
+        let now = SystemTime::now();
+        let mut s = self.sessions.lock();
+        for (hash, (user, exp)) in stored {
+            let exp = SystemTime::UNIX_EPOCH + Duration::from_secs(exp);
+            if exp > now {
+                s.insert(hash, (user, exp));
+            }
+        }
+    }
+
+    /// Write the session table (token hashes, users, expiry).
+    pub fn persist_sessions(&self) {
+        let Some(p) = self.sessions_path() else { return };
+        self.sessions_dirty.store(false, std::sync::atomic::Ordering::Relaxed);
+        let now = SystemTime::now();
+        let out: std::collections::BTreeMap<String, (String, u64)> = self
+            .sessions
+            .lock()
+            .iter()
+            .filter(|(_, (_, exp))| *exp > now)
+            .map(|(h, (u, exp))| (h.clone(), (u.clone(), exp.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))))
+            .collect();
+        if let Err(e) = crate::state::store_json(&p, &out) {
+            tracing::warn!("saving sessions: {e:#}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+
+    /// Persist expiry extensions made since the last write.
+    pub fn flush_sessions(&self) {
+        if self.sessions_dirty.load(std::sync::atomic::Ordering::Relaxed) {
+            self.persist_sessions();
+        }
     }
 
     /// Revoke the sessions of the SSO account linked to `(issuer, subject)`, if any.
@@ -754,6 +846,9 @@ impl Auth {
             oidc_subject: None,
             mfa: None,
             environments,
+            scim_id: None,
+            external_id: None,
+            display_name: None,
         };
         {
             let mut us = self.users.write();
@@ -811,6 +906,101 @@ impl Auth {
         }
         self.persist()?;
         Ok(out)
+    }
+
+    // ------------------------------------------------------------ SCIM
+
+    /// Accounts SCIM manages.
+    pub fn scim_users(&self) -> Vec<User> {
+        self.users.read().iter().filter(|u| u.scim_id.is_some()).cloned().collect()
+    }
+
+    pub fn scim_user(&self, id: &str) -> Option<User> {
+        self.users.read().iter().find(|u| u.scim_id.as_deref() == Some(id)).cloned()
+    }
+
+    /// Provision an account. A single sign-on account of the same name that
+    /// SCIM does not manage yet is adopted; any other account of that name is
+    /// a conflict (`Err(None)`).
+    pub fn scim_create(&self, username: &str, external_id: Option<&str>, display_name: Option<&str>, active: bool, role: Role) -> Result<User, Option<String>> {
+        if !valid_username(username) {
+            return Err(Some(format!("unusable userName {username:?}")));
+        }
+        let out = {
+            let mut us = self.users.write();
+            if let Some(u) = us.iter_mut().find(|u| u.username.eq_ignore_ascii_case(username)) {
+                if u.scim_id.is_some() || u.source != UserSource::Oidc {
+                    return Err(None);
+                }
+                u.scim_id = Some(random_hex(16));
+                u.external_id = external_id.map(str::to_string);
+                u.display_name = display_name.map(str::to_string);
+                u.disabled = !active;
+                u.clone()
+            } else {
+                let u = User {
+                    username: username.to_string(),
+                    role,
+                    password_hash: String::new(),
+                    created_at: now_rfc3339(),
+                    disabled: !active,
+                    last_login: None,
+                    tokens: Vec::new(),
+                    source: UserSource::Oidc,
+                    oidc_issuer: None,
+                    oidc_subject: None,
+                    mfa: None,
+                    environments: Vec::new(),
+                    scim_id: Some(random_hex(16)),
+                    external_id: external_id.map(str::to_string),
+                    display_name: display_name.map(str::to_string),
+                };
+                us.push(u.clone());
+                u
+            }
+        };
+        if out.disabled {
+            self.drop_sessions_of(&out.username);
+        }
+        self.persist().map_err(|e| Some(format!("{e:#}")))?;
+        Ok(out)
+    }
+
+    /// Change a SCIM account: `f` edits a copy, which replaces the account if
+    /// it keeps an enabled admin and its new name is free.
+    pub fn scim_update(&self, id: &str, f: impl FnOnce(&mut User)) -> Result<User, String> {
+        let (out, old_name) = {
+            let mut us = self.users.write();
+            let i = us.iter().position(|u| u.scim_id.as_deref() == Some(id)).ok_or_else(|| "no such user".to_string())?;
+            let old = us[i].clone();
+            let mut u = old.clone();
+            f(&mut u);
+            if !valid_username(&u.username) {
+                return Err(format!("unusable userName {:?}", u.username));
+            }
+            if !u.username.eq_ignore_ascii_case(&old.username) && us.iter().any(|x| x.username.eq_ignore_ascii_case(&u.username)) {
+                return Err(format!("userName {} is taken", u.username));
+            }
+            let still_admin = u.role == Role::Admin && !u.disabled;
+            if old.role == Role::Admin && !old.disabled && !still_admin && Self::enabled_admins_except(&us, &old.username) == 0 {
+                return Err("at least one enabled admin must remain".into());
+            }
+            if !matches!(u.role, Role::Viewer | Role::Analyst) {
+                u.environments.clear();
+            }
+            us[i] = u.clone();
+            (u, old.username)
+        };
+        if out.disabled || out.username != old_name {
+            self.drop_sessions_of(&old_name);
+        }
+        self.persist().map_err(|e| format!("{e:#}"))?;
+        Ok(out)
+    }
+
+    pub fn scim_delete(&self, id: &str) -> Result<(), String> {
+        let name = self.scim_user(id).ok_or_else(|| "no such user".to_string())?.username;
+        self.delete(&name).map_err(|e| format!("{e:#}"))
     }
 
     pub fn delete(&self, username: &str) -> Result<()> {

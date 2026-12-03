@@ -69,6 +69,9 @@ struct RunArgs {
     /// Skip local group enumeration.
     #[arg(long)]
     no_local_groups: bool,
+    /// Skip reading the CA key storage provider on CA hosts.
+    #[arg(long)]
+    no_ca_keys: bool,
     /// Name reported to the server (default: this computer's name).
     #[arg(long)]
     name: Option<String>,
@@ -147,6 +150,7 @@ fn run_once(a: &RunArgs, srv: Option<&Server>) -> Result<()> {
         own_account: own_account(),
         sessions: !a.no_sessions,
         local_groups: !a.no_local_groups,
+        ca_keys: !a.no_ca_keys,
         agent_name: a.name.clone().or_else(|| std::env::var("COMPUTERNAME").ok()),
     };
     let t = Instant::now();

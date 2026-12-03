@@ -505,6 +505,16 @@ impl<'a> Emitter<'a> {
         Some(id)
     }
 
+    /// Add properties to a node without describing it: kind, name and flags
+    /// stay with the records that define the node, and the properties merge
+    /// key by key into theirs (data from a collector that only adds facts).
+    pub fn overlay(&mut self, id: u32, kind: NodeKind, props: Box<str>) {
+        if !self.shared.keep_props {
+            return;
+        }
+        self.out.updates.push(NodeUpdate { id, kind: kind as u8, strength: 1, flags: 0, name: None, props: Some(props), merge: true });
+    }
+
     /// Raw kind for a kind name (registers custom kinds).
     pub fn node_kind_raw(&self, name: &str) -> u8 {
         self.shared.node_kinds.get(name)

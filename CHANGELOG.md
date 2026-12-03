@@ -8,6 +8,12 @@ Notable changes to CopperHound. The format follows
 
 ### Added
 
+- `ADCSESC7`: CA managers. A certificate manager with Enroll on the CA, or a CA administrator on a CA without
+  role separation, reaches the domain through a template that takes the subject from the request; the
+  manager issues the request the CA denied.
+- `ADCSESC12`: users who can log on to a CA host whose CA key is on a YubiHSM. `copperhound-agent` now reads
+  the CA key storage provider on CA hosts (Remote Registry) into the computer's `cakeyproviders` property;
+  `/agent/targets` marks CA hosts with `"ca": true`.
 - **SCCM and SQL Server**: the OpenGraph output of SCCM and SQL Server collectors is understood natively.
   Their 61 relationship kinds are built in, with help text, attack-path costs and their own categories, and
   10 new findings cover SCCM admins who can deploy to Tier Zero, NTLM relay to SCCM and SQL Server, network

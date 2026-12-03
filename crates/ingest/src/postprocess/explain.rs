@@ -44,6 +44,8 @@ pub const COMPOSITE_KINDS: &[&str] = &[
     "ADCSESC16",
     "ADCSESC5",
     "ADCSESC15",
+    "ADCSESC7",
+    "ADCSESC12",
     "CoerceAndRelayNTLMToSMB",
     "CoerceAndRelayNTLMToLDAP",
     "CoerceAndRelayNTLMToLDAPS",
@@ -813,6 +815,50 @@ impl<'g> B<'g> {
                 };
                 self.note(msg);
                 self.template_facts(t, &["requiresmanagerapproval", "authenticationenabled", "schemaversion", "authorizedsignatures"]);
+            }
+            Why::Esc7 { e, t, manager } => {
+                if manager {
+                    self.holds(s, e, &["ManageCA"]);
+                    let p = props(self.g, e);
+                    let msg = format!(
+                        "{} does not enforce role separation (roleseparationenabled = {}): a CA administrator can make itself a certificate manager and grant itself Enroll.",
+                        self.name(e),
+                        prop_text(&p, "roleseparationenabled").unwrap_or_default()
+                    );
+                    self.note(msg);
+                    if !self.edge_if(t, e, "PublishedTo") {
+                        let msg = format!("{} is not published on {}; a CA administrator can publish it.", self.name(t), self.name(e));
+                        self.note(msg);
+                    }
+                } else {
+                    self.holds(s, e, &["ManageCertificates"]);
+                    self.ca_enroll(s, e);
+                    self.require_edge(t, e, "PublishedTo");
+                }
+                self.ca_chain(e, d);
+                self.template_facts(t, &["enrolleesuppliessubject", "authenticationenabled", "schemaversion", "authorizedsignatures"]);
+                let msg = format!(
+                    "A certificate manager issues requests the CA denied: request a certificate for a privileged user from {}, then issue it.",
+                    self.name(t)
+                );
+                self.note(msg);
+            }
+            Why::Esc12 { e, host } => {
+                self.require_edge(host, e, "HostsCAService");
+                self.holds(s, host, &adcs::SHELL_RIGHTS);
+                self.ca_chain(e, d);
+                if adcs::yubihsm_host(self.g, host) {
+                    let p = props(self.g, host);
+                    let msg = format!(
+                        "{} keeps the CA key on a YubiHSM (cakeyproviders = {}). Its key storage provider stores the device password in the registry in clear text: any user with a shell on the host can sign certificates with the CA key.",
+                        self.name(host),
+                        prop_text(&p, "cakeyproviders").unwrap_or_default()
+                    );
+                    self.note(msg);
+                } else {
+                    let msg = format!("a YubiHSM key storage provider on {}", self.name(host));
+                    self.missing(msg);
+                }
             }
             Why::Esc5 { root, store, e } => {
                 let rights = ["GenericAll", "GenericWrite", "Owns", "WriteOwner", "WriteDacl"];

@@ -135,7 +135,9 @@ line. Each run it
 1. asks the server which computers to poll (`GET /agent/targets`: enabled
    computers that logged on within `agent.stale_days`, default 90);
 2. checks TCP 445, then calls NetWkstaUserEnum, NetSessionEnum and
-   NetLocalGroupGetMembers on each (32 at a time, `--threads`);
+   NetLocalGroupGetMembers on each (32 at a time, `--threads`). On computers
+   that run an enterprise CA it also reads, over Remote Registry, which key
+   storage provider holds each CA's key (`--no-ca-keys` turns this off);
 3. uploads the result (`POST /agent/upload`), which starts an ingest.
 
 Run it as a domain account that is local admin on the computers it polls:
@@ -154,6 +156,10 @@ How the results merge:
   that group's members from older collections; a failed one changes nothing.
   Local accounts are not modelled; Authenticated Users, Everyone and similar
   are scoped to the computer's domain.
+- **CA key storage** becomes the computer's `cakeyproviders` property, added
+  to what SharpHound or LDAP knows about the computer. A YubiHSM provider
+  turns the computer's Remote Desktop, Remote Management and DCOM users into
+  `ADCSESC12` edges (docs/EDGES.md).
 - **Storage**: each result is saved as `uploads/agent-<account>-<time>.json`.
   Earlier days are compacted into one `agent-<account>-day-<date>.json` per
   day, which ingests to the same graph (tested), and days older than
@@ -162,7 +168,8 @@ How the results merge:
   collector read the same computer's local groups in between.
 
 Without a server: `copperhound-agent run --targets hosts.txt --no-upload --out
-results\` writes the JSON for a manual upload. `copperhound-agent check
+results\` writes the JSON for a manual upload. In a target file, add `ca`
+after a host name to read its CA keys. `copperhound-agent check
 HOST` prints what the agent sees on one computer.
 
 ## Conditional Access and consent
@@ -209,12 +216,12 @@ revoked grants drop out at the next ingest.
   `EnterpriseCAFor`, `TrustedForNTAuth`, `RootCAFor`, `NTAuthStoreFor`,
   `ExtendedByPolicy`, `OIDGroupLink`, `EnrollOnBehalfOf`,
   `DelegatedEnrollmentAgent`, and the escalations `GoldenCert`, `ADCSESC1`,
-  `ESC3`, `ESC4`, `ESC6a/b`, `ESC9a/b`, `ESC10a/b`, `ESC13`. Each requires
+  `ESC3`, `ESC4`, `ESC6a/b`, `ESC7`, `ESC9a/b`, `ESC10a/b`, `ESC12`, `ESC13`. Each requires
   CA chain validity to the domain (RootCA chain + NTAuth trust + an enabled
   host), with group-level reporting of enrollment rights.
   Findings also cover what is not an edge: ESC2 (Any Purpose / no-EKU
   templates), ESC4 (template control), ESC5 (control of CA, root, NTAuth and
-  issuance policy objects), ESC6 (CA SAN flag), ESC7 (CA managers) and ESC15
+  issuance policy objects), ESC6 (CA SAN flag), every CA manager and ESC15
   / EKUwu (schema v1 templates with a supplied subject, exploitable on CAs
   without the November 2024 update). ESC8 / ESC11 (NTLM relay to AD CS) and
   ESC16 are edges (docs/EDGES.md, "NTLM relay"); they need SharpHound's CA

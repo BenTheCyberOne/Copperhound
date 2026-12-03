@@ -227,10 +227,10 @@ pub const CATALOG: &[FindingDef] = &[
        fix: "Deploy Windows LAPS to all workstations and member servers."),
     // ------------------------------------------------------------ ADCS
     f!("adcs-escalation", Critical, "ADCS", Edges, "Certificate-based privilege escalation (ESC)", ["T1649"],
-       "MATCH (p)-[r:ADCSESC1|ADCSESC3|ADCSESC4|ADCSESC6a|ADCSESC6b|ADCSESC9a|ADCSESC9b|ADCSESC10a|ADCSESC10b|ADCSESC13|ADCSESC16|ADCSESC5|ADCSESC15]->(d) WHERE NOT p.tier0 RETURN r",
+       "MATCH (p)-[r:ADCSESC1|ADCSESC3|ADCSESC4|ADCSESC6a|ADCSESC6b|ADCSESC7|ADCSESC9a|ADCSESC9b|ADCSESC10a|ADCSESC10b|ADCSESC12|ADCSESC13|ADCSESC16|ADCSESC5|ADCSESC15]->(d) WHERE NOT p.tier0 RETURN r",
        desc: "Principals that can obtain a certificate authenticating as a privileged user (or gain a linked group) through a vulnerable template or CA configuration.",
        impact: "Certificates remain valid after password resets, so this grants durable domain compromise.",
-       fix: "Per ESC type: disable 'Supply in the request' on authentication templates (ESC1), require manager approval or authorized signatures, restrict enrollment rights to specific groups, remove write rights on templates (ESC4), disable EDITF_ATTRIBUTESUBJECTALTNAME2 on CAs (ESC6), enforce strong certificate binding on DCs (ESC9/10), review issuance-policy group links (ESC13), re-enable the SID security extension on CAs (ESC16), restrict write access to root CA objects and the NTAuth store (ESC5) and patch CAs for CVE-2024-49019 (ESC15)."),
+       fix: "Per ESC type: disable 'Supply in the request' on authentication templates (ESC1), require manager approval or authorized signatures, restrict enrollment rights to specific groups, remove write rights on templates (ESC4), disable EDITF_ATTRIBUTESUBJECTALTNAME2 on CAs (ESC6), limit CA management roles and enable role separation (ESC7), keep interactive logon on CA hosts to Tier Zero (ESC12), enforce strong certificate binding on DCs (ESC9/10), review issuance-policy group links (ESC13), re-enable the SID security extension on CAs (ESC16), restrict write access to root CA objects and the NTAuth store (ESC5) and patch CAs for CVE-2024-49019 (ESC15)."),
     f!("adcs-web-enrollment-relay", High, "ADCS", Nodes, "CAs accepting relayed NTLM", ["T1557.001", "T1649"],
        "MATCH (ca:EnterpriseCA) WHERE ca.hasvulnerableendpoint = true OR ca.rpcencryptionenforced = false RETURN ca",
        desc: "Enterprise CAs with web enrollment over HTTP or over HTTPS without Extended Protection (ESC8), or whose RPC interface does not require request encryption (ESC11).",
@@ -264,7 +264,7 @@ pub const CATALOG: &[FindingDef] = &[
     f!("adcs-ca-managers", Medium, "ADCS", Edges, "Non-Tier Zero CA managers", ["T1649"],
        "MATCH (p)-[r:ManageCA|ManageCertificates]->(ca:EnterpriseCA) WHERE NOT p.tier0 RETURN r",
        desc: "Principals with ManageCA or ManageCertificates outside Tier Zero.",
-       impact: "They can change CA configuration or approve pending requests (ESC7).",
+       impact: "They can change CA configuration or issue denied requests; where a template takes the subject from the request this is an ESC7 path to the domain (ADCSESC7).",
        fix: "Limit CA management roles to Tier Zero PKI administrators and enable role separation."),
     // ------------------------------------------------------------ Azure
     f!("az-graph-app-permissions", Critical, "Azure", Edges, "Service principals with tenant-takeover Graph permissions", ["T1098.003"],

@@ -64,7 +64,8 @@ Computed in the background after every ingest:
   computed by re-running the exposure analysis without its edges.
 - **NTLM relay** — coercion-and-relay paths to SMB, LDAP, LDAPS and AD CS
   (ESC8 web enrollment, ESC11 RPC), modelled like BloodHound CE, plus ESC5
-  (rogue CA trust), ESC14, ESC15 (opt-in, for unpatched CAs) and ESC16. The built-in LDAP collector can optionally probe SMB signing, DC LDAP
+  (rogue CA trust), ESC7 (CA managers), ESC12 (YubiHSM CA keys, read by the agent), ESC14, ESC15 (opt-in,
+  for unpatched CAs) and ESC16. The built-in LDAP collector can optionally probe SMB signing, DC LDAP
   signing and AD CS web enrollment itself.
 - **Session and local-admin agent** — `copperhound-agent` polls domain computers
   on a schedule (NetSessionEnum, NetWkstaUserEnum, local Administrators / RDP /

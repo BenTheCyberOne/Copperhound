@@ -8,14 +8,22 @@
 //!   "Network access: Restrict clients allowed to make remote calls to SAM"
 //!   policy allows the agent's account);
 //! * names: `LookupAccountNameW` / `LookupAccountSidW` through the agent
-//!   host's domain controller, `GetNameInfoW` for reverse DNS.
+//!   host's domain controller, `GetNameInfoW` for reverse DNS;
+//! * CA key storage: remote registry, `CertSvc\Configuration\<CA>\CSP\Provider`
+//!   (readable by domain users by default, as for SharpHound's CA registry
+//!   collection; needs the Remote Registry service).
 
-use crate::{CallError, Probe, RawLogon, RawMember, RawSession, SidType};
+use crate::{CaKey, CallError, Probe, RawLogon, RawMember, RawSession, SidType};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA};
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegConnectRegistryW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ,
+};
 use windows_sys::Win32::NetworkManagement::NetManagement::{
     NetApiBufferFree, NetLocalGroupGetMembers, NetWkstaUserEnum, LOCALGROUP_MEMBERS_INFO_2, MAX_PREFERRED_LENGTH, NERR_Success,
     WKSTA_USER_INFO_1,
@@ -147,6 +155,78 @@ fn builtin_name(rid: u32) -> &'static str {
     }
 }
 
+/// CA configuration: one subkey per CA.
+const CERTSVC: &str = r"SYSTEM\CurrentControlSet\Services\CertSvc\Configuration";
+
+struct RegKey(HKEY);
+
+impl Drop for RegKey {
+    fn drop(&mut self) {
+        // SAFETY: an open key owned by this wrapper.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// For each subkey `S` of HKLM\`base` on `host` (this machine when `None`):
+/// the string value `value` of `S\rel`. Subkeys without it are skipped; a
+/// missing `base` gives an empty list.
+fn subkey_values(host: Option<&str>, base: &str, rel: &str, value: &str) -> Result<Vec<(String, String)>, CallError> {
+    let machine = host.map(unc);
+    let mut hklm: HKEY = null_mut();
+    // SAFETY: valid (or null) machine name; out pointer lives for the call.
+    let rc = unsafe { RegConnectRegistryW(machine.as_ref().map_or(null(), |m| m.as_ptr()), HKEY_LOCAL_MACHINE, &mut hklm) };
+    if rc != 0 {
+        return Err(call_error(rc));
+    }
+    let hklm = RegKey(hklm);
+    let mut raw: HKEY = null_mut();
+    let wb = wide(base);
+    // SAFETY: open key, valid path.
+    let rc = unsafe { RegOpenKeyExW(hklm.0, wb.as_ptr(), 0, KEY_READ, &mut raw) };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if rc != 0 {
+        return Err(call_error(rc));
+    }
+    let key = RegKey(raw);
+    let wv = wide(value);
+    let mut out = Vec::new();
+    for i in 0u32.. {
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: `name` holds `len` characters.
+        let rc = unsafe { RegEnumKeyExW(key.0, i, name.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), null_mut()) };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if rc != 0 {
+            return Err(call_error(rc));
+        }
+        let sub = String::from_utf16_lossy(&name[..len as usize]);
+        let wp = wide(&if rel.is_empty() { sub.clone() } else { format!("{sub}\\{rel}") });
+        let mut size = 0u32;
+        // SAFETY: size query; no data buffer.
+        let rc = unsafe { RegGetValueW(key.0, wp.as_ptr(), wv.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) };
+        if rc == ERROR_FILE_NOT_FOUND {
+            continue;
+        }
+        if rc != 0 {
+            return Err(call_error(rc));
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2) + 1];
+        let mut size = (buf.len() * 2) as u32;
+        // SAFETY: `buf` holds `size` bytes.
+        let rc = unsafe { RegGetValueW(key.0, wp.as_ptr(), wv.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+        if rc != 0 {
+            return Err(call_error(rc));
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        out.push((sub, String::from_utf16_lossy(&buf[..n])));
+    }
+    Ok(out)
+}
+
 fn wsa_init() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
@@ -221,6 +301,11 @@ impl Probe for WinProbe {
         }
     }
 
+    fn ca_keys(&self, host: &str) -> Result<Vec<CaKey>, CallError> {
+        let rows = subkey_values(Some(host), CERTSVC, "CSP", "Provider")?;
+        Ok(rows.into_iter().map(|(ca, provider)| CaKey { ca, provider }).collect())
+    }
+
     fn host_of_ip(&self, ip: IpAddr) -> Option<String> {
         wsa_init();
         // sockaddr_in (16 bytes) / sockaddr_in6 (28 bytes), port 0.
@@ -263,7 +348,7 @@ mod tests {
             assert!(m.name.contains('\\'), "DOMAIN\\name: {m:?}");
         }
         // The built-in Administrator (RID 500) of this machine, if present, is a local user.
-        let local = crate::Target { sid: None, name: me(), domain: None }.netbios();
+        let local = crate::Target { sid: None, name: me(), domain: None, ca: false }.netbios();
         if let Some(a) = members.iter().find(|m| m.sid.ends_with("-500")) {
             assert_eq!(crate::member(a, &local).unwrap().ty.as_deref(), Some("LocalUser"));
         }
@@ -300,6 +385,26 @@ mod tests {
             Ok(_) | Err(CallError::AccessDenied) => {}
             Err(e) => panic!("NetSessionEnum: {e}"),
         }
+    }
+
+    #[test]
+    fn registry_subkey_values() {
+        // Both ComputerName subkeys carry this machine's name.
+        let rows = subkey_values(None, r"SYSTEM\CurrentControlSet\Control\ComputerName", "", "ComputerName").expect("readable");
+        let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(names.contains(&"ComputerName") && names.contains(&"ActiveComputerName"), "{rows:?}");
+        assert!(rows.iter().all(|(_, v)| v.eq_ignore_ascii_case(&me())), "{rows:?}");
+        // A value path below each subkey (as CSP\Provider below each CA);
+        // subkeys without it are skipped.
+        let rows = subkey_values(None, r"SOFTWARE\Microsoft", "CurrentVersion", "ProductName").expect("readable");
+        assert!(rows.iter().any(|(k, v)| k == "Windows NT" && v.starts_with("Windows")), "{rows:?}");
+        // Only Windows NT\CurrentVersion has a ProductName (Windows\CurrentVersion does not).
+        assert!(rows.iter().all(|(k, _)| k == "Windows NT"), "{rows:?}");
+        // An unreadable value is an error, never a silent gap.
+        let denied = subkey_values(None, r"SYSTEM\CurrentControlSet\Services", "Parameters", "Hostname");
+        assert!(matches!(denied, Ok(_) | Err(CallError::AccessDenied)), "{denied:?}");
+        // Not a CA: no CertSvc key.
+        assert_eq!(subkey_values(None, r"SYSTEM\CurrentControlSet\Services\NoSuchServiceForCopperHound", "CSP", "Provider"), Ok(vec![]));
     }
 
     #[test]

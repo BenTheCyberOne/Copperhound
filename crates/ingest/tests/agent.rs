@@ -390,3 +390,35 @@ fn compaction_keeps_newest_successful_enumeration() {
     assert_eq!(g.results[0].sid.as_deref(), Some(sid(1102).as_str()), "newest by poll time, not file order");
     assert_eq!(c.data[0].time.as_deref(), Some("2026-11-05T03:00:00Z"));
 }
+
+#[test]
+fn compaction_keeps_newest_ca_keys() {
+    use ch_ingest::agent::{compact, Block, CaKey, File, Meta, Record};
+    let rec = |t: &str, collected: bool, provider: &str| Record {
+        computersid: Some(sid(1201)),
+        time: Some(t.into()),
+        certsvc: Some(Block { collected, results: vec![CaKey { ca: "CORP-CA".into(), provider: provider.into() }] }),
+        ..Default::default()
+    };
+    let file = |t: &str, r: Record| File { meta: Meta { collected: t.into(), ..Meta::default() }, data: vec![r] };
+    let plain = |t: &str| Record { computersid: Some(sid(1201)), time: Some(t.into()), ..Default::default() };
+    let c = compact(&[
+        file("2026-11-05T02:00:00Z", rec("2026-11-05T02:00:00Z", true, "YubiHSM Key Storage Provider")),
+        file("2026-11-05T01:00:00Z", rec("2026-11-05T01:00:00Z", true, "Microsoft Software Key Storage Provider")),
+        file("2026-11-05T03:00:00Z", rec("2026-11-05T03:00:00Z", false, "")),
+        // Polled without reading the CA keys: keeps the last result.
+        file("2026-11-05T04:00:00Z", plain("2026-11-05T04:00:00Z")),
+    ]);
+    let b = c.data[0].certsvc.as_ref().expect("kept");
+    assert!(b.collected, "a later failure does not erase the last good result");
+    assert_eq!(b.results[0].provider, "YubiHSM Key Storage Provider", "newest by poll time, not file order");
+    // A newer successful read replaces it.
+    let c = compact(&[
+        file("2026-11-05T02:00:00Z", rec("2026-11-05T02:00:00Z", true, "YubiHSM Key Storage Provider")),
+        file("2026-11-05T05:00:00Z", rec("2026-11-05T05:00:00Z", true, "Microsoft Software Key Storage Provider")),
+    ]);
+    assert_eq!(c.data[0].certsvc.as_ref().unwrap().results[0].provider, "Microsoft Software Key Storage Provider");
+    // Only failures: kept as failed.
+    let c = compact(&[file("2026-11-05T03:00:00Z", rec("2026-11-05T03:00:00Z", false, ""))]);
+    assert!(!c.data[0].certsvc.as_ref().unwrap().collected);
+}

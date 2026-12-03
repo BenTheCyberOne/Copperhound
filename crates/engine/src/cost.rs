@@ -93,6 +93,10 @@ pub fn default_cost(p: Profile, kind: &str) -> Option<u32> {
         // A rogue CA: two directory writes, a wait for replication, then a forged certificate.
         "ADCSESC5" => (4, 5),
         "ADCSESC4" | "ADCSESC9a" | "ADCSESC9b" | "ADCSESC10a" | "ADCSESC10b" => (3, 3),
+        // Change the CA's settings, request, then issue the denied request.
+        "ADCSESC7" => (3, 3),
+        // Log on to the CA host, read the HSM password, sign with the CA key.
+        "ADCSESC12" => (3, 4),
         "ManageCA" | "ManageCertificates" => (3, 3),
         // NTLM relay: coercion plus a relay listener on the network.
         "CoerceAndRelayNTLMToSMB" | "CoerceAndRelayNTLMToLDAP" | "CoerceAndRelayNTLMToLDAPS" => (4, 5),

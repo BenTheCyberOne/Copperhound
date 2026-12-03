@@ -1337,9 +1337,10 @@ Each upload by a collector account counts as its check-in. Stored in `<data>/col
 Used by `copperhound-agent` with a collector token (upload-only accounts may call both; `targets` is also
 open to viewers, `upload` to analysts):
 
-- `GET /agent/targets[?stale_days=N]` → `{"targets": [{"sid", "name", "domain"}], "stale_days"}`: enabled
+- `GET /agent/targets[?stale_days=N]` → `{"targets": [{"sid", "name", "domain", "ca"?}], "stale_days"}`: enabled
   computers by DNS name (lower case, sorted), skipping those whose `lastlogontimestamp` / `lastlogon` is older
-  than N days (default `agent.stale_days`; 0 = all; an unknown last logon is kept).
+  than N days (default `agent.stale_days`; 0 = all; an unknown last logon is kept). `"ca": true` marks
+  computers that run an enterprise CA; the agent reads their CA key storage provider.
 - `POST /agent/upload` with a `copperhound-agent` result (JSON body, up to 1 GiB) →
   `{"saved", "compacted": ["YYYYMMDD"], "expired": [file], "ingest": job id | null, "note"}`. Rejected with
   400 unless `meta.type` is `copperhound-agent`, `meta.version` is 1 and `meta.collected` is RFC 3339. Earlier

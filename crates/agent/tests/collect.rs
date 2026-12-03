@@ -1,7 +1,7 @@
 //! Collection logic against a scripted network, and the agent's output
 //! ingested by `ch_ingest` next to SharpHound data.
 
-use ch_agent::{collect, parse_target_file, CallError, Options, Probe, RawLogon, RawMember, RawSession, SidType, Target};
+use ch_agent::{collect, parse_target_file, CaKey, CallError, Options, Probe, RawLogon, RawMember, RawSession, SidType, Target};
 use ch_ingest::agent::File;
 use serde_json::json;
 use std::collections::HashMap;
@@ -22,6 +22,8 @@ struct Host {
     sessions: Option<Vec<(&'static str, &'static str)>>,
     logons: Option<Vec<(&'static str, &'static str)>>,
     groups: HashMap<u32, Option<Vec<RawMember>>>,
+    /// CertSvc registry: `None` is access denied.
+    ca_keys: Option<Vec<(&'static str, &'static str)>>,
 }
 
 #[derive(Default)]
@@ -73,6 +75,14 @@ impl Probe for Net {
     fn host_of_ip(&self, ip: IpAddr) -> Option<String> {
         self.ptr.get(&ip).map(|s| s.to_string())
     }
+    fn ca_keys(&self, host: &str) -> Result<Vec<CaKey>, CallError> {
+        self.calls.lock().unwrap().push(format!("ca {host}"));
+        self.host(host)
+            .ca_keys
+            .clone()
+            .map(|v| v.into_iter().map(|(ca, p)| CaKey { ca: ca.into(), provider: p.into() }).collect())
+            .ok_or(CallError::AccessDenied)
+    }
 }
 
 fn m(sid: &str, ty: SidType, name: &str) -> RawMember {
@@ -80,7 +90,7 @@ fn m(sid: &str, ty: SidType, name: &str) -> RawMember {
 }
 
 fn target(rid: u32, name: &str) -> Target {
-    Target { sid: Some(sid(rid)), name: name.into(), domain: Some("CORP.LOCAL".into()) }
+    Target { sid: Some(sid(rid)), name: name.into(), domain: Some("CORP.LOCAL".into()), ca: false }
 }
 
 /// FS01 (file server, sessions from WS01 by IP and WS02 by name), WS01, WS02
@@ -131,6 +141,7 @@ fn net() -> Net {
                     m(&sid(512), SidType::Group, "CORP\\Domain Admins"),
                 ]),
             )]),
+            ..Default::default()
         },
     );
     n.hosts.insert(
@@ -149,6 +160,7 @@ fn net() -> Net {
             sessions: None,
             logons: None,
             groups: HashMap::from([(544, None), (555, Some(vec![m(&sid(1102), SidType::User, "CORP\\bob")]))]),
+            ..Default::default()
         },
     );
     n.hosts.insert("WS03.CORP.LOCAL", Host { up: false, ..Default::default() });
@@ -169,7 +181,7 @@ fn targets() -> Vec<Target> {
         target(1203, "ws03.corp.local"),
         target(1000, "dc01.corp.local."),
         target(1205, "ws05.corp.local"),
-        Target { sid: Some("S-1-5-21-7-7-7-1205".into()), name: "ws05.lab.local".into(), domain: Some("LAB.LOCAL".into()) },
+        Target { sid: Some("S-1-5-21-7-7-7-1205".into()), name: "ws05.lab.local".into(), domain: Some("LAB.LOCAL".into()), ca: false },
     ]
 }
 
@@ -280,10 +292,12 @@ fn switches_turn_calls_off() {
 
 #[test]
 fn target_files() {
-    let t = parse_target_file("# servers\nfs01.corp.local  S-1-5-21-1-2-3-1250\n\nws9.lab.local # lab\n", None);
-    assert_eq!(t[0], Target { sid: Some(sid(1250)), name: "fs01.corp.local".into(), domain: Some("CORP.LOCAL".into()) });
-    assert_eq!(t[1], Target { sid: None, name: "ws9.lab.local".into(), domain: Some("LAB.LOCAL".into()) });
-    assert_eq!(t.len(), 2);
+    let t = parse_target_file("# servers\nfs01.corp.local  S-1-5-21-1-2-3-1250\n\nws9.lab.local # lab\nca1.corp.local CA\nca2.corp.local ca S-1-5-21-1-2-3-1251\n", None);
+    assert_eq!(t[0], Target { sid: Some(sid(1250)), name: "fs01.corp.local".into(), domain: Some("CORP.LOCAL".into()), ca: false });
+    assert_eq!(t[1], Target { sid: None, name: "ws9.lab.local".into(), domain: Some("LAB.LOCAL".into()), ca: false });
+    assert_eq!(t[2], Target { sid: None, name: "ca1.corp.local".into(), domain: Some("CORP.LOCAL".into()), ca: true });
+    assert_eq!(t[3], Target { sid: Some(sid(1251)), name: "ca2.corp.local".into(), domain: Some("CORP.LOCAL".into()), ca: true });
+    assert_eq!(t.len(), 4);
 }
 
 #[test]
@@ -332,4 +346,39 @@ fn output_ingests_next_to_sharphound() {
     assert_eq!(s.last_seen, 1_796_119_200, "2026-12-01T10:00:00Z");
     assert!(g.lookup("S-1-5-21-9-9-9-500").is_none() && g.lookup("S-1-5-21-9-9-9-1001").is_none(), "local accounts");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn ca_hosts_report_key_storage() {
+    let mut n = net();
+    n.hosts.insert(
+        "CA1.CORP.LOCAL",
+        Host { up: true, sessions: Some(vec![]), logons: Some(vec![]), ca_keys: Some(vec![("CORP-CA", "YubiHSM Key Storage Provider"), ("CORP-CA", "YubiHSM Key Storage Provider")]), ..Default::default() },
+    );
+    n.hosts.insert("CA2.CORP.LOCAL", Host { up: true, sessions: Some(vec![]), logons: Some(vec![]), ca_keys: None, ..Default::default() });
+    let mut ts = vec![target(1201, "ws01.corp.local"), target(1260, "ca1.corp.local"), target(1261, "ca2.corp.local")];
+    ts[1].ca = true;
+    ts[2].ca = true;
+    let f = collect(&n, &ts, &opts(), "2026-12-01T10:00:00Z");
+    let calls = n.calls.lock().unwrap().clone();
+    assert!(!calls.iter().any(|c| c == "ca ws01.corp.local"), "only CA hosts are read: {calls:?}");
+    let ca1 = rec(&f, "CA1.CORP.LOCAL")[0];
+    let b = ca1.certsvc.as_ref().unwrap();
+    assert!(b.collected);
+    assert_eq!(b.results, vec![CaKey { ca: "CORP-CA".into(), provider: "YubiHSM Key Storage Provider".into() }], "deduplicated");
+    let ca2 = rec(&f, "CA2.CORP.LOCAL")[0];
+    assert!(!ca2.certsvc.as_ref().unwrap().collected);
+    assert!(ca2.errors.iter().any(|e| e.contains("CertSvc registry: access denied")), "{:?}", ca2.errors);
+    assert!(rec(&f, "WS01.CORP.LOCAL")[0].certsvc.is_none());
+    // Switched off: no registry call.
+    let mut n2 = net();
+    n2.hosts.insert("CA1.CORP.LOCAL", Host { up: true, sessions: Some(vec![]), logons: Some(vec![]), ca_keys: Some(vec![]), ..Default::default() });
+    let f = collect(&n2, &ts[..2], &Options { ca_keys: false, ..opts() }, "2026-12-01T10:00:00Z");
+    assert!(f.data.iter().all(|r| r.certsvc.is_none()));
+    assert!(!n2.calls.lock().unwrap().iter().any(|c| c.starts_with("ca ")));
+    // The target list from the server carries the flag; files may set it.
+    let t: Target = serde_json::from_value(json!({"sid": null, "name": "ca1.corp.local", "ca": true})).unwrap();
+    assert!(t.ca);
+    let t: Target = serde_json::from_value(json!({"name": "ws01.corp.local"})).unwrap();
+    assert!(!t.ca);
 }

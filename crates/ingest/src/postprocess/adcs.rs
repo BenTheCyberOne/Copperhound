@@ -270,7 +270,22 @@ pub(crate) enum Why {
     /// ESC5: the source controls root CA object `root` and NTAuth store
     /// `store`; enterprise CA `e` shows the domain uses certificate logon.
     Esc5 { root: u32, store: u32, e: u32 },
+    /// ESC7: the source manages CA `e` (`manager`: ManageCA, else
+    /// ManageCertificates with Enroll) and issues its own denied request for
+    /// template `t`, which takes the subject from the request.
+    Esc7 { e: u32, t: u32, manager: bool },
+    /// ESC12: the source can log on to `host`, which keeps the key of CA `e`
+    /// on a YubiHSM.
+    Esc12 { e: u32, host: u32 },
 }
+
+/// The computer's CA keys sit on a YubiHSM2 (agent `cakeyproviders`).
+pub(crate) fn yubihsm_host(g: &Graph, h: u32) -> bool {
+    list(&props_of(g, h), "cakeyproviders").iter().any(|p| p.to_ascii_lowercase().contains("yubihsm"))
+}
+
+/// Rights that give a shell on a computer without administrator rights (ESC12).
+pub(crate) const SHELL_RIGHTS: [&str; 3] = ["CanRDP", "CanPSRemote", "ExecuteDCOM"];
 
 /// At most this many witnesses are kept per explained edge.
 const MAX_WITNESSES: usize = 8;
@@ -308,7 +323,8 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec
     let names: &[&'static str] = &[
         "Enroll", "AllExtendedRights", "PublishedTo", "HostsCAService", "RootCAFor", "NTAuthStoreFor", "OIDGroupLink",
         "DelegatedEnrollmentAgent", "Owns", "WriteDacl", "WriteOwner", "GenericWrite", "WritePKINameFlag",
-        "WritePKIEnrollmentFlag", "WritePublicInformation",
+        "WritePKIEnrollmentFlag", "WritePublicInformation", "ManageCA", "ManageCertificates", "CanRDP", "CanPSRemote",
+        "ExecuteDCOM",
     ];
     let k: AHashMap<&'static str, u16> = names.iter().map(|&nm| (nm, ek_of(nm))).collect();
     let cx = Ctx { g, m: Members::new(g), props, special, k, forests: Forests::new(g) };
@@ -537,6 +553,17 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec
             for &d in ds {
                 emit(h, d, "GoldenCert", Why::Golden { e, host: h });
             }
+            // ESC12: the YubiHSM key storage provider keeps the device's
+            // password in the host's registry in clear text, so anyone with a
+            // shell on the host can sign with the CA key. Administrators are
+            // GoldenCert.
+            if yubihsm_host(g, h) {
+                for p in cx.cross_product(&[cx.sources(h, &rights(&SHELL_RIGHTS))]) {
+                    for &d in ds {
+                        emit(p, d, "ADCSESC12", Why::Esc12 { e, host: h });
+                    }
+                }
+            }
         }
         let ce = cx.ca_enrollers(e);
         let san_enabled = b(&ep, "isuserspecifiessanenabledcollected") == Some(true) && b(&ep, "isuserspecifiessanenabled") == Some(true);
@@ -545,6 +572,45 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec
             && list(&ep, "disabledextensions").iter().any(|x| x == OID_SID_EXTENSION);
         // ESC8 (web enrollment over HTTP / HTTPS without EPA) and ESC11 (RPC without encryption).
         let relay = [b(&ep, "hasvulnerableendpoint") == Some(true), b(&ep, "rpcencryptionenforced") == Some(false)];
+
+        // ESC7: a certificate manager (officer) can issue requests the CA
+        // denied, so a template that takes the subject from the request and
+        // allows logon is enough, whoever may enroll on it. A CA administrator
+        // (ManageCA) can make itself an officer, grant itself Enroll and
+        // publish such a template (SubCA exists in every forest). With role
+        // separation on, the CA refuses an account that holds both roles.
+        let esc7_template = |t: u32| {
+            let tp = cx.p(t);
+            b(tp, "enrolleesuppliessubject") == Some(true) && b(tp, "authenticationenabled") == Some(true) && sig_ok(tp) == Some(true)
+        };
+        let managers = cx.sources(e, &[cx.kid("ManageCA")]);
+        let officers = cx.sources(e, &[cx.kid("ManageCertificates")]);
+        let role_separation = b(&ep, "roleseparationenabled");
+        if !officers.is_empty() {
+            if let Some(t) = published(e).into_iter().find(|&t| esc7_template(t)) {
+                let both = if role_separation == Some(true) { Some(cx.unrolled(&managers)) } else { None };
+                for p in cx.cross_product(&[officers.clone(), ce.clone()]) {
+                    if both.as_ref().is_some_and(|m| m.get(p)) {
+                        continue;
+                    }
+                    for &d in ds {
+                        emit(p, d, "ADCSESC7", Why::Esc7 { e, t, manager: false });
+                    }
+                }
+            }
+        }
+        if !managers.is_empty() && role_separation == Some(false) {
+            let dom = s(&ep, "domainsid").filter(|x| !x.is_empty());
+            let in_forest = |t: u32| published(e).contains(&t) || (dom.is_some() && s(cx.p(t), "domainsid") == dom);
+            let t = published(e).into_iter().find(|&t| esc7_template(t)).or_else(|| templates.iter().copied().find(|&t| in_forest(t) && esc7_template(t)));
+            if let Some(t) = t {
+                for p in cx.cross_product(std::slice::from_ref(&managers)) {
+                    for &d in ds {
+                        emit(p, d, "ADCSESC7", Why::Esc7 { e, t, manager: true });
+                    }
+                }
+            }
+        }
         for t in published(e) {
             let tp = cx.p(t).clone();
             let te = cx.template_enrollers(t);

@@ -48,6 +48,7 @@ fn now_unix() -> i64 {
 /// Enabled computers to poll, sorted by name.
 pub fn targets_of(g: &Graph, stale_days: u32, now: i64) -> Vec<Value> {
     let cutoff = (stale_days > 0).then(|| now - stale_days as i64 * 86_400);
+    let hosts_ca = g.edge_kind_id("HostsCAService");
     let mut out: Vec<(String, Value)> = Vec::new();
     for i in 0..g.node_count() as u32 {
         if g.kind(i) != ch_model::NodeKind::Computer || !g.has_flag(i, ch_model::flags::ENABLED) {
@@ -68,7 +69,11 @@ pub fn targets_of(g: &Graph, stale_days: u32, now: i64) -> Vec<Value> {
         }
         let oid = g.oid(i);
         let sid = oid.to_ascii_uppercase().starts_with("S-1-5-21-").then(|| oid.to_ascii_uppercase());
-        out.push((name.to_ascii_uppercase(), json!({"sid": sid, "name": name.to_ascii_lowercase(), "domain": get_s("domain")})));
+        let mut t = json!({"sid": sid, "name": name.to_ascii_lowercase(), "domain": get_s("domain")});
+        if hosts_ca.is_some_and(|k| g.out_edges(i).1.contains(&k)) {
+            t["ca"] = json!(true);
+        }
+        out.push((name.to_ascii_uppercase(), t));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out.into_iter().map(|(_, v)| v).collect()

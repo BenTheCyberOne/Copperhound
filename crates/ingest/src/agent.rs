@@ -6,7 +6,8 @@
 //!    "computersid": "S-1-5-21-…-1104", "computer": "WS01.CORP.LOCAL", "domain": "CORP.LOCAL",
 //!    "time": "<RFC 3339>", "status": "ok",
 //!    "sessions": {"collected": true, "results": [{"user": "S-1-5-21-…-1105", "source": "session"}]},
-//!    "localgroups": [{"rid": 544, "collected": true, "results": [{"sid": "S-1-5-21-…-512", "type": "Group"}]}]
+//!    "localgroups": [{"rid": 544, "collected": true, "results": [{"sid": "S-1-5-21-…-512", "type": "Group"}]}],
+//!    "certsvc": {"collected": true, "results": [{"ca": "CORP-CA", "provider": "Microsoft Software Key Storage Provider"}]}
 //!  }]}
 //! ```
 //!
@@ -23,6 +24,11 @@
 //!   edges alone. Local accounts are not modelled; well-known principals
 //!   (Authenticated Users, Everyone, …) are scoped to the computer's domain as
 //!   SharpHound does (`CORP.LOCAL-S-1-5-11`).
+//! * **CA key storage** (`certsvc`, CA hosts only): the key storage provider
+//!   of each CA the computer runs, from the registry
+//!   (`CertSvc\Configuration\<CA>\CSP\Provider`). It becomes the computer's
+//!   `cakeyproviders` property, added to the other collectors' properties
+//!   (ESC12: a YubiHSM key storage provider).
 
 use crate::emit::{upper, Emitter, ObsRef, SessionObs};
 use crate::ldap::sd;
@@ -96,6 +102,18 @@ pub struct Record {
     pub sessions: Option<Block<SessionRow>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub localgroups: Vec<LocalGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certsvc: Option<Block<CaKey>>,
+}
+
+/// One CA service of a CA host.
+#[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(default)]
+pub struct CaKey {
+    /// CA name (the subkey of `CertSvc\Configuration`).
+    pub ca: String,
+    /// `CSP\Provider`: the key storage provider holding the CA's private key.
+    pub provider: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -223,6 +241,13 @@ pub fn extract(r: Record, em: &mut Emitter) {
     }
 
     let Some(me) = me else { return };
+    if let Some(b) = r.certsvc.as_ref().filter(|b| b.collected) {
+        let mut providers: Vec<&str> = b.results.iter().map(|k| k.provider.trim()).filter(|p| !p.is_empty()).collect();
+        providers.sort_unstable();
+        providers.dedup();
+        let props = serde_json::json!({ "cakeyproviders": providers }).to_string();
+        em.overlay(me, NodeKind::Computer, props.into_boxed_str());
+    }
     for g in &r.localgroups {
         let Some((kind, c)) = local_group(g.rid) else { continue };
         em.scope(me, c, g.collected);
@@ -274,6 +299,7 @@ pub fn compact(files: &[File]) -> File {
         sessions: Option<bool>,
         rows: BTreeMap<(String, String), (i64, i64)>,
         groups: BTreeMap<u32, ((i64, usize), LocalGroup)>,
+        certsvc: Option<((i64, usize), Block<CaKey>)>,
     }
     let mut by: BTreeMap<String, Acc> = BTreeMap::new();
     let mut collected = i64::MIN;
@@ -307,10 +333,19 @@ pub fn compact(files: &[File]) -> File {
                 sessions: None,
                 rows: BTreeMap::new(),
                 groups: BTreeMap::new(),
+                certsvc: None,
             });
             if stamp >= acc.newest {
                 acc.newest = stamp;
-                acc.rec = Record { sessions: None, localgroups: Vec::new(), ..r.clone() };
+                acc.rec = Record { sessions: None, localgroups: Vec::new(), certsvc: None, ..r.clone() };
+            }
+            if let Some(b) = &r.certsvc {
+                match &acc.certsvc {
+                    // A successful read is never replaced by a failed one.
+                    Some((_, old)) if old.collected && !b.collected => {}
+                    Some((s, old)) if old.collected == b.collected && *s > stamp => {}
+                    _ => acc.certsvc = Some((stamp, b.clone())),
+                }
             }
             if let Some(b) = &r.sessions {
                 acc.sessions = Some(acc.sessions.unwrap_or(false) || b.collected);
@@ -356,6 +391,7 @@ pub fn compact(files: &[File]) -> File {
                     .collect(),
             });
             r.localgroups = a.groups.into_values().map(|(_, g)| g).collect();
+            r.certsvc = a.certsvc.map(|(_, b)| b);
             r
         })
         .collect();

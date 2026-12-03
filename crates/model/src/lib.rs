@@ -382,11 +382,14 @@ pub const BUILTIN_EDGE_KINDS: &[(&str, bool)] = &[
     ("MSSQL_Owns", true),
     ("MSSQL_ServiceAccountFor", false),
     ("MSSQL_TakeOwnership", false),
+    // ---- ADCS: CA managers (docs/EDGES.md, "ADCS") ----
+    ("ADCSESC7", true),
+    ("ADCSESC12", true),
 ];
 
 /// Edge kinds appended after the Azure block that belong to the "ADCS" category.
 pub const ADCS_EXTRA_EDGE_KINDS: &[&str] =
-    &["CoerceAndRelayNTLMToADCS", "CoerceAndRelayNTLMToADCSRPC", "ADCSESC16", "ADCSESC5", "ADCSESC15"];
+    &["CoerceAndRelayNTLMToADCS", "CoerceAndRelayNTLMToADCSRPC", "ADCSESC16", "ADCSESC5", "ADCSESC15", "ADCSESC7", "ADCSESC12"];
 
 /// NTLM relay edge kinds (derived by post-processing).
 pub const RELAY_EDGE_KINDS: &[&str] = &[
@@ -616,6 +619,8 @@ mod tests {
         assert_eq!(edge_category("CanProgram"), "OT");
         assert_eq!(edge_category("CoerceAndRelayNTLMToADCS"), "ADCS");
         assert_eq!(edge_category("ADCSESC16"), "ADCS");
+        assert_eq!(edge_category("ADCSESC7"), "ADCS");
+        assert_eq!(edge_category("ADCSESC12"), "ADCS");
         assert_eq!(edge_category("ADCSESC5"), "ADCS");
         assert_eq!(edge_category("ADCSESC15"), "ADCS");
         assert_eq!(edge_category("CoerceAndRelayNTLMToLDAP"), "Active Directory");

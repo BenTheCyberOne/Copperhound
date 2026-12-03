@@ -182,12 +182,12 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
   },
   ManageCA: {
     description: "The source principal holds the CA Administrator (Manage CA) permission on the target enterprise CA.",
-    abuse: "ESC7: change the CA's configuration, for example grant itself Certificate Manager, enable the user-specified SAN flag (EDITF_ATTRIBUTESUBJECTALTNAME2) or enable the SubCA template and approve its own failed request, to obtain a certificate for any user.",
+    abuse: "Change the CA's configuration: grant itself Certificate Manager, publish a template and issue its own failed request (ADCSESC7), or enable the user-specified SAN flag (EDITF_ATTRIBUTESUBJECTALTNAME2).",
     remediation: "Restrict CA Administrator to Tier Zero administrators and treat every enterprise CA as Tier Zero; alert on CA configuration changes.",
   },
   ManageCertificates: {
     description: "The source principal holds the Certificate Manager (Issue and Manage Certificates) permission on the target enterprise CA.",
-    abuse: "Approve pending certificate requests, which defeats manager approval on templates (part of ESC7).",
+    abuse: "Issue pending or denied certificate requests, which defeats manager approval and template enrollment rights (ADCSESC7).",
     remediation: "Restrict Certificate Manager to Tier Zero administrators; use certificate manager restrictions on the CA.",
   },
   WritePKIEnrollmentFlag: {
@@ -1024,5 +1024,15 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     description: "The source principal holds TAKE OWNERSHIP on the target. Not traversable: the usable route is MSSQL_ChangeOwner.",
     abuse: "See MSSQL_ChangeOwner.",
     remediation: "Revoke TAKE OWNERSHIP grants that are not required.",
+  },
+  ADCSESC7: {
+    description: "The source principal manages an enterprise CA trusted for NTAuth in the target domain. Either it holds ManageCA (CA Administrator) and the CA does not enforce role separation, or it holds ManageCertificates (Certificate Manager) and Enroll on the CA. In both cases a template that lets the requester supply the subject and allows authentication is available: published on the CA, or for ManageCA anywhere in the forest (SubCA exists by default).",
+    abuse: "With ManageCA, add itself as a certificate manager and grant itself Enroll (certipy ca -add-officer), publish the template (certipy ca -enable-template SubCA). Request a certificate for a privileged user from the template; the CA denies it when the requester may not enroll, and the manager issues the denied request anyway (certipy ca -issue-request, then certipy req -retrieve). Authenticate with PKINIT.",
+    remediation: "Limit ManageCA and ManageCertificates to Tier Zero PKI administrators, enable role separation (certutil -setreg CA\\RoleSeparationEnabled 1), unpublish SubCA and other templates with a supplied subject where not needed, and set certificate manager restrictions.",
+  },
+  ADCSESC12: {
+    description: "The source principal can log on to the host of an enterprise CA trusted for NTAuth in the target domain (CanRDP, CanPSRemote or ExecuteDCOM, without administrator rights), and the CA's private key is stored on a YubiHSM2. The key storage provider is read by copperhound-agent from the CA host's registry (cakeyproviders); without it this edge is not drawn.",
+    abuse: "The YubiHSM key storage provider keeps the device's authentication password in the registry (HKLM\\SOFTWARE\\Yubico\\YubiHSM\\AuthKeysetPassword) in clear text. Log on to the CA host, read it and use the CA key through the provider to sign a certificate for any user (forge a Golden Certificate, or certutil -sign a request with a privileged user's SAN), then authenticate with PKINIT.",
+    remediation: "Treat CA hosts as Tier Zero: remove Remote Desktop, Remote Management and DCOM access for anyone outside Tier Zero, and protect the YubiHSM password (restrict the registry key, use a YubiHSM authentication key that needs touch or a smaller set of capabilities).",
   },
 };

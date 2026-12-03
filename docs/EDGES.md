@@ -114,6 +114,34 @@ ingest setting `esc15_unpatched_cas` (Admin → Server, CLI
 `--esc15-unpatched-cas`); the `adcs-esc15` finding lists the templates either
 way. Version 1 templates that already allow authentication are `ADCSESC1`.
 
+**ESC7** (`ADCSESC7`, `adcs` pass, since 1.0.0): a manager of an enterprise CA
+valid for the domain → the domain. A certificate manager (`ManageCertificates`)
+can issue requests the CA denied, so it does not matter who may enroll on the
+template. Two rules:
+
+- `ManageCertificates` and `Enroll` on the CA, and a template published on it
+  that takes the subject from the request (`enrolleesuppliessubject`), allows
+  logon and needs no authorized signature. Manager approval does not stop it.
+- `ManageCA`, when the CA does not enforce role separation
+  (`roleseparationenabled` is `false`; unknown is not guessed). A CA
+  administrator can make itself a manager, grant itself `Enroll` and publish
+  any template of its forest with those properties; SubCA exists in every
+  forest, but the edge is drawn only when such a template is in the data.
+
+With role separation on, an account holding both `ManageCA` and
+`ManageCertificates` gets no edge: the CA refuses it. The non-composite
+`adcs-ca-managers` finding still lists every non-Tier Zero manager.
+
+**ESC12** (`ADCSESC12`, `adcs` pass, since 1.0.0): a principal that can log on
+to the host of an enterprise CA valid for the domain (`CanRDP`, `CanPSRemote`
+or `ExecuteDCOM`) → the domain, when the CA's key is on a YubiHSM2. The
+YubiHSM key storage provider keeps the device password in the host's registry
+in clear text, so any local user can sign with the CA key. Administrators of
+the host already have `GoldenCert`. The key storage provider is not in LDAP or
+SharpHound data: `copperhound-agent` reads it on CA hosts
+(`CertSvc\Configuration\<CA>\CSP\Provider`) into the computer's
+`cakeyproviders` property. Without the agent, no `ADCSESC12` edges are drawn.
+
 **ESC2** has no edge of its own: an Any Purpose or no-EKU certificate already
 authenticates (an `ADCSESC1` edge when the subject is supplied) and acts as an
 enrollment agent for version 1 templates (`ADCSESC3`). The `adcs-any-purpose`
@@ -121,8 +149,8 @@ finding lists the templates.
 
 Findings: `ntlm-relay-tier0`, `ntlm-relay-adcs`, `ntlm-relay-ldap`,
 `ntlm-relay-smb`, `adcs-web-enrollment-relay`, `dc-ldap-relay`,
-`smb-signing-off`, `adminsdholder-control`; ESC16, ESC5 and ESC15 are part of
-`adcs-escalation`.
+`smb-signing-off`, `adminsdholder-control`; ESC5, ESC7, ESC12, ESC15 and ESC16
+are part of `adcs-escalation`.
 
 ## Entra ID roles
 
@@ -293,8 +321,8 @@ registered dynamically at ingest: traversable, with no help.
 | Edge | Traversable | Meaning | Abuse | Remediation |
 |---|---|---|---|---|
 | `Enroll` | **no** | The source principal holds the Certificate-Enrollment right on the target certificate template or enterprise CA. Not traversable: it is an input to the ADCSESC edges, which require enrollment on both the template and the CA. | Request certificates from the template; dangerous only when the template or CA is misconfigured (see the ADCSESC edges). | Grant enrollment only to the principals that need the template; avoid Domain Users, Domain Computers or Authenticated Users on templates that allow authentication. |
-| `ManageCA` | yes | The source principal holds the CA Administrator (Manage CA) permission on the target enterprise CA. | ESC7: change the CA's configuration, for example grant itself Certificate Manager, enable the user-specified SAN flag (EDITF_ATTRIBUTESUBJECTALTNAME2) or enable the SubCA template and approve its own failed request, to obtain a certificate for any user. | Restrict CA Administrator to Tier Zero administrators and treat every enterprise CA as Tier Zero; alert on CA configuration changes. |
-| `ManageCertificates` | yes | The source principal holds the Certificate Manager (Issue and Manage Certificates) permission on the target enterprise CA. | Approve pending certificate requests, which defeats manager approval on templates (part of ESC7). | Restrict Certificate Manager to Tier Zero administrators; use certificate manager restrictions on the CA. |
+| `ManageCA` | yes | The source principal holds the CA Administrator (Manage CA) permission on the target enterprise CA. | Change the CA's configuration: grant itself Certificate Manager, publish a template and issue its own failed request (ADCSESC7), or enable the user-specified SAN flag (EDITF_ATTRIBUTESUBJECTALTNAME2). | Restrict CA Administrator to Tier Zero administrators and treat every enterprise CA as Tier Zero; alert on CA configuration changes. |
+| `ManageCertificates` | yes | The source principal holds the Certificate Manager (Issue and Manage Certificates) permission on the target enterprise CA. | Issue pending or denied certificate requests, which defeats manager approval and template enrollment rights (ADCSESC7). | Restrict Certificate Manager to Tier Zero administrators; use certificate manager restrictions on the CA. |
 | `WritePKIEnrollmentFlag` | **no** | The source principal can write msPKI-Enrollment-Flag on the target certificate template. Not traversable: one of the rights combinations that make up ADCSESC4. | Turn off manager approval or change enrollment behaviour so that, with enrollment rights, the template becomes exploitable (ESC4). | Remove write access to certificate templates from every principal outside Tier Zero. |
 | `WritePKINameFlag` | **no** | The source principal can write msPKI-Certificate-Name-Flag on the target certificate template. Not traversable: one of the rights combinations that make up ADCSESC4. | Set the 'enrollee supplies subject' flag so that, with enrollment rights, the template behaves like an ESC1 template (ESC4). | Remove write access to certificate templates from every principal outside Tier Zero. |
 | `PublishedTo` | **no** | The source certificate template is published on (enabled for) the target enterprise CA, which issues certificates from it. Structural and not traversable. | None by itself; the ADCSESC edges are evaluated per published template. | Informational. Unpublish templates that are no longer used. |
@@ -325,6 +353,8 @@ registered dynamically at ingest: traversable, with no help.
 | `ADCSESC16` | yes | An enterprise CA trusted for NTAuth allows requester-specified SANs (EDITF_ATTRIBUTESUBJECTALTNAME2) and has the SID security extension (1.3.6.1.4.1.311.25.2) disabled for every certificate it issues. The source principal can enroll (template and CA) in an authentication template published by it without manager approval. | Request a certificate with a privileged user's UPN (and, under full enforcement, a SID URL) in the SAN; the CA issues it without the SID security extension, so the certificate authenticates as that user. | Remove 1.3.6.1.4.1.311.25.2 from the CA's DisableExtensionList, clear EDITF_ATTRIBUTESUBJECTALTNAME2 (certutil -setreg policy\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2) and restart the CA; enforce strong certificate binding on DCs. |
 | `ADCSESC5` | yes | The source principal controls (GenericAll, GenericWrite, WriteDacl, WriteOwner or ownership) both a root CA object trusted for the target domain (CN=Certification Authorities) and the domain's NTAuth store (NTAuthCertificates), and an enterprise CA issues logon certificates for the domain. | Create a self-signed CA certificate, add it to the root CA object's cACertificate and to the NTAuth store; once DCs pick up the change (Group Policy refresh, up to about 8 hours) forge a certificate for any user with that CA (certipy forge) and authenticate with PKINIT. | Restrict write access on the objects under CN=Public Key Services,CN=Services,CN=Configuration to Tier Zero PKI administrators, and alert on changes to cACertificate on root CA objects and the NTAuth store. |
 | `ADCSESC15` | yes | The source principal can enroll (template and CA) in a schema version 1 template published without manager approval that lets the requester supply the subject, on an enterprise CA trusted for the domain. Drawn only when the ingest setting says CAs lack the November 2024 update (CVE-2024-49019): the data cannot show whether a CA is patched. | Request a certificate from the template with the Client Authentication application policy and a privileged user's UPN and SID in the subject alternative name (certipy req -application-policies) and authenticate as that user over Schannel (LDAPS); or request the Certificate Request Agent policy instead and use it to enroll on behalf of the user in another template, then authenticate with PKINIT. | Install the November 2024 (or later) cumulative update on every CA; duplicate the template as version 2+ and unpublish the version 1 original, or clear 'Supply in the request' and restrict enrollment. |
+| `ADCSESC7` | yes | The source principal manages an enterprise CA trusted for NTAuth in the target domain. Either it holds ManageCA (CA Administrator) and the CA does not enforce role separation, or it holds ManageCertificates (Certificate Manager) and Enroll on the CA. In both cases a template that lets the requester supply the subject and allows authentication is available: published on the CA, or for ManageCA anywhere in the forest (SubCA exists by default). | With ManageCA, add itself as a certificate manager and grant itself Enroll (certipy ca -add-officer), publish the template (certipy ca -enable-template SubCA). Request a certificate for a privileged user from the template; the CA denies it when the requester may not enroll, and the manager issues the denied request anyway (certipy ca -issue-request, then certipy req -retrieve). Authenticate with PKINIT. | Limit ManageCA and ManageCertificates to Tier Zero PKI administrators, enable role separation (certutil -setreg CA\RoleSeparationEnabled 1), unpublish SubCA and other templates with a supplied subject where not needed, and set certificate manager restrictions. |
+| `ADCSESC12` | yes | The source principal can log on to the host of an enterprise CA trusted for NTAuth in the target domain (CanRDP, CanPSRemote or ExecuteDCOM, without administrator rights), and the CA's private key is stored on a YubiHSM2. The key storage provider is read by copperhound-agent from the CA host's registry (cakeyproviders); without it this edge is not drawn. | The YubiHSM key storage provider keeps the device's authentication password in the registry (HKLM\SOFTWARE\Yubico\YubiHSM\AuthKeysetPassword) in clear text. Log on to the CA host, read it and use the CA key through the provider to sign a certificate for any user (forge a Golden Certificate, or certutil -sign a request with a privileged user's SAN), then authenticate with PKINIT. | Treat CA hosts as Tier Zero: remove Remote Desktop, Remote Management and DCOM access for anyone outside Tier Zero, and protect the YubiHSM password (restrict the registry key, use a YubiHSM authentication key that needs touch or a smaller set of capabilities). |
 
 ### Azure
 

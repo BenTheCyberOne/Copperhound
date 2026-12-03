@@ -167,6 +167,7 @@ referenced DN was resolved.
 | SharpHound | `LocalAdmins`, `RemoteDesktopUsers`, `DcomUsers`, `PSRemoteUsers`, `LocalGroups` (-544/-555/-562/-580) | `AdminTo`, `CanRDP`, `ExecuteDCOM`, `CanPSRemote` (one category per right) | `Collected: true` (bare v3 arrays never claim) |
 | copperhound-agent | `localgroups` (RID 544/555/562/580) | `AdminTo`, `CanRDP`, `ExecuteDCOM`, `CanPSRemote` (same categories as SharpHound) | `collected: true` |
 | copperhound-agent | `sessions` | `HasSession` | never: timestamped like logon data |
+| copperhound-agent | `certsvc` (CA hosts) | none: the computer's `cakeyproviders` property, merged into its other records' properties | not a claim |
 | SharpHound | `ChildObjects` / `ContainedBy` | `Contains` container → child (`CHILDREN` on the container, `CONTAINED_BY` on the child) | present / non-null |
 | SharpHound | `Links` | `GPLink` (`GP_LINKS`) | present |
 | SharpHound | `Trusts` (domain) | `TrustedBy`, `SameForestTrust`, `CrossForestTrust`, `SpoofSIDHistory`, `AbuseTGTDelegation` (`TRUSTS`) | present |

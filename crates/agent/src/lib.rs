@@ -1,12 +1,14 @@
 //! `copperhound-agent`: polls domain computers for sessions
 //! (NetSessionEnum, NetWkstaUserEnum) and local group members
 //! (Administrators, Remote Desktop Users, Distributed COM Users, Remote
-//! Management Users) and uploads the result to a CopperHound server.
+//! Management Users) and uploads the result to a CopperHound server. On CA
+//! hosts it also reads which key storage provider holds each CA's key (ESC12).
 //!
 //! The collection logic here is platform-neutral and works against the
 //! [`Probe`] trait; [`win`] implements it with the Win32 network APIs. The
 //! output is the `copperhound-agent` format of [`ch_ingest::agent`].
 
+pub use ch_ingest::agent::CaKey;
 use ch_ingest::agent::{Block, File, LocalGroup, Member, Meta, Record, SessionRow, Stats, LOCAL_GROUP_RIDS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,6 +31,9 @@ pub struct Target {
     /// DNS domain name (`CORP.LOCAL`).
     #[serde(default)]
     pub domain: Option<String>,
+    /// Runs an enterprise CA: read its key storage provider.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ca: bool,
 }
 
 impl Target {
@@ -118,6 +123,11 @@ pub trait Probe: Sync {
     fn account_sid(&self, account: &str) -> Option<(String, SidType)>;
     /// Reverse DNS for a session's client address.
     fn host_of_ip(&self, ip: IpAddr) -> Option<String>;
+    /// The CAs `host` runs and the key storage provider of each (empty when
+    /// it runs none).
+    fn ca_keys(&self, _host: &str) -> Result<Vec<CaKey>, CallError> {
+        Err(CallError::Other(50, "not supported".into()))
+    }
 }
 
 /// Collection settings.
@@ -129,12 +139,14 @@ pub struct Options {
     pub own_account: Option<String>,
     pub sessions: bool,
     pub local_groups: bool,
+    /// Read the key storage provider on targets marked as CA hosts.
+    pub ca_keys: bool,
     pub agent_name: Option<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { threads: 32, own_account: None, sessions: true, local_groups: true, agent_name: None }
+        Options { threads: 32, own_account: None, sessions: true, local_groups: true, ca_keys: true, agent_name: None }
     }
 }
 
@@ -340,6 +352,20 @@ impl<P: Probe> Ctx<'_, P> {
                 }
             }
         }
+        if self.opts.ca_keys && t.ca {
+            match self.probe.ca_keys(host) {
+                Ok(mut keys) => {
+                    ok = true;
+                    keys.sort();
+                    keys.dedup();
+                    rec.certsvc = Some(Block { collected: true, results: keys });
+                }
+                Err(e) => {
+                    self.fail(&mut rec.errors, "CertSvc registry", &e);
+                    rec.certsvc = Some(Block { collected: false, results: Vec::new() });
+                }
+            }
+        }
         rec.status = if ok { "ok" } else { "error" }.into();
         let mut out = vec![rec];
         // A NetSessionEnum session from WS02 seen on FS01 means the user's
@@ -448,7 +474,7 @@ pub fn now_rfc3339() -> String {
 }
 
 /// Targets from a text file: one DNS name per line, optionally followed by
-/// whitespace and the computer SID; `#` comments.
+/// whitespace and the computer SID, and `ca` for a CA host; `#` comments.
 pub fn parse_target_file(text: &str, domain: Option<&str>) -> Vec<Target> {
     text.lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
@@ -456,11 +482,13 @@ pub fn parse_target_file(text: &str, domain: Option<&str>) -> Vec<Target> {
         .map(|l| {
             let mut it = l.split_whitespace();
             let name = it.next().unwrap_or("").to_string();
-            let sid = it.next().filter(|s| s.to_ascii_uppercase().starts_with("S-1-5-21-")).map(str::to_ascii_uppercase);
+            let rest: Vec<&str> = it.collect();
+            let sid = rest.iter().find(|s| s.to_ascii_uppercase().starts_with("S-1-5-21-")).map(|s| s.to_ascii_uppercase());
+            let ca = rest.iter().any(|s| s.eq_ignore_ascii_case("ca"));
             let domain = domain
                 .map(str::to_string)
                 .or_else(|| name.split_once('.').map(|(_, d)| d.to_ascii_uppercase()));
-            Target { sid, name, domain }
+            Target { sid, name, domain, ca }
         })
         .collect()
 }

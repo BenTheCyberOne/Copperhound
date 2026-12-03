@@ -209,7 +209,7 @@ pub const PREBUILT: &[Prebuilt] = &[
     q!("paths-to-unconstrained", "Shortest Paths", "Shortest paths to unconstrained delegation hosts", "Paths from users to non-Tier-Zero unconstrained delegation computers", ["path", "delegation"],
        "MATCH p = shortestPath((u:User {enabled:true})-[*1..]->(c:Computer {unconstraineddelegation:true})) WHERE NOT c.tier0 RETURN p LIMIT 200"),
     q!("paths-via-adcs", "Shortest Paths", "Shortest paths through certificate abuse", "User paths to a domain that use ADCS escalations", ["path", "adcs"],
-       "MATCH p = shortestPath((u:User {enabled:true})-[:MemberOf|ADCSESC1|ADCSESC3|ADCSESC4|ADCSESC6a|ADCSESC6b|ADCSESC9a|ADCSESC9b|ADCSESC10a|ADCSESC10b|ADCSESC13|GoldenCert*1..]->(d:Domain)) RETURN p LIMIT 200"),
+       "MATCH p = shortestPath((u:User {enabled:true})-[:MemberOf|ADCSESC1|ADCSESC3|ADCSESC4|ADCSESC6a|ADCSESC6b|ADCSESC7|ADCSESC9a|ADCSESC9b|ADCSESC10a|ADCSESC10b|ADCSESC12|ADCSESC13|ADCSESC16|ADCSESC5|ADCSESC15|GoldenCert*1..]->(d:Domain)) RETURN p LIMIT 200"),
 
     // ------------------------------------------------------------ Tier Zero
     q!("tier0-objects", "Tier Zero", "Tier Zero objects", "Every object tagged Tier Zero", ["tier0"],
@@ -237,7 +237,7 @@ pub const PREBUILT: &[Prebuilt] = &[
 
     // ------------------------------------------------------------ ADCS
     q!("adcs-esc", "ADCS", "All certificate escalations", "Principals with an ADCS escalation to a domain or group", ["adcs", "privilege-escalation"],
-       "MATCH (p)-[r:ADCSESC1|ADCSESC3|ADCSESC4|ADCSESC6a|ADCSESC6b|ADCSESC9a|ADCSESC9b|ADCSESC10a|ADCSESC10b|ADCSESC13|GoldenCert]->(d) RETURN p, r, d"),
+       "MATCH (p)-[r:ADCSESC1|ADCSESC3|ADCSESC4|ADCSESC6a|ADCSESC6b|ADCSESC7|ADCSESC9a|ADCSESC9b|ADCSESC10a|ADCSESC10b|ADCSESC12|ADCSESC13|ADCSESC16|ADCSESC5|ADCSESC15|GoldenCert]->(d) RETURN p, r, d"),
     q!("esc1", "ADCS", "ESC1 — enrollee supplies subject", "Principals that can request a certificate for any user", ["adcs", "esc1"],
        "MATCH (p)-[r:ADCSESC1]->(d:Domain) RETURN p, r, d"),
     q!("esc3", "ADCS", "ESC3 — enrollment agent", "Enrollment-agent based escalation", ["adcs", "esc3"],

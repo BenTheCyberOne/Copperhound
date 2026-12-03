@@ -92,6 +92,12 @@ fn directory(up: &std::path::Path) {
         ),
     )
     .unwrap();
+    // WS04 runs an enterprise CA.
+    std::fs::write(
+        up.join("20261101000000_enterprisecas.json"),
+        wrap("enterprisecas", json!([{"ObjectIdentifier": "E-0001", "HostingComputer": sid(1204), "Properties": {"name": "CORP-CA@CORP.LOCAL"}}])),
+    )
+    .unwrap();
 }
 
 fn result(collected: &str, admins: &[&str], user: u32) -> File {
@@ -146,6 +152,7 @@ async fn agent_collector_end_to_end() {
     let names = |v: &Value| v["targets"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(names(&v), ["ws01.corp.local", "ws04.corp.local"]);
     assert_eq!(v["targets"][0], json!({"sid": sid(1201), "name": "ws01.corp.local", "domain": "CORP.LOCAL"}));
+    assert_eq!(v["targets"][1], json!({"sid": sid(1204), "name": "ws04.corp.local", "domain": "CORP.LOCAL", "ca": true}));
     let (_, v) = call(&app, get("/api/v1/agent/targets?stale_days=0", &token)).await;
     assert_eq!(names(&v), ["ws01.corp.local", "ws03.corp.local", "ws04.corp.local"]);
     // Still upload-only for everything else.

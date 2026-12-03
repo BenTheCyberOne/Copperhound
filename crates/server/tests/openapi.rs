@@ -46,7 +46,13 @@ async fn responses_match_the_spec() {
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(data.join("uploads")).unwrap();
     std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
-    ch_synth::generate(&ch_synth::SynthConfig { users: 300, computers: 60, groups: 30, seed: 9 }, &data.join("uploads")).unwrap();
+    // Rich properties: operating systems (tiers), logon times, SPNs.
+    ch_synth::generate_with(
+        &ch_synth::SynthConfig { users: 300, computers: 60, groups: 30, seed: 9 },
+        &ch_synth::SynthOptions { domains: 1, rich_props: true },
+        &data.join("uploads"),
+    )
+    .unwrap();
     let (st, _) = AppState::new(data.clone(), None).unwrap();
     let app = ch_server::router(st);
 
@@ -139,6 +145,10 @@ async fn responses_match_the_spec() {
     assert!(findings.is_object(), "findings never ready");
     check(&spec, "GET", "/api/v1/findings", "200", &findings);
     assert!(!findings["findings"].as_array().unwrap().is_empty());
+
+    let (_, tiers) = send(&app, "GET", "/api/v1/tiers", t, None).await;
+    let c = &tiers["computers"];
+    assert!(tiers["tiered"] == true && c["tier1"].as_u64() > Some(0) && c["tier2"].as_u64() > Some(0), "{tiers}");
 
     let (_, v) = send(&app, "GET", "/api/v1/quality", t, None).await;
     check(&spec, "GET", "/api/v1/quality", "200", &v);

@@ -546,6 +546,12 @@ function routeV12(
   }
   if (method === "GET" && p === "/posture") return ok(posture());
   if (method === "GET" && p === "/pqc") return ok(pqcReport());
+  if (method === "GET" && p === "/tiers")
+    return ok({
+      tiered: true,
+      computers: { tier0: 3, tier1: 4, tier2: 7, untiered: 1 },
+      accounts: { tier0: 6, tier1: 3, tier2: 2, tier1_and_tier2: 1 },
+    });
   if (method === "GET" && p === "/posture/diff") {
     const d = postureDiff(str("from") ?? "", str("to") ?? "");
     return d ? ok(d) : fail(404, "snapshot not found");

@@ -401,6 +401,8 @@ pub fn flag_key(key_lower: &str) -> Option<u32> {
         "unconstraineddelegation" => flags::UNCONSTRAINED_DELEGATION,
         "dontreqpreauth" => flags::DONT_REQ_PREAUTH,
         "hasspn" => flags::HAS_SPN,
+        "tier1" => flags::TIER1,
+        "tier2" => flags::TIER2,
         _ => return None,
     })
 }

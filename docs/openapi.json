@@ -7544,6 +7544,51 @@
         "x-min-role": "viewer"
       }
     },
+    "/api/v1/tiers": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#tiers"
+        },
+        "operationId": "getTiers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Computers and enabled accounts per tier (Tier Zero, Tier 1 servers, Tier 2 workstations)",
+        "tags": [
+          "Posture"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
     "/api/v1/upload": {
       "post": {
         "externalDocs": {

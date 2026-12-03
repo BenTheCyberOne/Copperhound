@@ -803,6 +803,16 @@ async fn database_clear() {
     let ca = gap("conditional_access").expect("conditional access reported");
     assert!(ca["how"].as_str().unwrap().contains("Collectors"));
     assert!(ca["findings"].as_array().unwrap().iter().any(|f| f["id"] == "entra-users-no-mfa" && f["severity"].is_string()), "{ca}");
+    // Tiers: counts add up to the enabled computers (this synth data has no
+    // operating systems, so nothing beyond Tier Zero is tiered).
+    let (s, tiers) = call(&app, get("/api/v1/tiers", t)).await;
+    assert_eq!(s, StatusCode::OK, "{tiers}");
+    assert_eq!(tiers["tiered"], false, "{tiers}");
+    let c = &tiers["computers"];
+    let total: u64 = ["tier0", "tier1", "tier2", "untiered"].iter().map(|k| c[k].as_u64().unwrap()).sum();
+    let (_, enabled) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": "MATCH (c:Computer) WHERE c.enabled = true RETURN count(c)"}))).await;
+    assert_eq!(json!(total), enabled["rows"][0][0], "{tiers}");
+    assert!(c["tier0"].as_u64().unwrap() > 0 && c["untiered"].as_u64().unwrap() > 0, "{tiers}");
 
     let (_, v) = call(&app, get("/api/v1/search?q=USER1@&limit=1", t)).await;
     let id = v[0]["id"].as_u64().unwrap();

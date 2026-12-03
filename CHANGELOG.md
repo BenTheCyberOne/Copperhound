@@ -14,7 +14,8 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   SSO, notification channels and schedules keep working. Servers that don't offer post-quantum key
   exchange get a classical one, as before.
 - Rebuild the graph once (Data → Rebuild graph) to get the new CA key data, template key sizes and Kerberos
-  encryption types behind the post-quantum readiness section and the weak-crypto findings.
+  encryption types behind the post-quantum readiness section and the weak-crypto findings, and the Tier 1 /
+  Tier 2 placement behind the tiering findings.
 - If a TLS-inspecting proxy breaks connections after the upgrade, set `COPPERHOUND_TLS_PQ=off`.
 
 ### Added
@@ -24,9 +25,13 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
 - **Not checked**: Data quality lists the findings the loaded data can't support (no sessions, no AD CS, no
   Conditional Access…), with where to get that data; the Findings page links to it. Derived from each finding's
   query, so new findings are covered automatically.
+- **Tiering**: computers get a tier from their operating system (servers Tier 1, other systems Tier 2) and
+  accounts from where they hold local admin, as `tier1` / `tier2` in CHQL. Three findings: Tier 2 principals
+  controlling Tier 1, accounts that administer both servers and workstations, and server admins logged on to
+  workstations. Counts per tier on the Posture page and at `GET /api/v1/tiers`. Needs one rebuild.
 - **Phones and tablets**: below 900px the views move to a bar along the bottom, Explore stacks its panels and
   multi-column pages go to one column; no more sideways scrolling below 1024px.
-- **OpenAPI**: `GET /api/v1/openapi.json` (public) and [docs/openapi.json](docs/openapi.json) describe all 171
+- **OpenAPI**: `GET /api/v1/openapi.json` (public) and [docs/openapi.json](docs/openapi.json) describe all 172
   operations with their minimum role. Tests keep the description in step with the router, and check real
   responses against the schemas.
 - **Docs**: [Requirements](docs/REQUIREMENTS.md) (measured sizing, ports, collector permissions) and

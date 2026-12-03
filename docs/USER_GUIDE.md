@@ -229,6 +229,11 @@ Every ingest records a **posture snapshot**: exposure, findings by severity and 
 counts. **Posture** charts them. Tick two snapshots to see exactly which finding items
 appeared or were resolved.
 
+**Tiers** (on Posture) splits computers and admin accounts across the tier model. Servers are
+Tier 1 and workstations Tier 2, going by operating system; an account takes the tier of the
+computers it's a local admin of. Accounts in both tiers, Tier 2 control over Tier 1 and server
+admins signing in to workstations each have a finding. In CHQL: `n.tier1`, `n.tier2`.
+
 **Post-quantum readiness** (on Posture and in the full report) lists your CA certificates with their
 keys and expiry dates. RSA-2048 and similar keys are deprecated after 2030 and every RSA or ECC key
 is disallowed after 2035 (NIST IR 8547); a CA that outlives its date needs a new hierarchy, so you

@@ -3771,3 +3771,10 @@ body.col-resizing {
     display: none;
   }
 }
+
+.small-heading {
+  margin: 12px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}

@@ -249,7 +249,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET, POST | `/tickets` | viewer, analyst | [Hand-off](#remediation-hand-off-commands-and-tickets) |
 | GET, PUT | `/tickets/targets` | viewer, admin | [Hand-off](#remediation-hand-off-commands-and-tickets) |
 | POST | `/tickets/targets/{id}/test` | admin | [Hand-off](#remediation-hand-off-commands-and-tickets) |
-| GET | `/posture`, `/posture/diff`, `/pqc` | viewer | [Posture](#posture) |
+| GET | `/posture`, `/posture/diff`, `/pqc`, `/tiers` | viewer | [Posture](#posture) |
 | DELETE | `/posture/{snapshot_id}` | admin | [Posture](#posture) |
 | GET | `/quality` | viewer | [Data quality](#data-quality) |
 | GET | `/report` | viewer | [Reports](#reports) |
@@ -497,7 +497,7 @@ and returns matches in node-id order, paged by `limit` (max 10 000) / `offset`. 
 | `{"and": [...]}`, `{"or": [...]}`, `{"not": {...}}` | boolean combinations |
 
 Keys are case-insensitive. `name`, `objectid`, `kind`, `id` and the flags (`enabled`, `tier0`, `owned`,
-`admincount`, `highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`) are node attributes; any
+`admincount`, `highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`, `tier1`, `tier2`) are node attributes; any
 other key is a collector property. Comparison semantics are CHQL's (string comparisons ignore ASCII case,
 numeric strings compare as numbers, a list matches if any element does, `NOT` includes nulls).
 
@@ -648,8 +648,10 @@ Literals: `'string'` / `"string"`, integers, floats, `true`, `false`, `null`, li
 e.g. `MATCH (u:User {enabled:true}) WHERE u.lastlogontimestamp < days_ago(90) RETURN u`.
 
 Built-in properties (fast, columnar): `name`, `objectid`, `kind`, `tier0`, `owned`, `enabled`, `admincount`,
-`highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`. Any other property is read from the
-collector's raw properties.
+`highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`, `tier1`, `tier2`. Any other property is
+read from the collector's raw properties. `tier1` / `tier2`: computers by operating system (servers Tier 1,
+anything else Tier 2; Tier Zero computers neither), users and groups by the computers they are local admins
+of, through nested groups. An account can be both.
 
 RETURN: any expressions, `AS` aliases, `*`. Node/edge/path values (also in lists, e.g. `collect(n)`) fill
 `nodes`/`edges`/`paths`; scalar items produce `columns`/`rows`.
@@ -894,6 +896,11 @@ names also resolve), up to 200 per call.
   where `ItemLabel = {"key": "...", "label": "ALICE@CORP -[AdminTo]-> WS1.CORP"}` (up to 200 per side). Only
   findings with changes are listed.
 - `DELETE /posture/{snapshot_id}` (admin) removes a history entry.
+- `GET /tiers` → enabled computers and users per tier (`409` before a graph is loaded; scoped to the
+  caller's environments):
+  `{"tiered": bool, "computers": {"tier0","tier1","tier2","untiered"}, "accounts": {"tier0","tier1","tier2","tier1_and_tier2"}}`.
+  `tiered` is false until some computer has a tier (no operating systems collected, or a graph built
+  before 1.0). Accounts are counted once: `tier1_and_tier2` holds those in both.
 - `GET /pqc` → post-quantum readiness of the certification authorities (not for environment-scoped users;
   `409` before a graph is loaded):
   `{"key_data": bool, "deprecated_after": "2030-12-31", "disallowed_after": "2035-12-31", "cas": [{"objectid","name","roles":["EnterpriseCA","AIACA"],"thumbprint","algorithm","key_size","parameters","signature_hash","not_after","expires":"YYYY-MM-DD","security_bits","status","status_label"}]}`.

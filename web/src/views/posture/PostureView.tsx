@@ -11,6 +11,7 @@ import { useSession } from "../../state/SessionContext";
 import { SEVERITY_LABEL } from "../findings/findingParts";
 import { PostureDiffView } from "./PostureDiffView";
 import { PqcCard } from "./PqcCard";
+import { TiersCard } from "./TiersCard";
 import { pctText } from "../../util/format";
 
 const fmt = new Intl.NumberFormat();
@@ -168,6 +169,7 @@ export function PostureView({ route }: { route: Route }) {
           {from && to && <PostureDiffView from={from} to={to} />}
         </>
       )}
+      <TiersCard />
       <PqcCard />
     </div>
   );

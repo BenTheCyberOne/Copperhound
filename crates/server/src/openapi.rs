@@ -195,6 +195,7 @@ const OPS: &[Op] = &[
     op("GET", "/api/v1/posture", "Posture", "Posture history: grade, exposure and findings per snapshot", "posture", &["env"], Empty, JsonList),
     op("GET", "/api/v1/posture/diff", "Posture", "What changed between two snapshots", "posture", &["from", "to", "env"], Empty, Json),
     op("DELETE", "/api/v1/posture/{id}", "Posture", "Delete a posture snapshot", "posture", &[], Empty, Any),
+    op("GET", "/api/v1/tiers", "Posture", "Computers and enabled accounts per tier (Tier Zero, Tier 1 servers, Tier 2 workstations)", "tiers", &[], Empty, Json),
     op("GET", "/api/v1/pqc", "Posture", "CA keys against the NIST IR 8547 post-quantum deadlines", "posture", &[], Empty, Json),
     op("GET", "/api/v1/report", "Posture", "Assessment report (HTML, PDF, Markdown or CSV; full or executive)", "reports", &["format", "kind", "title", "plan_steps:integer", "items:integer", "download:boolean", "env"], Empty, Bytes("text/html")),
     // ---- notifications, schedules, alerts (admin)

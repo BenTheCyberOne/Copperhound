@@ -1039,6 +1039,14 @@ export interface PlanResponse {
 
 export type PqStatus = "too_weak" | "past_disallowed" | "past_deprecated" | "expires" | "post_quantum" | "unknown";
 
+/** `GET /tiers`: computers and enabled accounts per tier. */
+export interface TiersReport {
+  /** False until computers have operating systems (and a graph built with tiers). */
+  tiered: boolean;
+  computers: { tier0: number; tier1: number; tier2: number; untiered: number };
+  accounts: { tier0: number; tier1: number; tier2: number; tier1_and_tier2: number };
+}
+
 /** `GET /pqc`: CA certificate keys against the NIST IR 8547 dates. */
 export interface PqcReport {
   /** False when CAs exist but no key data was collected (SharpHound). */

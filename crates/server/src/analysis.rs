@@ -945,6 +945,46 @@ pub async fn posture(State(st): St) -> Json<Value> {
 
 /// `GET /pqc` — post-quantum readiness of the certification authorities
 /// (forest-wide; not available to environment-scoped users).
+/// `GET /tiers`: computers and enabled accounts per tier of the AD tier model
+/// (Tier Zero flag plus the Tier 1 / Tier 2 flags ingest sets).
+pub async fn tiers(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> Result<Json<Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let l = crate::view::loaded(&st, &who)?;
+        let g = &l.graph;
+        let (mut c0, mut c1, mut c2, mut cn) = (0u64, 0u64, 0u64, 0u64);
+        let (mut a0, mut a1, mut a2, mut both) = (0u64, 0u64, 0u64, 0u64);
+        for (i, &f) in g.flags_column().iter().enumerate() {
+            if f & flags::ENABLED == 0 {
+                continue;
+            }
+            let (t0, t1, t2) = (f & flags::TIER0 != 0, f & flags::TIER1 != 0, f & flags::TIER2 != 0);
+            match g.kind(i as u32) {
+                ch_model::NodeKind::Computer => match (t0, t1, t2) {
+                    (true, _, _) => c0 += 1,
+                    (_, true, _) => c1 += 1,
+                    (_, _, true) => c2 += 1,
+                    _ => cn += 1,
+                },
+                ch_model::NodeKind::User => match (t0, t1, t2) {
+                    (true, _, _) => a0 += 1,
+                    (_, true, true) => both += 1,
+                    (_, true, _) => a1 += 1,
+                    (_, _, true) => a2 += 1,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        Ok(Json(json!({
+            "tiered": c1 + c2 > 0,
+            "computers": {"tier0": c0, "tier1": c1, "tier2": c2, "untiered": cn},
+            "accounts": {"tier0": a0, "tier1": a1, "tier2": a2, "tier1_and_tier2": both},
+        })))
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
 pub async fn pqc(State(st): St) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let guard = st.graph.read_recursive();

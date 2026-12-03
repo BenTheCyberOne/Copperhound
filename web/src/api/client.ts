@@ -45,6 +45,7 @@ import type {
   SimulateRequest,
   SimulateResponse,
   PqcReport,
+  TiersReport,
   Snapshot,
   ReviewStatus,
   ZoneReview,
@@ -634,6 +635,7 @@ export const api = {
 
   posture: () => call<Snapshot[]>("GET", "/posture"),
   pqc: () => call<PqcReport>("GET", "/pqc"),
+  tiers: () => call<TiersReport>("GET", "/tiers"),
   postureDiff: (from: string, to: string) => call<PostureDiff>("GET", "/posture/diff", { query: { from, to } }),
   deleteSnapshot: (id: string) => call<object>("DELETE", `/posture/${encodeURIComponent(id)}`),
 

@@ -10,6 +10,7 @@
 
 use crate::findings::{FindingDef, CATALOG};
 use ahash::AHashSet;
+use ch_model::flags;
 use ch_query::Need;
 use ch_store::Graph;
 use serde::Serialize;
@@ -50,6 +51,11 @@ pub const SOURCES: &[Source] = &[
         id: "kerberos_enc",
         label: "Kerberos encryption types",
         how: "SharpHound CE, or LDAP data. Graphs built before 1.0 need one rebuild.",
+    },
+    Source {
+        id: "tiers",
+        label: "Server and workstation tiers",
+        how: "Computers need their operating system (SharpHound or LDAP data) to be placed in Tier 1 or Tier 2. Graphs built before 1.0 need one rebuild.",
     },
     Source { id: "ntlm", label: "NTLM and SMB signing data", how: "SharpHound CE, which reads them from each computer." },
     Source { id: "entra", label: "Entra ID and Azure", how: "Collect with AzureHound." },
@@ -92,6 +98,7 @@ pub fn source_of(n: &Need) -> &'static str {
             "keyalgorithm" | "keysize" | "signaturehash" | "certselfsigned" => "ca_keys",
             "minimumkeysize" => "template_keys",
             "supportedencryptiontypes" => "kerberos_enc",
+            "tier1" | "tier2" => "tiers",
             "smbsigning" | "restrictoutboundntlm" | "webclientrunning" | "ldapsigning" | "ldapsepa" => "ntlm",
             "purdue_level" | "ot_role" => "ot",
             "enforcesmfa" | "reportonly" | "strictcontrol" => "conditional_access",
@@ -115,6 +122,8 @@ impl Present<'_> {
         match n {
             Need::Label(l) => self.labels.contains(l),
             Need::Edge(e) => self.edges.contains(e),
+            // Tier flags are set by ingest; graphs built before them have none.
+            Need::Prop(p) if p == "tier1" || p == "tier2" => self.any_flag(if p == "tier1" { flags::TIER1 } else { flags::TIER2 }),
             Need::Prop(p) => self.g.columns().may_have(p),
         }
     }
@@ -134,6 +143,7 @@ impl Present<'_> {
             "ca_keys" => ["keysize", "signaturehash", "certselfsigned"].iter().any(|p| prop(p)),
             "template_keys" => prop("minimumkeysize"),
             "kerberos_enc" => prop("supportedencryptiontypes"),
+            "tiers" => self.any_flag(flags::TIER1 | flags::TIER2),
             "ntlm" => ["restrictoutboundntlm", "smbsigning", "webclientrunning", "ldapsigning"].iter().any(|p| prop(p)),
             "entra" => label("AZTenant") || label("AZUser"),
             "conditional_access" => label("AZConditionalAccessPolicy"),
@@ -143,6 +153,10 @@ impl Present<'_> {
             "ot" => prop("purdue_level") || prop("ot_role"),
             _ => true,
         }
+    }
+
+    fn any_flag(&self, f: u32) -> bool {
+        self.g.flags_column().iter().any(|x| x & f != 0)
     }
 
     fn missing(&self, n: &Need) -> bool {

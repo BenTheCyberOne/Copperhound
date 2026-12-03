@@ -73,6 +73,14 @@ pub fn build_graph_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progr
         graph.set_flag(id, ch_model::flags::TIER0, true);
         post.tier0_added += 1;
     }
+    // Tier 1 / Tier 2 once Tier Zero is final.
+    for (id, bits) in crate::postprocess::tiers(&graph) {
+        for f in [ch_model::flags::TIER1, ch_model::flags::TIER2] {
+            if bits & f != 0 {
+                graph.set_flag(id, f, true);
+            }
+        }
+    }
     post.secs = t.elapsed().as_secs_f64();
     Ok(Built { graph, ingest: ingest_report, build, post })
 }

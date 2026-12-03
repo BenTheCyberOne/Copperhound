@@ -50,7 +50,7 @@ fn sharphound_without_sessions_or_cloud() {
     for s in ["sessions", "entra", "conditional_access", "consent", "sccm", "mssql", "ot"] {
         assert!(r.contains_key(s), "{s} missing from {r:?}");
     }
-    assert_eq!(r["sessions"], ["privileged-sessions"]);
+    assert_eq!(r["sessions"], ["privileged-sessions", "tier1-logon-tier2"]);
     assert!(r["conditional_access"].contains(&"entra-users-no-mfa"));
     assert!(r["consent"].contains(&"entra-privileged-consent"));
 }

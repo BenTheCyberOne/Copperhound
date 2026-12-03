@@ -368,18 +368,10 @@ pub fn raw_props(json: &str) -> Vec<(String, Value)> {
     }
 }
 
+/// Flag bit behind a flag-backed property key; the store's table, so
+/// filters and projections agree.
 pub fn flag_prop(key: &str) -> Option<u32> {
-    Some(match key {
-        "tier0" | "highvalue_tier0" | "istierzero" => flags::TIER0,
-        "owned" => flags::OWNED,
-        "enabled" => flags::ENABLED,
-        "admincount" => flags::ADMINCOUNT,
-        "highvalue" => flags::HIGHVALUE,
-        "unconstraineddelegation" => flags::UNCONSTRAINED_DELEGATION,
-        "dontreqpreauth" => flags::DONT_REQ_PREAUTH,
-        "hasspn" => flags::HAS_SPN,
-        _ => return None,
-    })
+    ch_store::filter::flag_key(key)
 }
 
 /// Property lookup; `key` must be lower-case.

@@ -9,6 +9,8 @@ mod ca;
 mod hybrid;
 mod ntlm;
 mod repl;
+mod tiers;
+pub use tiers::tiers;
 
 use ahash::AHashMap;
 use parking_lot::Mutex;
@@ -47,7 +49,7 @@ pub fn tier0_nodes(g: &Graph) -> Vec<u32> {
 /// Built-in groups that hold (nearly) every principal: their members are never
 /// made Tier Zero by membership, so a broad group nested into a Tier Zero group
 /// stays visible as exposure instead of turning the whole directory Tier Zero.
-fn is_broad_group(oid: &str) -> bool {
+pub(crate) fn is_broad_group(oid: &str) -> bool {
     ["-513", "-514", "-515", "S-1-5-11", "S-1-1-0", "S-1-5-32-545", "S-1-5-32-546"].iter().any(|s| oid.ends_with(s))
 }
 

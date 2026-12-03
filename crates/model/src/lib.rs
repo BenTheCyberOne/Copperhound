@@ -138,6 +138,11 @@ pub mod flags {
     pub const UNCONSTRAINED_DELEGATION: u32 = 1 << 5;
     pub const DONT_REQ_PREAUTH: u32 = 1 << 6;
     pub const HAS_SPN: u32 = 1 << 7;
+    /// Tier 1 of the AD tier model: a server, or a principal with local admin
+    /// on one (set by ingest; see `ch_ingest::postprocess::tiers`).
+    pub const TIER1: u32 = 1 << 8;
+    /// Tier 2: a workstation, or a principal with local admin on one.
+    pub const TIER2: u32 = 1 << 9;
 }
 
 /// Ids of the built-in edge kinds. Must match [`BUILTIN_EDGE_KINDS`] order.

@@ -523,6 +523,12 @@ pub fn render_html(r: &ReportInput) -> String {
         h.push_str("</tbody></table>");
     }
 
+    if let Some(pq) = crate::crypto::section(g) {
+        sec += 1;
+        let _ = write!(h, "<h2>{sec}. Post-quantum readiness</h2>");
+        h.push_str(&crate::doc::blocks_html(&pq));
+    }
+
     // Details
     let _ = write!(h, "<h2>{}. Finding details</h2>", sec + 1);
     for f in r.findings {
@@ -666,6 +672,10 @@ pub fn render_markdown(r: &ReportInput) -> String {
                 a.expires_at.as_deref().unwrap_or("never")
             );
         }
+    }
+    if let Some(pq) = crate::crypto::section(g) {
+        let _ = writeln!(m, "\n## Post-quantum readiness\n");
+        m.push_str(&crate::doc::blocks_md(&pq));
     }
     let _ = writeln!(m, "\n## Finding details");
     for f in r.findings {
@@ -998,6 +1008,11 @@ pub fn full_doc(r: &ReportInput) -> Doc {
                 })
                 .collect(),
         }));
+    }
+    if let Some(pq) = crate::crypto::section(g) {
+        sec += 1;
+        b.push(Block::Heading(format!("{sec}. Post-quantum readiness")));
+        b.extend(pq);
     }
     b.push(Block::Heading(format!("{}. Finding details", sec + 1)));
     for f in r.findings {

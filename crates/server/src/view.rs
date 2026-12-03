@@ -303,6 +303,7 @@ mod tests {
             (Method::GET, "/uploads", false),
             (Method::GET, "/sources", false),
             (Method::GET, "/posture", false),
+            (Method::GET, "/pqc", false),
             (Method::GET, "/findings/{id}/history", false),
             (Method::PUT, "/findings/{id}/acceptance", false),
             (Method::POST, "/zones", false),

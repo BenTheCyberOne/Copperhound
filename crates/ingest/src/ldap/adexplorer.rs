@@ -351,6 +351,8 @@ pub mod testing {
             | A::EnrollmentFlag
             | A::NameFlag
             | A::RaSignature
+            | A::MinimalKeySize
+            | A::SupportedEncTypes
             | A::TrustDirection
             | A::TrustType
             | A::TrustAttributes

@@ -1027,6 +1027,31 @@ export interface PlanResponse {
   excluded_zones?: string[];
 }
 
+export type PqStatus = "too_weak" | "past_disallowed" | "past_deprecated" | "expires" | "post_quantum" | "unknown";
+
+/** `GET /pqc`: CA certificate keys against the NIST IR 8547 dates. */
+export interface PqcReport {
+  /** False when CAs exist but no key data was collected (SharpHound). */
+  key_data: boolean;
+  deprecated_after: string;
+  disallowed_after: string;
+  cas: {
+    objectid: string;
+    name: string;
+    roles: string[];
+    thumbprint: string;
+    algorithm: string;
+    key_size: number;
+    parameters: string | null;
+    signature_hash: string;
+    not_after: number | null;
+    expires: string | null;
+    security_bits: number;
+    status: PqStatus;
+    status_label: string;
+  }[];
+}
+
 export interface Snapshot {
   snapshot_id: string;
   created_at: string;

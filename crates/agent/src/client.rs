@@ -39,6 +39,8 @@ impl Server {
         if token.is_empty() {
             bail!("empty token");
         }
+        // aws-lc-rs, preferring the post-quantum X25519MLKEM768 key exchange.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut b = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(600))
             .connect_timeout(Duration::from_secs(20))

@@ -86,6 +86,7 @@ import {
 } from "./notify";
 import { getSsoSettings, providers, putSsoSettings, testSso } from "./sso";
 import { placeholderPdf, renderReport } from "./report";
+import { pqcReport } from "./pqc";
 import { edgeCategory, edges, nodeCategory, NON_TRAVERSABLE, nodes, prebuiltQueries, type MockNode } from "./data";
 import { exposureReport, tier0Targets } from "./exposure";
 import { getNode, inAdj, outAdj, publicNode, resultFrom, shortestPath } from "./graph";
@@ -544,6 +545,7 @@ function routeV12(
     }
   }
   if (method === "GET" && p === "/posture") return ok(posture());
+  if (method === "GET" && p === "/pqc") return ok(pqcReport());
   if (method === "GET" && p === "/posture/diff") {
     const d = postureDiff(str("from") ?? "", str("to") ?? "");
     return d ? ok(d) : fail(404, "snapshot not found");

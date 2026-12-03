@@ -335,7 +335,7 @@ pub struct Created {
 }
 
 fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    crate::tls::http_client()
         .timeout(HTTP_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("CopperHound/", env!("CARGO_PKG_VERSION")))

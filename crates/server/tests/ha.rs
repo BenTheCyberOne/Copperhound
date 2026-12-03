@@ -38,7 +38,7 @@ async fn standby_serves_health_then_takes_over() {
     let d2 = d.clone();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let standby = tokio::spawn(async move { ch_server::ha::acquire_or_wait(&d2, addr, async { let _ = stop_rx.await; }).await });
-    let http = reqwest::Client::new();
+    let http = ch_server::tls::http_client().build().unwrap();
     let mut health = None;
     for _ in 0..50 {
         if let Ok(r) = http.get(format!("http://{addr}/api/v1/health")).send().await {

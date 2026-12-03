@@ -503,7 +503,7 @@ pub struct Sso {
 }
 
 fn http_client(ca_file: Option<&str>) -> Result<reqwest::Client> {
-    let mut b = reqwest::Client::builder()
+    let mut b = crate::tls::http_client()
         .timeout(Duration::from_secs(10))
         .connect_timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
@@ -1275,7 +1275,7 @@ mod tests {
     }
 
     fn sso(c: SsoConfig) -> Sso {
-        Sso::from_parts(PathBuf::new(), c, AHashMap::new(), None, false, reqwest::Client::new())
+        Sso::from_parts(PathBuf::new(), c, AHashMap::new(), None, false, crate::tls::http_client().build().expect("http client"))
     }
 
     fn g(v: &[&str]) -> Vec<String> {
@@ -1443,7 +1443,7 @@ mod tests {
         auth.update("carol", None, None, Some(true)).unwrap();
         assert!(s.password_login_allowed(&auth, &admin));
         auth.update("carol", None, None, Some(false)).unwrap();
-        let s = Sso::from_parts(PathBuf::new(), c, AHashMap::new(), None, true, reqwest::Client::new());
+        let s = Sso::from_parts(PathBuf::new(), c, AHashMap::new(), None, true, crate::tls::http_client().build().expect("http client"));
         assert!(s.password_login_allowed(&auth, &admin), "COPPERHOUND_SSO_BREAK_GLASS");
         let carol = auth.get("carol").unwrap();
         assert!(!s.password_login_allowed(&auth, &carol), "SSO accounts never use passwords");

@@ -481,7 +481,7 @@ struct SendError {
 }
 
 fn client() -> Result<reqwest::Client, SendError> {
-    reqwest::Client::builder()
+    crate::tls::http_client()
         .timeout(HTTP_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -726,7 +726,7 @@ mod tests {
     /// Delivery errors are stored where analysts read them: no webhook URL.
     #[tokio::test]
     async fn request_errors_hide_the_url() {
-        let e = reqwest::Client::new().post("http://127.0.0.1:1/services/T000/B000/SECRETTOKEN").send().await.unwrap_err();
+        let e = crate::tls::http_client().build().expect("http client").post("http://127.0.0.1:1/services/T000/B000/SECRETTOKEN").send().await.unwrap_err();
         assert!(format!("{e}").contains("SECRETTOKEN"), "reqwest includes the URL by default");
         let msg = request_error(e);
         assert!(!msg.contains("SECRETTOKEN") && !msg.contains("/services/"), "{msg}");

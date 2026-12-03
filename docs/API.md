@@ -248,7 +248,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET, POST | `/tickets` | viewer, analyst | [Hand-off](#remediation-hand-off-commands-and-tickets) |
 | GET, PUT | `/tickets/targets` | viewer, admin | [Hand-off](#remediation-hand-off-commands-and-tickets) |
 | POST | `/tickets/targets/{id}/test` | admin | [Hand-off](#remediation-hand-off-commands-and-tickets) |
-| GET | `/posture`, `/posture/diff` | viewer | [Posture](#posture) |
+| GET | `/posture`, `/posture/diff`, `/pqc` | viewer | [Posture](#posture) |
 | DELETE | `/posture/{snapshot_id}` | admin | [Posture](#posture) |
 | GET | `/quality` | viewer | [Data quality](#data-quality) |
 | GET | `/report` | viewer | [Reports](#reports) |
@@ -884,6 +884,13 @@ names also resolve), up to 200 per call.
   where `ItemLabel = {"key": "...", "label": "ALICE@CORP -[AdminTo]-> WS1.CORP"}` (up to 200 per side). Only
   findings with changes are listed.
 - `DELETE /posture/{snapshot_id}` (admin) removes a history entry.
+- `GET /pqc` → post-quantum readiness of the certification authorities (not for environment-scoped users;
+  `409` before a graph is loaded):
+  `{"key_data": bool, "deprecated_after": "2030-12-31", "disallowed_after": "2035-12-31", "cas": [{"objectid","name","roles":["EnterpriseCA","AIACA"],"thumbprint","algorithm","key_size","parameters","signature_hash","not_after","expires":"YYYY-MM-DD","security_bits","status","status_label"}]}`.
+  `status` is `too_weak` (under 112-bit security), `past_disallowed` (valid after 2035), `past_deprecated`
+  (a 112-bit key such as RSA-2048 valid after 2030), `expires` (before its deadline), `post_quantum` (ML-DSA,
+  SLH-DSA) or `unknown`; dates per NIST IR 8547. One entry per certificate, worst first. `key_data` is
+  false when the graph has CAs but no key data (SharpHound input).
 
 ### Data quality
 

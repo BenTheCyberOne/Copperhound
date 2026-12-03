@@ -8,6 +8,16 @@ Notable changes to CopperHound. The format follows
 
 ### Added
 
+- **Post-quantum TLS**: all TLS, in and out (HTTPS, SSO, webhooks, SMTP, LDAPS, SIEM, the agent),
+  now prefers the hybrid X25519MLKEM768 key exchange, with classical fallback. rustls now uses the
+  aws-lc-rs provider instead of ring.
+- **Post-quantum readiness**: CA certificates with their key, signature hash and expiry, checked
+  against the NIST IR 8547 dates (112-bit keys such as RSA-2048 deprecated after 2030, all RSA and
+  ECC disallowed after 2035). On the Posture page, in the full report and at `GET /api/v1/pqc`.
+- **Weak-crypto findings**: CA keys under 2048 bits, subordinate CA certificates signed with SHA-1 or
+  MD5, published templates allowing RSA keys under 2048 bits, and enabled accounts limited to RC4 or
+  DES Kerberos. LDAP input (built-in collector, LDIF, AD Explorer) now records CA key and validity
+  data, template minimum key sizes and `supportedencryptiontypes` (in SharpHound's format).
 - **PDF reports and an executive summary**: the full report is now also a PDF, and a new one-to-two-page
   executive summary (grade and why, change since the last snapshot, new and resolved findings, biggest risks,
   first fixes) comes as PDF, HTML or Markdown. Reports page, `GET /report?format=pdf&kind=executive`,

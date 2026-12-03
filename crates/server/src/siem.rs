@@ -1025,7 +1025,7 @@ fn roots(d: &Dest) -> Result<rustls::RootCertStore, String> {
 }
 
 fn http_client(d: &Dest) -> Result<reqwest::Client, SendError> {
-    let mut b = reqwest::Client::builder()
+    let mut b = crate::tls::http_client()
         .timeout(HTTP_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -1082,7 +1082,7 @@ async fn send_syslog(d: &Dest, events: &[Event]) -> Result<(), SendError> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&addr)).await.map_err(|_| SendError::new(format!("{addr}: connect timed out")))?.map_err(io)?;
     let write = async {
         if d.transport == Transport::Tls {
-            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
                 .with_safe_default_protocol_versions()
                 .map_err(|e| SendError::new(e.to_string()))?
                 .with_root_certificates(roots(d).map_err(SendError::new)?)

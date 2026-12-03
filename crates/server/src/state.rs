@@ -286,6 +286,7 @@ impl AppState {
     }
 
     pub fn new(data_dir: PathBuf, web_dir: Option<PathBuf>) -> Result<(Arc<AppState>, Option<String>)> {
+        crate::tls::install_provider();
         for d in [data_dir.clone(), data_dir.join("uploads"), data_dir.join("graphs")] {
             std::fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
         }

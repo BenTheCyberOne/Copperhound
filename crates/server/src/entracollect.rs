@@ -141,7 +141,7 @@ fn graph_error(status: reqwest::StatusCode, body: &str, what: &str) -> anyhow::E
 
 impl GraphClient {
     pub async fn sign_in(t: &Target) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http_client()
             .timeout(Duration::from_secs(120))
             .user_agent(concat!("CopperHound/", env!("CARGO_PKG_VERSION")))
             .build()?;

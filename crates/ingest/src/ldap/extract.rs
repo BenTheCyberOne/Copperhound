@@ -457,6 +457,18 @@ const OID_SMARTCARD: &str = "1.3.6.1.4.1.311.20.2.2";
 const OID_ANY: &str = "2.5.29.37.0";
 
 /// SharpHound `ReadCertTemplateProperties` derived booleans and lists.
+/// `msDS-SupportedEncryptionTypes` as the names SharpHound uses.
+fn encryption_types(v: i64) -> Vec<&'static str> {
+    if v == 0 {
+        return vec!["Not defined"];
+    }
+    [(0x1, "DES-CBC-CRC"), (0x2, "DES-CBC-MD5"), (0x4, "RC4-HMAC-MD5"), (0x8, "AES128-CTS-HMAC-SHA1-96"), (0x10, "AES256-CTS-HMAC-SHA1-96")]
+        .into_iter()
+        .filter(|(bit, _)| v & bit != 0)
+        .map(|(_, n)| n)
+        .collect()
+}
+
 fn template_props(e: &Entry, p: &mut Props) {
     let strs = |a: A| -> Vec<String> { e.texts(a).map(str::to_string).collect() };
     let schema = e.int(A::SchemaVersion);
@@ -513,9 +525,32 @@ fn template_props(e: &Entry, p: &mut Props) {
             })
             .collect()
     } else {
-        raw
+        raw.clone()
     };
     p.put("applicationpolicies", app_pols);
+    if let Some(v) = e.int(A::MinimalKeySize) {
+        p.put("minimumkeysize", v);
+    }
+    // Key algorithm: v3+ templates name it (`msPKI-Asymmetric-Algorithm`),
+    // older ones only through their CSPs.
+    let named = raw.iter().find_map(|v| {
+        let parts: Vec<&str> = v.split('`').collect();
+        parts
+            .chunks(3)
+            .find(|t| t.len() == 3 && t[0].eq_ignore_ascii_case("msPKI-Asymmetric-Algorithm"))
+            .map(|t| t[2].to_ascii_uppercase())
+    });
+    let csps = strs(A::DefaultCsps).join(" ").to_ascii_uppercase();
+    let alg = match named.as_deref() {
+        Some(a) if a.starts_with("ECDH") || a.starts_with("ECDSA") => "ECC",
+        Some("RSA") => "RSA",
+        Some(_) => "",
+        None if csps.contains("ECDSA") || csps.contains("ECDH") => "ECC",
+        None => "RSA",
+    };
+    if !alg.is_empty() {
+        p.put("keyalgorithm", alg);
+    }
     p.put("issuancepolicies", strs(A::RaPolicies));
     let effective = if schema.unwrap_or(0) == 1 && !ekus.is_empty() { ekus } else { app };
     let any = |oids: &[&str]| effective.is_empty() || effective.iter().any(|e| oids.contains(&e.as_str()));
@@ -778,6 +813,9 @@ impl X<'_, '_, '_> {
                 }
             }
             p.put("serviceprincipalnames", &spns);
+            if let Some(v) = e.int(A::SupportedEncTypes) {
+                p.put("supportedencryptiontypes", encryption_types(v));
+            }
             p.put("sidhistory", &sid_history);
             p.put("allowedtodelegate", &delegate_to);
         }
@@ -853,6 +891,22 @@ impl X<'_, '_, '_> {
                     p.put("certthumbprint", &chain[0]);
                     p.put("certname", &chain[0]);
                     p.put("certchain", chain);
+                }
+                if let Some(der) = e.first(A::CaCertificate) {
+                    if let Some(k) = cert::key_info(der) {
+                        p.put("keyalgorithm", &k.algorithm);
+                        if k.bits > 0 {
+                            p.put("keysize", k.bits);
+                        }
+                        if let Some(v) = &k.parameters {
+                            p.put("keyparameters", v);
+                        }
+                        p.put("signaturealgorithm", &k.signature);
+                        p.put("signaturehash", &k.signature_hash);
+                        p.put("certnotbefore", k.not_before);
+                        p.put("certnotafter", k.not_after);
+                    }
+                    p.put("certselfsigned", cert::issuer_subject(der).is_some_and(|(i, s)| i == s));
                 }
                 p.put("hasbasicconstraints", false);
                 p.put("basicconstraintpathlength", 0);

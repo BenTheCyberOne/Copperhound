@@ -51,6 +51,15 @@ membership, `Contains`, ACL edges (`GenericAll`, `GenericWrite`, `WriteDacl`,
 thumbprints and chains rebuilt from `cACertificate`, NTAuth store, issuance
 policies) so the ADCS escalation passes run unchanged.
 
+On top of SharpHound's properties, LDAP input also records crypto facts used by
+the weak-crypto findings and the post-quantum readiness section:
+
+| Object | Properties |
+|---|---|
+| Enterprise / root / AIA CA (from `cACertificate`) | `keyalgorithm` (`RSA`, `ECDSA`, `EdDSA`, `ML-DSA`, …), `keysize` (bits; ML-DSA parameter set), `keyparameters` (curve or parameter set), `signaturealgorithm`, `signaturehash`, `certnotbefore` / `certnotafter` (Unix seconds), `certselfsigned` |
+| Certificate template | `minimumkeysize` (`msPKI-Minimal-Key-Size`), `keyalgorithm` (`RSA` or `ECC`, from `msPKI-Asymmetric-Algorithm` or the CSPs) |
+| User, computer | `supportedencryptiontypes` (`msDS-SupportedEncryptionTypes`, in SharpHound's format: `RC4-HMAC-MD5`, `AES256-CTS-HMAC-SHA1-96`, …, `Not defined` for 0) |
+
 Recommended collection (OpenLDAP `ldapsearch`; one file per naming context,
 paged, with the SD-flags control so non-admins receive owner + DACL):
 

@@ -182,18 +182,10 @@ const DOC_CSS: &str = ".kpi .delta{display:block;font-size:12px;margin-top:2px}.
 ol.steps{padding-left:22px}ol.steps li{margin:6px 0}.foot{margin-top:28px;font-size:12px}";
 
 /// Self-contained HTML (no scripts, no remote loads).
-pub fn to_html(d: &Doc) -> String {
-    let mut h = String::with_capacity(32 << 10);
-    let _ = write!(
-        h,
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">\
-         <title>{}</title><style>{}{DOC_CSS}</style></head><body><main>",
-        esc(&d.title),
-        crate::report::CSS
-    );
-    let _ = write!(h, "<h1>{}</h1><p class=\"muted\">{}</p>", esc(&d.title), esc(&d.subtitle));
-    for b in &d.blocks {
+/// Blocks without the page around them (for embedding in another document).
+pub(crate) fn blocks_html(blocks: &[Block]) -> String {
+    let mut h = String::with_capacity(16 << 10);
+    for b in blocks {
         match b {
             Block::Heading(t) => {
                 let _ = write!(h, "<h2>{}</h2>", esc(t));
@@ -273,6 +265,21 @@ pub fn to_html(d: &Doc) -> String {
             }
         }
     }
+    h
+}
+
+pub fn to_html(d: &Doc) -> String {
+    let mut h = String::with_capacity(32 << 10);
+    let _ = write!(
+        h,
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">\
+         <title>{}</title><style>{}{DOC_CSS}</style></head><body><main>",
+        esc(&d.title),
+        crate::report::CSS
+    );
+    let _ = write!(h, "<h1>{}</h1><p class=\"muted\">{}</p>", esc(&d.title), esc(&d.subtitle));
+    h.push_str(&blocks_html(&d.blocks));
     if let Some(f) = &d.footnote {
         let _ = write!(h, "<p class=\"muted foot\">{}</p>", esc(f));
     }
@@ -305,10 +312,10 @@ fn spans_md(spans: &[Span]) -> String {
     m
 }
 
-pub fn to_markdown(d: &Doc) -> String {
-    let mut m = String::new();
-    let _ = writeln!(m, "# {}\n\n_{}_\n", md(&d.title), md(&d.subtitle));
-    for b in &d.blocks {
+/// Blocks without the page around them (for embedding in another document).
+pub(crate) fn blocks_md(blocks: &[Block]) -> String {
+    let mut m = String::with_capacity(8 << 10);
+    for b in blocks {
         match b {
             Block::Heading(t) => {
                 let _ = writeln!(m, "## {}\n", md(t));
@@ -380,6 +387,13 @@ pub fn to_markdown(d: &Doc) -> String {
             }
         }
     }
+    m
+}
+
+pub fn to_markdown(d: &Doc) -> String {
+    let mut m = String::new();
+    let _ = writeln!(m, "# {}\n\n_{}_\n", md(&d.title), md(&d.subtitle));
+    m.push_str(&blocks_md(&d.blocks));
     if let Some(f) = &d.footnote {
         let _ = writeln!(m, "_{}_", md(f));
     }

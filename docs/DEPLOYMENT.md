@@ -114,6 +114,12 @@ CopperHound can terminate TLS itself with rustls, no proxy needed.
 are picked up within 30 s. With TLS on, responses carry HSTS and generated URLs
 (SSO redirect, SAML ACS) use `https`. SAML sign-in requires HTTPS.
 
+**Post-quantum key exchange.** Every TLS connection CopperHound makes or accepts (HTTPS, OIDC,
+webhooks and chat, SMTP, LDAPS, SIEM, the agent) prefers the hybrid X25519MLKEM768 key exchange,
+so recorded traffic can't be decrypted later with a quantum computer. Peers that don't support it
+fall back to X25519 or P-256 automatically. Certificates are still RSA or ECDSA: that is up to
+your CA.
+
 ## Single sign-on (OpenID Connect)
 
 CopperHound signs users in through any OIDC provider (Entra ID, Okta, Keycloak,

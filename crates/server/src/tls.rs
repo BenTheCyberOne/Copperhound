@@ -1,4 +1,5 @@
-//! Built-in HTTPS (rustls, ring backend).
+//! Built-in HTTPS (rustls with aws-lc-rs; hybrid post-quantum key exchange
+//! X25519MLKEM768 preferred, classical groups as fallback).
 //!
 //! * `COPPERHOUND_TLS_CERT` + `COPPERHOUND_TLS_KEY`: PEM certificate chain and
 //!   private key. They are re-read when their modification time changes
@@ -19,6 +20,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio_rustls::TlsAcceptor;
+
+/// Make aws-lc-rs (post-quantum key exchange preferred) the process-wide
+/// rustls provider, which reqwest, ldap3 and lettre build on. Idempotent.
+pub fn install_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
+
+/// A reqwest client builder on the post-quantum provider. Use this, not
+/// `reqwest::Client::builder()`, which panics without an installed provider.
+pub fn http_client() -> reqwest::ClientBuilder {
+    install_provider();
+    reqwest::Client::builder()
+}
 
 #[derive(Debug, Clone)]
 pub struct TlsFiles {
@@ -78,7 +95,7 @@ fn load(files: &TlsFiles) -> Result<Arc<ServerConfig>> {
         bail!("no certificate in {}", files.cert.display());
     }
     let key = PrivateKeyDer::from_pem_file(&files.key).with_context(|| format!("reading the private key {}", files.key.display()))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()

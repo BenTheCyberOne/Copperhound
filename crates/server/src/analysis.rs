@@ -943,6 +943,39 @@ pub async fn posture(State(st): St) -> Json<Value> {
     Json(serde_json::to_value(history).unwrap_or(Value::Null))
 }
 
+/// `GET /pqc` — post-quantum readiness of the certification authorities
+/// (forest-wide; not available to environment-scoped users).
+pub async fn pqc(State(st): St) -> Result<Json<Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let guard = st.graph.read_recursive();
+        let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
+        let g = &l.graph;
+        let inv = ch_analysis::crypto::ca_inventory(g);
+        let cas: Vec<Value> = inv
+            .iter()
+            .flatten()
+            .map(|c| {
+                let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("node");
+                    o.insert("objectid".into(), json!(g.oid(c.node)));
+                    o.insert("status_label".into(), json!(c.status.label()));
+                    o.insert("expires".into(), json!(c.not_after.map(ch_analysis::crypto::date)));
+                }
+                v
+            })
+            .collect();
+        Ok(Json(json!({
+            "key_data": inv.is_some(),
+            "cas": cas,
+            "deprecated_after": "2030-12-31",
+            "disallowed_after": "2035-12-31",
+        })))
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
 #[derive(Deserialize)]
 pub struct DiffQ {
     from: String,

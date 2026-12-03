@@ -157,7 +157,7 @@ pub fn offers_ntlm(status: u16, www_authenticate: &[String]) -> bool {
 
 pub async fn http_enrollment(host: &str) -> Option<Vec<String>> {
     let url = format!("http://{host}/certsrv/");
-    let client = reqwest::Client::builder().timeout(TIMEOUT).redirect(reqwest::redirect::Policy::none()).build().ok()?;
+    let client = crate::tls::http_client().timeout(TIMEOUT).redirect(reqwest::redirect::Policy::none()).build().ok()?;
     let resp = match client.get(&url).send().await {
         Ok(r) => r,
         // Nothing listening on HTTP: no vulnerable HTTP endpoint.

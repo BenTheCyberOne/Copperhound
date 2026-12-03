@@ -189,6 +189,7 @@ async fn connect(t: &Target) -> anyhow::Result<ldap3::Ldap> {
     if t.insecure_skip_verify {
         settings = settings.set_no_tls_verify(true);
     }
+    crate::tls::install_provider();
     let (conn, mut ldap) = LdapConnAsync::with_settings(settings, url).await?;
     ldap3::drive!(conn);
     ldap.with_timeout(Duration::from_secs(60)).simple_bind(t.bind_dn.trim(), &t.password).await?.success().map_err(|e| anyhow::anyhow!("bind failed: {e}"))?;

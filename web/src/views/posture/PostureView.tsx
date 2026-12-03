@@ -10,6 +10,7 @@ import { useCatalog } from "../../state/CatalogContext";
 import { useSession } from "../../state/SessionContext";
 import { SEVERITY_LABEL } from "../findings/findingParts";
 import { PostureDiffView } from "./PostureDiffView";
+import { PqcCard } from "./PqcCard";
 import { pctText } from "../../util/format";
 
 const fmt = new Intl.NumberFormat();
@@ -167,6 +168,7 @@ export function PostureView({ route }: { route: Route }) {
           {from && to && <PostureDiffView from={from} to={to} />}
         </>
       )}
+      <PqcCard />
     </div>
   );
 }

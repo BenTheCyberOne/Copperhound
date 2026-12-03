@@ -9,6 +9,7 @@ import { useApp } from "../../state/AppContext";
 import { useSession } from "../../state/SessionContext";
 import { when } from "../../util/format";
 import { BackupPanel } from "./BackupPanel";
+import { ExtensionsPanel } from "./ExtensionsPanel";
 import { KindStylesPanel } from "./KindStylesPanel";
 import { NetworkPanel } from "./NetworkPanel";
 import { PathCostsPanel } from "./PathCostsPanel";
@@ -424,6 +425,7 @@ export function ServerSettingsView() {
             <RetentionPanel data={data} onSaved={setData} />
             <WatchStatusPanel data={data} />
             <BackupPanel />
+            <ExtensionsPanel />
             <KindStylesPanel />
             <PathCostsPanel />
             <NetworkPanel />

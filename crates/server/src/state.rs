@@ -181,6 +181,8 @@ pub struct AppState {
     pub siem: Arc<crate::siem::Siem>,
     /// An agent upload arrived while an ingest ran: ingest again afterwards.
     pub ingest_rerun: std::sync::atomic::AtomicBool,
+    /// Serialises changes to `extensions.json` (and the kind styles they set).
+    pub extensions_lock: Mutex<()>,
     /// Environment views by environment set ([`crate::view`]).
     pub views: crate::view::Views,
     /// Bumped when the loaded graph's flags change, retiring every view.
@@ -331,6 +333,7 @@ impl AppState {
             notify: crate::notify::NotifyState::load(&data_dir_notify),
             siem,
             ingest_rerun: std::sync::atomic::AtomicBool::new(false),
+            extensions_lock: Mutex::new(()),
             views: Default::default(),
             view_epoch: AtomicU64::new(0),
             view_seq: std::sync::atomic::AtomicU32::new(0),
@@ -359,6 +362,7 @@ impl AppState {
             }
         }
         marks.apply(&mut g);
+        crate::extensions::apply(self, &mut g);
         *self.ingest_tier0.write() = base;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let old = self.graph.write().replace(Loaded::new(g, dir.clone(), generation));

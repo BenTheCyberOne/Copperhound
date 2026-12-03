@@ -283,7 +283,9 @@ CE uses:
   the `source_kind` are kept in the node's `kinds` property.
 - Edge kinds that are not built in become custom, traversable kinds, so paths
   cross between systems (an AD user → their GitHub account → a repository that
-  deploys to the domain). Edge properties are not stored.
+  deploys to the domain). A collector's schema file can mark some of them as
+  not traversable (see [SCCM_MSSQL.md](SCCM_MSSQL.md#schema-files)). Edge
+  properties are not stored.
 - Edge ends match by object id (default) or by `"match_by": "name"`, optionally
   restricted to a kind; a name that matches no node or several nodes drops the
   edge (counted as `name_edges_unresolved` in the ingest report).
@@ -293,6 +295,11 @@ CE uses:
   a new node without one is named by its id.
 - OT asset inventories use this format to add Purdue levels, controllers and
   `CanProgram` edges: see [OT.md](OT.md).
+- SCCM and SQL Server collectors' output is understood natively (built-in edge
+  kinds, findings): see [SCCM_MSSQL.md](SCCM_MSSQL.md).
+- An extension schema file (`{"schema": …, "node_kinds": …,
+  "relationship_kinds": …}`) uploaded with the data is installed, not ingested
+  (listed as `extension_schemas` in the ingest report).
 
 ## Importing multiple dumps
 

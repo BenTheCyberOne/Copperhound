@@ -59,6 +59,8 @@ time) to see posture history and change alerts at work.
 - SharpHound CE / legacy and bloodhound-python JSON or zips, AzureHound JSON,
   ldapdomaindump output, LDIF exports (`ldapsearch`, `ldifde`, gzipped), Sysinternals AD
   Explorer snapshots (`.dat`) and OpenGraph JSON for custom node and edge kinds.
+- SCCM and SQL Server collector output (OpenGraph): upload all of it, schema files
+  included, with your AD data. See [SCCM_MSSQL.md](SCCM_MSSQL.md).
 - Logon data for sessions, when SharpHound cannot collect them: the output of
   `scripts/Export-CopperHoundLogons.ps1` (Security event 4624) or a Defender XDR
   `DeviceLogonEvents` export (CSV or JSON). Click a `HasSession` edge to see when
@@ -166,8 +168,8 @@ stays fast on very large graphs. Pick one of the **Examples** to start.
 
 ![Findings](screenshots/findings.png)
 
-**Findings** lists detected misconfigurations: 42 types across AD, ADCS,
-Entra ID, hybrid and OT. Each row shows its severity, MITRE ATT&CK techniques and **exposure
+**Findings** lists detected misconfigurations: 66 types across AD, ADCS,
+Entra ID, hybrid, OT, SCCM and SQL Server. Each row shows its severity, MITRE ATT&CK techniques and **exposure
 impact**: how many principals lose their path to Tier Zero if you fix it, measured by
 re-running the analysis without those edges.
 
@@ -257,7 +259,7 @@ It is also available from the CLI (`copperhound report`, with `--zone` for zones
 | **Collectors** | Built-in LDAP collection targets and upload-only collector clients |
 | **Notifications** | Channels (webhook, Slack, Teams, SMTP), scheduled reports, alert rules, ticketing targets, SIEM export |
 | **Audit log** | Every change, who made it and when |
-| **Server** | Watch folder, analysis and merge settings, data retention, node kind styles, backup and restore |
+| **Server** | Watch folder, analysis and merge settings, data retention, collector extensions, node kind styles, backup and restore |
 
 Database management (clearing data) is on the **Data** page for admins.
 

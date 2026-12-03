@@ -25,8 +25,8 @@ export function KindStylesPanel() {
   if (!styles) return null;
   const present = nodeKinds.filter((k) => k.count > 0).map((k) => k.name);
   const kinds = [...new Set([...present, ...Object.keys(styles)])].sort((a, b) => {
-    const ca = nodeKinds.find((k) => k.name === a)?.category === "Custom" ? 0 : 1;
-    const cb = nodeKinds.find((k) => k.name === b)?.category === "Custom" ? 0 : 1;
+    const ca = nodeKinds.find((k) => k.name === a)?.custom ? 0 : 1;
+    const cb = nodeKinds.find((k) => k.name === b)?.custom ? 0 : 1;
     return ca - cb || a.localeCompare(b);
   });
   const set = (k: string, patch: Partial<KindStyle>) => setStyles((s) => ({ ...(s ?? {}), [k]: { ...(s?.[k] ?? {}), ...patch } }));

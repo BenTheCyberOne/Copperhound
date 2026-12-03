@@ -86,10 +86,13 @@ export function fallbackNodeCategory(kind: string): Category {
   if ((AD_KINDS as readonly string[]).includes(kind)) return "Active Directory";
   if ((ADCS_KINDS as readonly string[]).includes(kind)) return "ADCS";
   if ((AZURE_KINDS as readonly string[]).includes(kind)) return "Azure";
+  if (kind.startsWith("SCCM_")) return "SCCM";
+  if (kind.startsWith("MSSQL_")) return "MSSQL";
   return kind === "Unknown" ? "Other" : "Custom";
 }
 
 /** Short label used in kind badges. */
 export function kindShort(kind: string): string {
+  if (/^(SCCM|MSSQL)_/.test(kind)) return kind.replace("_", " ");
   return kind.startsWith("AZ") ? `AZ ${kind.slice(2)}` : kind;
 }

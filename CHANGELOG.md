@@ -8,6 +8,14 @@ Notable changes to CopperHound. The format follows
 
 ### Added
 
+- **SCCM and SQL Server**: the OpenGraph output of SCCM and SQL Server collectors is understood natively.
+  Their 61 relationship kinds are built in, with help text, attack-path costs and their own categories, and
+  10 new findings cover SCCM admins who can deploy to Tier Zero, NTLM relay to SCCM and SQL Server, network
+  access and other stored accounts, SQL Server on Tier Zero hosts, sysadmin linked servers, TRUSTWORTHY
+  databases and SQL service accounts with passwords. See docs/SCCM_MSSQL.md.
+- **Collector extension schemas** (Admin → Server → Collector extensions, `PUT /api/v1/extensions`, or
+  BloodHound's `PUT /api/v2/extensions`): a collector's schema file decides which of its relationships are
+  attack paths and colours its kinds. Schema files uploaded with the data are installed automatically.
 - **SIEM export** (Admin → Notifications → SIEM): the audit log, change alerts, posture snapshots and finding
   status as one event stream, to syslog (RFC 5424, CEF or JSON, over TLS, TCP or UDP), Splunk HEC,
   Microsoft Sentinel (Logs Ingestion API) or any HTTP endpoint, with per-destination filters. Events queue on

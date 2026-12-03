@@ -282,7 +282,7 @@ export interface SavedQuery {
   updated_at: string;
 }
 
-export const KIND_CATEGORIES = ["Active Directory", "ADCS", "Azure", "Hybrid", "OT", "Custom", "Other"] as const;
+export const KIND_CATEGORIES = ["Active Directory", "ADCS", "Azure", "Hybrid", "OT", "SCCM", "MSSQL", "Custom", "Other"] as const;
 export type KindCategory = (typeof KIND_CATEGORIES)[number];
 
 /** Curated help for derived / hybrid / trust edge kinds (GET /edge-kinds, v1.4). */
@@ -327,6 +327,24 @@ export interface NodeKindInfo {
   name: string;
   category: KindCategory;
   count: number;
+  /** A custom (OpenGraph) kind. */
+  custom?: boolean;
+}
+
+/** An installed OpenGraph extension schema (GET /extensions). */
+export interface ExtensionSummary {
+  name: string;
+  display_name: string;
+  version: string;
+  installed_at: string;
+  source: "api" | "upload";
+  node_kinds: number;
+  relationship_kinds: number;
+  /** Relationship kinds the schema makes attack paths, and ones it does not. */
+  traversable: number;
+  not_traversable: number;
+  /** AD / Entra kinds whose traversability CopperHound keeps. */
+  ignored: string[];
 }
 
 /** Shared style of a node kind (GET /kind-styles). */

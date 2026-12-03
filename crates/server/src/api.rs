@@ -39,6 +39,10 @@ impl ApiError {
     pub fn no_graph() -> Self {
         Self::new(StatusCode::CONFLICT, "no graph loaded yet — upload collector data and run an ingest")
     }
+    /// The `error` text (or the whole body).
+    pub fn message(&self) -> String {
+        self.1.get("error").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| self.1.to_string())
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -227,7 +231,7 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Role {
     if p.starts_with("/tickets/targets") && method != Method::GET {
         return Role::Admin;
     }
-    if (p == "/kind-styles" || p.ends_with("/custom-nodes")) && method != Method::GET {
+    if (p == "/kind-styles" || p.ends_with("/custom-nodes") || p.starts_with("/extensions") || p.ends_with("/extensions")) && method != Method::GET {
         return Role::Admin;
     }
     if p == "/network" && method != Method::GET {
@@ -478,13 +482,15 @@ pub async fn edge_kinds(State(st): St, axum::Extension(who): axum::Extension<cra
         }
     };
     let count = |n: &str| counts.iter().find(|(k, _)| k == n).map(|c| c.1).unwrap_or(0);
+    let described = crate::extensions::descriptions(&crate::extensions::load(&st));
     Json(Value::Array(
         names
             .into_iter()
             .zip(trav)
             .map(|(n, t)| {
                 let help = ch_model::edge_help(&n)
-                    .map(|h| json!({"description": h.description, "abuse": h.abuse, "remediation": h.remediation}));
+                    .map(|h| json!({"description": h.description, "abuse": h.abuse, "remediation": h.remediation}))
+                    .or_else(|| described.get(&n).map(|d| json!({"description": d, "abuse": "", "remediation": ""})));
                 let composite = ch_ingest::postprocess::explain::is_composite(&n);
                 json!({"name": n, "traversable": t, "category": ch_model::edge_category(&n), "count": count(&n), "help": help, "composite": composite})
             })
@@ -502,7 +508,7 @@ pub async fn node_kinds(State(st): St, axum::Extension(who): axum::Extension<cra
         .iter()
         .map(|k| json!({"name": k.as_str(), "category": ch_model::node_category(*k), "count": count(k.as_str())}))
         .collect();
-    out.extend(custom.iter().map(|k| json!({"name": k, "category": "Custom", "count": count(k), "custom": true})));
+    out.extend(custom.iter().map(|k| json!({"name": k, "category": ch_model::custom_node_category(k), "count": count(k), "custom": true})));
     Json(Value::Array(out))
 }
 
@@ -1392,6 +1398,8 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
     let result = (|| -> anyhow::Result<Value> {
         let opts = st.settings.lock().ingest.options();
         let built = ch_ingest::build_graph_with_progress(&[st.uploads_dir()], &opts, &progress)?;
+        // Extension schemas among the uploads apply to this graph already.
+        let schema_notes = crate::extensions::install_uploaded(&st, &built.ingest.extension_schemas);
         progress("writing", 88);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1419,6 +1427,7 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
             "superseded_objects": built.ingest.superseded_objects,
             "superseded_edges": built.ingest.superseded_edges,
             "sources": built.ingest.sources.len(),
+            "extension_schemas": schema_notes,
             "seconds": t.elapsed().as_secs_f64(),
         }))
     })();

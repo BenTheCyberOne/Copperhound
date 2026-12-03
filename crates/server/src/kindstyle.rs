@@ -39,7 +39,7 @@ pub fn load(st: &AppState) -> Styles {
     load_json(&path(st))
 }
 
-fn valid_color(c: &str) -> bool {
+pub(crate) fn valid_color(c: &str) -> bool {
     c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit())
 }
 

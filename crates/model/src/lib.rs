@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 mod fix;
 mod help;
+mod help_sccm;
 pub use fix::{fix_command, FixEnd};
 pub use help::{edge_help, EdgeHelp};
 
@@ -318,6 +319,69 @@ pub const BUILTIN_EDGE_KINDS: &[(&str, bool)] = &[
     ("AZDelegatedGrant", false),
     ("AZGrantTo", false),
     ("AZConsentFor", false),
+    // ---- SCCM (docs/SCCM_MSSQL.md); supplied as OpenGraph by SCCM collectors ----
+    ("SCCM_AdminsReplicatedTo", true),
+    ("SCCM_AllPermissions", true),
+    ("SCCM_ApplicationAdministrator", true),
+    ("SCCM_ApplicationAuthor", false),
+    ("SCCM_AssignAllPermissions", true),
+    ("SCCM_CoerceAndRelayToAdminService", true),
+    ("SCCM_CoerceAndRelayToSMB", true),
+    ("SCCM_ComplianceSettingsManager", true),
+    ("SCCM_Contains", true),
+    ("SCCM_FullAdministrator", true),
+    ("SCCM_HasADLastLogonUser", true),
+    ("SCCM_HasClient", true),
+    ("SCCM_HasCurrentUser", true),
+    ("SCCM_HasMember", false),
+    ("SCCM_HasNetworkAccessAccount", true),
+    ("SCCM_HasPrimaryUser", true),
+    ("SCCM_HasStoredAccount", true),
+    ("SCCM_IsAssigned", false),
+    ("SCCM_IsMappedTo", true),
+    ("SCCM_LocalAdminRequired", true),
+    ("SCCM_OperationsAdministrator", true),
+    ("SCCM_OSDManager", true),
+    ("SCCM_SameHostAs", true),
+    ("SCCM_SecurityAdministrator", true),
+    // ---- MSSQL (docs/SCCM_MSSQL.md); supplied as OpenGraph by MSSQL collectors ----
+    ("MSSQL_AddMember", true),
+    ("MSSQL_Alter", false),
+    ("MSSQL_AlterAnyAppRole", false),
+    ("MSSQL_AlterAnyDBRole", false),
+    ("MSSQL_AlterAnyLogin", false),
+    ("MSSQL_AlterAnyServerRole", false),
+    ("MSSQL_ChangeOwner", true),
+    ("MSSQL_ChangePassword", true),
+    ("MSSQL_CoerceAndRelayToMSSQL", true),
+    ("MSSQL_Connect", false),
+    ("MSSQL_ConnectAnyDatabase", false),
+    ("MSSQL_Contains", true),
+    ("MSSQL_Control", false),
+    ("MSSQL_ControlDB", true),
+    ("MSSQL_ControlServer", true),
+    ("MSSQL_ExecuteAs", true),
+    ("MSSQL_ExecuteAsOwner", true),
+    ("MSSQL_ExecuteOnHost", true),
+    ("MSSQL_GetAdminTGS", true),
+    ("MSSQL_GetTGS", true),
+    ("MSSQL_GrantAnyDBPermission", true),
+    ("MSSQL_GrantAnyPermission", true),
+    ("MSSQL_HasDBScopedCred", true),
+    ("MSSQL_HasLogin", true),
+    ("MSSQL_HasMappedCred", true),
+    ("MSSQL_HasProxyCred", true),
+    ("MSSQL_HostFor", true),
+    ("MSSQL_Impersonate", false),
+    ("MSSQL_ImpersonateAnyLogin", false),
+    ("MSSQL_IsMappedTo", true),
+    ("MSSQL_IsTrustedBy", false),
+    ("MSSQL_LinkedAsAdmin", true),
+    ("MSSQL_LinkedTo", false),
+    ("MSSQL_MemberOf", true),
+    ("MSSQL_Owns", true),
+    ("MSSQL_ServiceAccountFor", false),
+    ("MSSQL_TakeOwnership", false),
 ];
 
 /// Edge kinds appended after the Azure block that belong to the "ADCS" category.
@@ -359,6 +423,12 @@ pub fn edge_category(name: &str) -> &'static str {
     if ADCS_EXTRA_EDGE_KINDS.contains(&name) {
         return "ADCS";
     }
+    if name.starts_with("SCCM_") {
+        return "SCCM";
+    }
+    if name.starts_with("MSSQL_") {
+        return "MSSQL";
+    }
     if matches!(name, "SameForestTrust" | "CrossForestTrust" | "SpoofSIDHistory" | "AbuseTGTDelegation" | "HasTrustKeys") {
         return "Active Directory";
     }
@@ -369,6 +439,17 @@ pub fn edge_category(name: &str) -> &'static str {
         Some(_) => "Active Directory",
         // Collector rights not yet built in, and OpenGraph relationship kinds.
         None => "Custom",
+    }
+}
+
+/// Category of a custom (OpenGraph) node kind, by name.
+pub fn custom_node_category(name: &str) -> &'static str {
+    if name.starts_with("SCCM_") {
+        "SCCM"
+    } else if name.starts_with("MSSQL_") {
+        "MSSQL"
+    } else {
+        "Custom"
     }
 }
 
@@ -524,6 +605,10 @@ mod tests {
         assert_eq!(edge_category("AZOwns"), "Azure");
         assert_eq!(edge_category("SyncedToADUser"), "Hybrid");
         assert_eq!(edge_category("SomeCustomRight"), "Custom");
+        assert_eq!(edge_category("SCCM_FullAdministrator"), "SCCM");
+        assert_eq!(edge_category("MSSQL_ExecuteOnHost"), "MSSQL");
+        assert_eq!(edge_category("SCCM_NotYetKnown"), "SCCM");
+        assert_eq!((custom_node_category("SCCM_Site"), custom_node_category("MSSQL_Login"), custom_node_category("PLC")), ("SCCM", "MSSQL", "Custom"));
         assert_eq!(edge_category("WriteGPLink"), "Active Directory");
         assert_eq!(edge_category("SameForestTrust"), "Active Directory");
         assert_eq!(edge_category("SeamlessSSO"), "Hybrid");

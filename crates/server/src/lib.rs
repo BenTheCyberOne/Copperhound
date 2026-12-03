@@ -16,6 +16,7 @@ pub mod collectors;
 pub mod compat;
 pub mod dbadmin;
 pub mod env;
+pub mod extensions;
 pub mod ha;
 pub mod hmac_auth;
 pub mod kindstyle;
@@ -126,6 +127,8 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/restore", post(backup::restore).layer(DefaultBodyLimit::disable()))
         .route("/quality", get(quality::quality))
         .route("/kind-styles", get(kindstyle::get_styles).put(kindstyle::put_styles))
+        .route("/extensions", get(extensions::list).put(extensions::put))
+        .route("/extensions/{name}", get(extensions::get_one).delete(extensions::delete))
         .route("/environments", get(analysis::environments))
         .route("/retention", get(retention::preview))
         .route("/retention/run", post(retention::run_now))
@@ -191,6 +194,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/file-upload/{id}", post(compat::upload_file).layer(DefaultBodyLimit::disable()))
         .route("/file-upload/{id}/end", post(compat::end))
         .route("/custom-nodes", post(kindstyle::bh_custom_nodes))
+        .route("/extensions", axum::routing::put(extensions::bh_put))
         .route_layer(axum::middleware::from_fn_with_state(st.clone(), api::require_auth));
     let v2 = Router::new()
         .route("/login", post(compat::login))

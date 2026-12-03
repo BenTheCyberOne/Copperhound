@@ -353,6 +353,8 @@ const HYBRID_EDGES = new Set([
 export function edgeCategory(kind: string): KindCategory {
   if (HYBRID_EDGES.has(kind)) return "Hybrid";
   if (kind === "CanProgram") return "OT";
+  if (kind.startsWith("SCCM_")) return "SCCM";
+  if (kind.startsWith("MSSQL_")) return "MSSQL";
   if (ADCS_EDGES.has(kind)) return "ADCS";
   return kind.startsWith("AZ") ? "Azure" : "Active Directory";
 }

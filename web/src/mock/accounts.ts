@@ -183,6 +183,7 @@ export function authenticate(token: string | null): Principal | null {
 export function requiredRole(method: string, p: string): Role {
   if (p.startsWith("/users") || p.startsWith("/audit") || p.startsWith("/settings") || p.startsWith("/retention") || p.startsWith("/scim") || p.startsWith("/siem")) return "admin";
   if (p.startsWith("/notify") || p.startsWith("/schedules") || p.startsWith("/alerts/rules")) return "admin";
+  if ((p === "/kind-styles" || p.startsWith("/extensions")) && method !== "GET") return "admin";
   if (p === "/alerts") return "analyst";
   if (method === "DELETE" && p.startsWith("/posture/")) return "admin";
   if (method === "GET" || p.startsWith("/me") || p === "/logout") return "viewer";

@@ -720,4 +720,309 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     abuse: "With admin consent for the organisation, any user who signs in to the application gives it the granted access to their data, or to the directory for privileged scopes held by an administrator.",
     remediation: "Revoke grants that are not needed (Remove-MgOauth2PermissionGrant) and prefer per-user consent for broad scopes.",
   },
+  SCCM_AdminsReplicatedTo: {
+    description: "Administrative data (admin users, role and scope assignments) of the source site replicates to the target site: a central administration site and its primaries in both directions, a primary to its secondaries.",
+    abuse: "An administrator added at one site is an administrator everywhere the data replicates. Control of one site's RBAC is control of the hierarchy.",
+    remediation: "Treat every site in a hierarchy as one security boundary: the same Tier Zero protection for all site servers, SMS Providers and site databases.",
+  },
+  SCCM_AllPermissions: {
+    description: "The source SCCM administrator holds Full Administrator with the All scope on All Systems and All Users and User Groups: unrestricted control of the target site.",
+    abuse: "Deploy applications, scripts or task sequences to any client, read stored credentials, and change RBAC to add more administrators.",
+    remediation: "Keep Full Administrator with the All scope to a few Tier Zero accounts; give everyone else built-in or custom roles limited to specific collections.",
+  },
+  SCCM_ApplicationAdministrator: {
+    description: "The source SCCM administrator holds Application Administrator on a collection containing the target client device.",
+    abuse: "Create an application or package whose installer is attacker-controlled and deploy it to the device; it runs as SYSTEM on the client.",
+    remediation: "Scope application deployment rights to collections of the administrator's own tier; never let lower-tier admins deploy to collections that contain servers of a higher tier.",
+  },
+  SCCM_ApplicationAuthor: {
+    description: "The source SCCM administrator holds Application Author on a collection containing the target client device. Not traversable: authors can create and change applications but not deploy them.",
+    abuse: "Change an application that someone else deploys (for example a required deployment to the device) so that its next run executes attacker code.",
+    remediation: "Review who can author applications that higher-tier admins deploy; require change control for applications deployed to servers.",
+  },
+  SCCM_AssignAllPermissions: {
+    description: "The source can write SCCM's administrative data directly and so grant itself Full Administrator on the target site: an SMS Provider host, or the site database (through code run in the database).",
+    abuse: "From the SMS Provider (local admin, or relayed site server authentication to the AdminService) or with db_owner on the site database, insert a new Full Administrator and take over the site.",
+    remediation: "Treat SMS Provider hosts and the site database server as Tier Zero: restrict local administrators and sysadmin, require SMB signing and Extended Protection, and block NTLM where possible.",
+  },
+  SCCM_CoerceAndRelayToAdminService: {
+    description: "Any authenticated user (the source group) can make the site server authenticate with NTLM and relay that to the AdminService of an SMS Provider, which accepts it as the site server: control of the target site.",
+    abuse: "Coerce the site server (PetitPotam, PrinterBug and similar), relay to the AdminService REST API, and add a Full Administrator.",
+    remediation: "Require Extended Protection for Authentication on the SMS Provider's IIS, upgrade to a version whose AdminService rejects NTLM, and restrict outbound NTLM from site servers.",
+  },
+  SCCM_CoerceAndRelayToSMB: {
+    description: "Any authenticated user (the source group) can make a site server authenticate with NTLM and relay it over SMB to the target site system, which does not require SMB signing and has the site server as a local administrator.",
+    abuse: "Coerce the site server and relay to the target's SMB to run code as local administrator (for example through the service control manager).",
+    remediation: "Require SMB signing on all site systems, restrict outbound NTLM from site servers, and turn off the services that coercion relies on where possible.",
+  },
+  SCCM_ComplianceSettingsManager: {
+    description: "The source SCCM administrator holds Compliance Settings Manager on a collection containing the target client device.",
+    abuse: "Create a configuration item with a script setting (or remediation script) and deploy it in a baseline; the script runs as SYSTEM on the device.",
+    remediation: "Scope compliance settings rights to the administrator's own tier; restrict who can deploy baselines with script settings to servers.",
+  },
+  SCCM_Contains: {
+    description: "The target collection, security role or administrator object belongs to the source site.",
+    abuse: "Control of the site gives control of the objects it holds: change collection membership, role definitions or admin assignments.",
+    remediation: "Protect the site as a whole; there is nothing to fix on this edge itself.",
+  },
+  SCCM_FullAdministrator: {
+    description: "The source SCCM administrator holds Full Administrator on a collection containing the target client device.",
+    abuse: "Deploy an application, script or task sequence to the device, or use its remote tools; code runs as SYSTEM on the client.",
+    remediation: "Keep Full Administrator to Tier Zero accounts; build separate collections per tier and scope other administrators to their own tier's collections only.",
+  },
+  SCCM_HasADLastLogonUser: {
+    description: "The target user was the last one AD recorded signing in to the source client device. Weaker evidence of a future session than a current logon.",
+    abuse: "Wait for or trigger the user's next sign-in on the controlled device and take their credentials.",
+    remediation: "Keep privileged accounts off lower-tier devices (logon restrictions, Authentication Policy Silos).",
+  },
+  SCCM_HasClient: {
+    description: "The target device is a client of the source site.",
+    abuse: "Whoever controls the site can deploy code to all of its clients, so control of the site is control of every managed device.",
+    remediation: "Do not manage Tier Zero servers (domain controllers, PKI) from a site that lower tiers administer; use a dedicated hierarchy or another tool for them.",
+  },
+  SCCM_HasCurrentUser: {
+    description: "The target user is logged on to the source client device, as SCCM reports it.",
+    abuse: "With administrative control of the device, take the user's credentials from memory, like a HasSession edge.",
+    remediation: "Keep privileged accounts off lower-tier devices; add them to Protected Users and enable Credential Guard.",
+  },
+  SCCM_HasMember: {
+    description: "The target device, user or group is a member of the source collection. Informational and not traversable.",
+    abuse: "None by itself; administrators scoped to the collection manage its members.",
+    remediation: "Keep collections tier-pure: a collection that mixes tiers lets its administrators reach the higher tier.",
+  },
+  SCCM_HasNetworkAccessAccount: {
+    description: "The source site uses the target AD account as its network access account, whose password is delivered to every client.",
+    abuse: "Recover the password from any client (local admin on the device, or by registering a fake client with the management point) and use the account.",
+    remediation: "Remove network access accounts and use Enhanced HTTP; if one must stay, give it no rights beyond reading the content shares.",
+  },
+  SCCM_HasPrimaryUser: {
+    description: "The target user is the primary user of the source client device (SCCM user device affinity). They usually sign in there, but not necessarily now.",
+    abuse: "Wait for or trigger the user's next sign-in on the controlled device and take their credentials.",
+    remediation: "Do not give privileged accounts device affinity with lower-tier devices; use separate admin accounts and privileged access workstations.",
+  },
+  SCCM_HasStoredAccount: {
+    description: "The source site stores the password of the target AD account: a client push, network access, task sequence, discovery or other account configured in SCCM.",
+    abuse: "With control of the site (Full Administrator, the SMS Provider, the site database or the site server), decrypt the stored password and use the account.",
+    remediation: "Give each SCCM account only the rights it needs (no Domain Admins for client push), prefer Enhanced HTTP over network access accounts, and remove accounts that are no longer used.",
+  },
+  SCCM_IsAssigned: {
+    description: "The source SCCM administrator is assigned the target security role or collection scope. Informational and not traversable: the effective rights are the role edges to client devices.",
+    abuse: "None by itself.",
+    remediation: "Review assignments when reviewing the role edges they produce.",
+  },
+  SCCM_IsMappedTo: {
+    description: "The source AD user or group is the target SCCM administrator: its rights in SCCM are the target's.",
+    abuse: "Compromise the AD account (or join the group) to act as the SCCM administrator.",
+    remediation: "Protect SCCM administrators at the tier of the devices they manage; prefer individual accounts to groups, and keep the groups' membership small.",
+  },
+  SCCM_LocalAdminRequired: {
+    description: "The source site server needs local administrator rights on the target site system (or child secondary site server) for SCCM to work.",
+    abuse: "Control of the site server gives local admin on the other site systems through its computer account (for example over SMB, or by relaying its authentication).",
+    remediation: "Accept the dependency and protect every site system at the same tier as the site server; require SMB signing on all of them.",
+  },
+  SCCM_OperationsAdministrator: {
+    description: "The source SCCM administrator holds Operations Administrator on a collection containing the target client device: every right except security administration.",
+    abuse: "Deploy applications, scripts or task sequences to the device, or use its remote tools; code runs as SYSTEM on the client.",
+    remediation: "Treat Operations Administrator like Full Administrator for tiering; scope it to collections of the administrator's own tier.",
+  },
+  SCCM_OSDManager: {
+    description: "The source SCCM administrator holds Operating System Deployment Manager on a collection containing the target client device.",
+    abuse: "Deploy a task sequence with a Run Command Line step (or a modified boot image) to the device; it runs as SYSTEM.",
+    remediation: "Scope OS deployment rights to build and workstation collections; never deploy task sequences to collections that contain Tier Zero servers.",
+  },
+  SCCM_SameHostAs: {
+    description: "The source and target are the same machine: the AD computer and its SCCM client record.",
+    abuse: "Control of either is control of the other.",
+    remediation: "Nothing to fix on the edge; it ties SCCM data to the AD graph.",
+  },
+  SCCM_SecurityAdministrator: {
+    description: "The source SCCM administrator holds Security Administrator on a collection containing the target client device, and can change role and scope assignments.",
+    abuse: "Assign itself (or another account) Full Administrator over the device's collection, then deploy code to the device.",
+    remediation: "Limit Security Administrator to Tier Zero accounts and alert on RBAC changes in the site.",
+  },
+  MSSQL_AddMember: {
+    description: "The source principal can add members to the target server or database role (ALTER on the role, or ALTER ANY SERVER / DATABASE ROLE for user-defined roles).",
+    abuse: "Add a principal the attacker controls to the role and use its permissions.",
+    remediation: "Restrict role management to administrators and monitor role membership changes.",
+  },
+  MSSQL_Alter: {
+    description: "The source principal holds ALTER on the target role, login or database. Not traversable: the usable routes are MSSQL_AddMember and MSSQL_ChangePassword.",
+    abuse: "See the specific edges.",
+    remediation: "Revoke ALTER grants that are not required.",
+  },
+  MSSQL_AlterAnyAppRole: {
+    description: "The source principal holds ALTER ANY APPLICATION ROLE on the target database. Not traversable.",
+    abuse: "Change an application role's password and activate it to use its permissions.",
+    remediation: "Limit ALTER ANY APPLICATION ROLE to database administrators.",
+  },
+  MSSQL_AlterAnyDBRole: {
+    description: "The source principal holds ALTER ANY ROLE on the target database. Not traversable: the usable routes are MSSQL_AddMember edges.",
+    abuse: "Add members to user-defined database roles.",
+    remediation: "Limit ALTER ANY ROLE to database administrators.",
+  },
+  MSSQL_AlterAnyLogin: {
+    description: "The source principal holds ALTER ANY LOGIN on the target instance. Not traversable: the usable routes are MSSQL_ChangePassword edges.",
+    abuse: "Reset passwords of SQL logins that are not sysadmin.",
+    remediation: "Limit ALTER ANY LOGIN to instance administrators.",
+  },
+  MSSQL_AlterAnyServerRole: {
+    description: "The source principal holds ALTER ANY SERVER ROLE on the target instance. Not traversable: the usable routes are MSSQL_AddMember edges.",
+    abuse: "Add members to user-defined server roles it can change.",
+    remediation: "Limit ALTER ANY SERVER ROLE to instance administrators.",
+  },
+  MSSQL_ChangeOwner: {
+    description: "The source principal can take ownership of the target role or database (TAKE OWNERSHIP, or CONTROL) and then control it.",
+    abuse: "ALTER AUTHORIZATION ON the target TO the attacker's principal, then add members or change permissions.",
+    remediation: "Revoke TAKE OWNERSHIP and CONTROL grants that are not required.",
+  },
+  MSSQL_ChangePassword: {
+    description: "The source principal can reset the password of the target SQL login (ALTER ANY LOGIN, or ALTER on the login).",
+    abuse: "Set a new password and sign in as the login (mixed-mode authentication must be on).",
+    remediation: "Restrict ALTER ANY LOGIN to instance administrators; prefer Windows logins and turn off mixed mode where possible.",
+  },
+  MSSQL_CoerceAndRelayToMSSQL: {
+    description: "Any authenticated user (the source group) can make a computer that has the target login authenticate with NTLM and relay that to the SQL Server instance, which does not require Extended Protection.",
+    abuse: "Coerce the computer (for example the site server, which is sysadmin on the site database) and relay to SQL Server to sign in as its login.",
+    remediation: "Turn on Extended Protection (Required) and force encryption on SQL Server, restrict outbound NTLM from servers, and avoid sysadmin logins for computer accounts.",
+  },
+  MSSQL_Connect: {
+    description: "The source principal holds CONNECT on the target instance or database. Not traversable.",
+    abuse: "None by itself.",
+    remediation: "Revoke CONNECT for principals that do not need the instance or database.",
+  },
+  MSSQL_ConnectAnyDatabase: {
+    description: "The source principal can connect to every database on the target instance. Not traversable.",
+    abuse: "Read metadata and data in every database where guest or public have rights.",
+    remediation: "Grant CONNECT ANY DATABASE only to monitoring or administration logins.",
+  },
+  MSSQL_Contains: {
+    description: "The source server or database contains the target (a database, login, role or database user).",
+    abuse: "Control of the container gives control of what it contains.",
+    remediation: "Nothing to fix on the edge; protect the container.",
+  },
+  MSSQL_Control: {
+    description: "The source principal holds CONTROL on the target login, role or user. Not traversable: the usable routes are the specific edges (MSSQL_ExecuteAs, MSSQL_AddMember, MSSQL_ChangePassword, MSSQL_ChangeOwner).",
+    abuse: "See the specific edges.",
+    remediation: "Revoke CONTROL grants that are not required.",
+  },
+  MSSQL_ControlDB: {
+    description: "The source principal has CONTROL on the target database (for example db_owner): full control of the database.",
+    abuse: "Read and change all data; on a TRUSTWORTHY database owned by a privileged login, escalate to that login (MSSQL_ExecuteAsOwner).",
+    remediation: "Limit db_owner, keep TRUSTWORTHY off, and have databases owned by a disabled low-privilege login.",
+  },
+  MSSQL_ControlServer: {
+    description: "The source principal has CONTROL SERVER on the target instance (for example the sysadmin role): full control of the instance.",
+    abuse: "Do anything on the instance, including running commands on the host (MSSQL_ExecuteOnHost).",
+    remediation: "Limit sysadmin and CONTROL SERVER to the instance's administrators, at the tier of the data it holds.",
+  },
+  MSSQL_ExecuteAs: {
+    description: "The source principal can impersonate the target login or user (IMPERSONATE, or IMPERSONATE ANY LOGIN on the server).",
+    abuse: "EXECUTE AS LOGIN (or USER) = the target and use its rights.",
+    remediation: "Revoke IMPERSONATE grants that are not required; never grant it on privileged logins.",
+  },
+  MSSQL_ExecuteAsOwner: {
+    description: "Control of the source database runs code as the login that owns it, because the database is TRUSTWORTHY; the owner has high server rights.",
+    abuse: "Create a stored procedure WITH EXECUTE AS OWNER in the database and run server-level commands as the owner (often sysadmin).",
+    remediation: "Turn TRUSTWORTHY off (ALTER DATABASE ... SET TRUSTWORTHY OFF) unless required, and change the owner to a low-privilege login.",
+  },
+  MSSQL_ExecuteOnHost: {
+    description: "Control of the source SQL Server instance runs operating system commands on the target host, as the SQL Server service account (xp_cmdshell, SQL Agent jobs, CLR, OLE automation).",
+    abuse: "As sysadmin, enable xp_cmdshell or create an Agent job; with the service account's impersonation privilege, escalate to SYSTEM on the host.",
+    remediation: "Run SQL Server as a low-privilege virtual or managed service account, keep xp_cmdshell disabled, and limit sysadmin to the instance's tier.",
+  },
+  MSSQL_GetAdminTGS: {
+    description: "The source AD account runs the target SQL Server instance, and some domain principal is sysadmin on it. A forged service ticket for that principal gives control of the instance.",
+    abuse: "Crack or steal the service account's key, forge a service ticket for the sysadmin principal, and take over the instance.",
+    remediation: "Run SQL Server as a group managed service account and keep domain principals out of sysadmin where possible.",
+  },
+  MSSQL_GetTGS: {
+    description: "The source AD account runs the SQL Server instance of the target login. Knowing its password or key, one can forge a Kerberos service ticket to the instance for any domain user (silver ticket) and sign in as the login.",
+    abuse: "Crack or steal the service account's key (Kerberoasting when it has a weak password), forge a ticket for a domain user who has the login, and use the instance as them.",
+    remediation: "Run SQL Server as a group managed service account (long random passwords), or rotate the service account's password regularly and make it long.",
+  },
+  MSSQL_GrantAnyDBPermission: {
+    description: "The source principal is a member of db_securityadmin (or equivalent) on the target database and can grant database permissions.",
+    abuse: "Grant CONTROL on the database to a controlled user, or add it to db_owner where allowed.",
+    remediation: "Treat db_securityadmin like db_owner: limit and review its membership.",
+  },
+  MSSQL_GrantAnyPermission: {
+    description: "The source principal is a member of securityadmin (or equivalent) on the target instance and can grant server permissions.",
+    abuse: "Grant CONTROL SERVER (or IMPERSONATE ANY LOGIN) to a controlled login and take over the instance.",
+    remediation: "Treat securityadmin as sysadmin: limit and review its membership.",
+  },
+  MSSQL_HasDBScopedCred: {
+    description: "The source database holds a database scoped credential with the password of the target AD account. Possible: the stored password may be out of date.",
+    abuse: "With control of the database, use the credential for external data access to act as the AD account.",
+    remediation: "Remove database scoped credentials that are not needed and give the stored accounts no rights beyond the data source they reach.",
+  },
+  MSSQL_HasLogin: {
+    description: "The source AD principal has the target login on the SQL Server instance (a Windows login for the account or a group it belongs to).",
+    abuse: "Sign in to the instance as the principal; the login's rights apply.",
+    remediation: "Grant logins to groups that match the data's tier and remove logins for accounts that do not need database access.",
+  },
+  MSSQL_HasMappedCred: {
+    description: "The source login is mapped to a SQL Server credential that stores the password of the target AD account. Possible: the stored password may be out of date.",
+    abuse: "As the login (or as sysadmin), use the credential for external access (for example through a CLR or OLE routine) to act as the AD account off the server.",
+    remediation: "Remove credentials that are not needed and keep the stored accounts low-privileged; rotate their passwords when admins of the instance change.",
+  },
+  MSSQL_HasProxyCred: {
+    description: "The source login may use a SQL Agent proxy whose credential holds the password of the target AD account. Possible: the stored password may be out of date.",
+    abuse: "Create an Agent job step (CmdExec, PowerShell) that runs under the proxy; the step runs as the AD account.",
+    remediation: "Limit who may use proxies, give proxy accounts only the rights the jobs need, and review Agent jobs regularly.",
+  },
+  MSSQL_HostFor: {
+    description: "The source computer runs the target SQL Server instance.",
+    abuse: "Local administrators of the host can take over the instance (for example by restarting it in single-user mode or acting as its service).",
+    remediation: "Protect database servers at the tier of the data and applications they hold.",
+  },
+  MSSQL_Impersonate: {
+    description: "The source principal holds the IMPERSONATE permission on the target. Not traversable: the usable route is MSSQL_ExecuteAs.",
+    abuse: "See MSSQL_ExecuteAs.",
+    remediation: "Revoke IMPERSONATE grants that are not required.",
+  },
+  MSSQL_ImpersonateAnyLogin: {
+    description: "The source principal holds IMPERSONATE ANY LOGIN on the target instance. Not traversable: the usable routes are MSSQL_ExecuteAs edges to each login.",
+    abuse: "Impersonate a sysadmin login and take over the instance.",
+    remediation: "Grant IMPERSONATE ANY LOGIN only to instance administrators.",
+  },
+  MSSQL_IsMappedTo: {
+    description: "The source login is mapped to the target database user, and acts as that user in the database.",
+    abuse: "Sign in as the login and use the database user's permissions.",
+    remediation: "Remove database users for logins that do not need the database.",
+  },
+  MSSQL_IsTrustedBy: {
+    description: "The source database is TRUSTWORTHY on the target instance. Not traversable: a route exists only when the owner is privileged (MSSQL_ExecuteAsOwner).",
+    abuse: "With control of the database, run code as its owner.",
+    remediation: "Turn TRUSTWORTHY off unless an application requires it.",
+  },
+  MSSQL_LinkedAsAdmin: {
+    description: "The source instance has a linked server to the target instance whose remote login is sysadmin (or equivalent) there.",
+    abuse: "As a login allowed to use the link, run queries through it (EXEC ... AT, OPENQUERY) as the remote sysadmin and take over the target.",
+    remediation: "Map linked server logins to low-privilege remote logins, or use the caller's own credentials, and remove links that are not needed.",
+  },
+  MSSQL_LinkedTo: {
+    description: "The source instance has a linked server to the target instance with a remote login that is not sysadmin. Not traversable.",
+    abuse: "Run queries on the target as the remote login and look for further escalation there.",
+    remediation: "Remove links that are not needed and map the rest to the least privileged remote logins.",
+  },
+  MSSQL_MemberOf: {
+    description: "The source login or database principal is a member of the target server or database role and holds its permissions.",
+    abuse: "Use the role's permissions directly.",
+    remediation: "Keep membership of sysadmin, securityadmin and db_owner small and review it regularly.",
+  },
+  MSSQL_Owns: {
+    description: "The source principal owns the target object (database, role or login) and has full control of it.",
+    abuse: "Change the object's permissions or membership as its owner.",
+    remediation: "Have objects owned by administrators or by a disabled low-privilege login.",
+  },
+  MSSQL_ServiceAccountFor: {
+    description: "The source AD account runs the target SQL Server instance. Not traversable: the confirmed route through the service account is MSSQL_GetAdminTGS.",
+    abuse: "With the account's password or key, forge service tickets to the instance (see MSSQL_GetTGS) or act as the instance on the network.",
+    remediation: "Use a group managed service account, give it no other rights, and keep it out of privileged groups.",
+  },
+  MSSQL_TakeOwnership: {
+    description: "The source principal holds TAKE OWNERSHIP on the target. Not traversable: the usable route is MSSQL_ChangeOwner.",
+    abuse: "See MSSQL_ChangeOwner.",
+    remediation: "Revoke TAKE OWNERSHIP grants that are not required.",
+  },
 };

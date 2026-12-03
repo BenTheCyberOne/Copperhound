@@ -65,7 +65,7 @@ fn unload_graph(st: &AppState) -> usize {
 }
 
 /// Reopen the active graph so marks are re-applied from scratch.
-fn reload_graph(st: &Arc<AppState>) {
+pub(crate) fn reload_graph(st: &Arc<AppState>) {
     let dir = st.graph.read().as_ref().map(|l| l.dir.clone());
     if let Some(dir) = dir {
         match Graph::open(&dir) {

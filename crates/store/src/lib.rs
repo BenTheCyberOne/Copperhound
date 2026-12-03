@@ -773,6 +773,18 @@ impl Graph {
             .collect()
     }
 
+    /// Make an edge kind traversable or not, in memory (the on-disk graph is
+    /// not modified). Returns whether anything changed.
+    pub fn set_traversable(&mut self, k: u16, traversable: bool) -> bool {
+        match self.meta.traversable.get_mut(k as usize) {
+            Some(t) if *t != traversable => {
+                *t = traversable;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Set or clear a flag bit in memory. The flag column becomes an owned copy
     /// on first write; the on-disk graph is never modified.
     pub fn set_flag(&mut self, id: u32, f: u32, on: bool) {

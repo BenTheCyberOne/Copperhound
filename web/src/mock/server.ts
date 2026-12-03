@@ -27,6 +27,7 @@ import {
   type UploadInfo,
   type ZoneInput,
   type CollectorInfo,
+  type ExtensionSummary,
   type KindStyle,
   type NetworkConfig,
   type EdgeRef,
@@ -599,6 +600,20 @@ function mockFixCommand(kind: string, s: MockNode, d: MockNode): string | null {
 
 /** Mock shared kind styles. */
 let mockKindStyles: Record<string, KindStyle> = { Domain: { icon: "🏰" } };
+let mockExtensions: ExtensionSummary[] = [
+  {
+    name: "SCCM",
+    display_name: "SCCM",
+    version: "v0.0.1",
+    installed_at: "2026-11-20T09:12:00Z",
+    source: "upload",
+    node_kinds: 5,
+    relationship_kinds: 24,
+    traversable: 22,
+    not_traversable: 2,
+    ignored: [],
+  },
+];
 let mockNetwork: NetworkConfig | null = null;
 let pathCostOverrides: { effort: Record<string, number>; stealth: Record<string, number> } = { effort: {}, stealth: {} };
 
@@ -741,6 +756,34 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
   if (p === "/kind-styles") {
     if (method === "PUT") mockKindStyles = b as Record<string, KindStyle>;
     return ok(mockKindStyles);
+  }
+  if (p === "/extensions") {
+    if (method === "GET") return ok({ extensions: mockExtensions });
+    const x = b as { schema?: { name?: string; display_name?: string; version?: string }; node_kinds?: unknown[]; relationship_kinds?: { name: string; is_traversable?: boolean }[] };
+    const name = x.schema?.name?.trim();
+    if (!name) return fail(400, "schema.name is required: 1-100 letters, digits, spaces or _ - . ( )");
+    const rels = x.relationship_kinds ?? [];
+    const core = (k: string) => !/^(SCCM_|MSSQL_)/.test(k) && /^(MemberOf|AdminTo|HasSession|GenericAll|AZ)/.test(k);
+    const summary: ExtensionSummary = {
+      name,
+      display_name: x.schema?.display_name ?? "",
+      version: x.schema?.version ?? "",
+      installed_at: new Date().toISOString(),
+      source: "api",
+      node_kinds: x.node_kinds?.length ?? 0,
+      relationship_kinds: rels.length,
+      traversable: rels.filter((r) => r.is_traversable === true && !core(r.name)).length,
+      not_traversable: rels.filter((r) => r.is_traversable === false && !core(r.name)).length,
+      ignored: rels.filter((r) => r.is_traversable !== undefined && core(r.name)).map((r) => r.name),
+    };
+    mockExtensions = [...mockExtensions.filter((e) => e.name !== name), summary].sort((a, c) => a.name.localeCompare(c.name));
+    return ok({ extension: summary, reanalysing: summary.traversable + summary.not_traversable > 0 });
+  }
+  if ((m = /^\/extensions\/([^/]+)$/.exec(p)) && method === "DELETE") {
+    const name = decodeURIComponent(m[1]!);
+    if (!mockExtensions.some((e) => e.name === name)) return fail(404, "no such extension");
+    mockExtensions = mockExtensions.filter((e) => e.name !== name);
+    return ok({ deleted: name, reanalysing: true });
   }
   if (p === "/collect/ldap") {
     if (method === "GET") return ok(mockLdap);

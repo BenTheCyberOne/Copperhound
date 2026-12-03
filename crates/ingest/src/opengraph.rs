@@ -109,6 +109,61 @@ pub fn is_opengraph(buf: &[u8]) -> bool {
     matches!(first_key(buf), Some("graph" | "metadata"))
 }
 
+/// An OpenGraph extension schema, as published by collectors for BloodHound's
+/// `PUT /api/v2/extensions`: the kinds a collector emits, how to draw them and
+/// which relationships are attack paths. Not graph data; the server keeps it
+/// (`crates/server/src/extensions.rs`). Unknown keys are ignored.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
+pub struct ExtensionSchema {
+    #[serde(default)]
+    pub schema: SchemaInfo,
+    #[serde(default)]
+    pub node_kinds: Vec<SchemaNodeKind>,
+    #[serde(default)]
+    pub relationship_kinds: Vec<SchemaRelationshipKind>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
+pub struct SchemaInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub namespace: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
+pub struct SchemaNodeKind {
+    pub name: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Font Awesome icon name.
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
+pub struct SchemaRelationshipKind {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Absent: the schema says nothing, the default applies.
+    #[serde(default)]
+    pub is_traversable: Option<bool>,
+}
+
+/// An extension schema file: its first key is one of the schema's own.
+pub fn is_extension_schema(buf: &[u8]) -> bool {
+    matches!(first_key(buf), Some("schema" | "node_kinds" | "relationship_kinds" | "environments"))
+}
+
 fn is_tag(k: &str) -> bool {
     k.len() > 4 && k[..4].eq_ignore_ascii_case("tag_")
 }

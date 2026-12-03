@@ -106,6 +106,30 @@ pub fn default_cost(p: Profile, kind: &str) -> Option<u32> {
         "AZAddSecret" | "AZAddOwner" | "AZMGAddSecret" | "AZMGAddOwner" | "AZMGAddMember" | "AZMGGrantAppRoles" | "AZMGGrantRole" => (1, 2),
         "AZExecuteCommand" => (2, 3),
         "CanProgram" => (2, 2),
+        // SCCM (docs/SCCM_MSSQL.md). Identity and containment cost nothing;
+        // deploying to a client is code execution; affinity is a likely, not
+        // a current, session.
+        "SCCM_SameHostAs" | "SCCM_IsMappedTo" | "SCCM_AdminsReplicatedTo" | "SCCM_Contains" => (0, 0),
+        "SCCM_AllPermissions" | "SCCM_HasClient" => (1, 2),
+        "SCCM_FullAdministrator" | "SCCM_ApplicationAdministrator" | "SCCM_OperationsAdministrator" => (2, 3),
+        "SCCM_ComplianceSettingsManager" | "SCCM_OSDManager" | "SCCM_SecurityAdministrator" => (3, 3),
+        "SCCM_AssignAllPermissions" => (2, 3),
+        "SCCM_LocalAdminRequired" => (1, 3),
+        "SCCM_HasCurrentUser" => (2, 3),
+        "SCCM_HasPrimaryUser" => (3, 3),
+        "SCCM_HasADLastLogonUser" => (4, 3),
+        "SCCM_HasStoredAccount" | "SCCM_HasNetworkAccessAccount" => (2, 2),
+        "SCCM_CoerceAndRelayToAdminService" | "SCCM_CoerceAndRelayToSMB" | "MSSQL_CoerceAndRelayToMSSQL" => (4, 5),
+        // MSSQL. Stored credentials may be stale, so they cost more.
+        "MSSQL_Contains" | "MSSQL_MemberOf" | "MSSQL_IsMappedTo" | "MSSQL_ControlServer" | "MSSQL_ControlDB" => (0, 0),
+        "MSSQL_HasLogin" => (1, 1),
+        "MSSQL_HostFor" => (2, 2),
+        "MSSQL_ExecuteOnHost" => (2, 3),
+        "MSSQL_ExecuteAs" | "MSSQL_AddMember" | "MSSQL_GrantAnyPermission" | "MSSQL_GrantAnyDBPermission" | "MSSQL_Owns" => (1, 2),
+        "MSSQL_ChangePassword" => (1, 4),
+        "MSSQL_ChangeOwner" | "MSSQL_ExecuteAsOwner" | "MSSQL_LinkedAsAdmin" => (2, 2),
+        "MSSQL_GetTGS" | "MSSQL_GetAdminTGS" => (3, 2),
+        "MSSQL_HasMappedCred" | "MSSQL_HasDBScopedCred" | "MSSQL_HasProxyCred" => (5, 4),
         k if k.starts_with("AZ") => (2, 2),
         _ => return None,
     };
@@ -459,5 +483,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Possibly stale credentials and weaker session evidence cost more than
+    /// the certain route they stand for.
+    #[test]
+    fn uncertain_collector_edges_cost_more() {
+        let c = |k: &str| default_cost(Profile::Effort, k).unwrap();
+        for k in ["MSSQL_HasMappedCred", "MSSQL_HasDBScopedCred", "MSSQL_HasProxyCred"] {
+            assert!(c(k) > c("MSSQL_ExecuteAs") && c(k) > c("MSSQL_GetAdminTGS"), "{k}");
+        }
+        assert!(c("SCCM_HasCurrentUser") < c("SCCM_HasPrimaryUser") && c("SCCM_HasPrimaryUser") < c("SCCM_HasADLastLogonUser"));
+        assert_eq!(c("SCCM_SameHostAs"), 0);
+        assert_eq!(c("SCCM_CoerceAndRelayToAdminService"), c("CoerceAndRelayNTLMToSMB"));
     }
 }

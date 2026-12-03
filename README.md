@@ -24,7 +24,7 @@ container serves the web UI and REST API.
 
 **Documentation:** [User guide](docs/USER_GUIDE.md) · [Deployment](docs/DEPLOYMENT.md) ·
 [Data sources](docs/DATA.md) · [REST API](docs/API.md) · [CHQL](docs/CHQL.md) ·
-[Edge reference](docs/EDGES.md) · [OT](docs/OT.md) · [Performance](docs/PERFORMANCE.md) ·
+[Edge reference](docs/EDGES.md) · [OT](docs/OT.md) · [SCCM and SQL Server](docs/SCCM_MSSQL.md) · [Performance](docs/PERFORMANCE.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
 ## Quick start (Docker)
@@ -55,8 +55,8 @@ and single sign-on (OpenID Connect, SAML 2.0): [docs/DEPLOYMENT.md](docs/DEPLOYM
 
 Computed in the background after every ingest:
 
-- **Attack-path findings** — 50 finding types across AD, ADCS, Entra ID,
-  hybrid and OT (DCSync outside Tier Zero, control of Tier Zero, rights of broad groups,
+- **Attack-path findings** — 66 finding types across AD, ADCS, Entra ID,
+  hybrid, OT, SCCM and SQL Server (DCSync outside Tier Zero, control of Tier Zero, rights of broad groups,
   delegation to Tier Zero, ESC escalations, NTLM relay, tenant-takeover Graph permissions,
   synced accounts holding Entra Tier Zero roles, …), each with severity,
   impact, remediation guidance and MITRE ATT&CK techniques. Every edge finding
@@ -101,6 +101,11 @@ Computed in the background after every ingest:
   paths from IT into the plant. Two more inputs are optional: fix costs for
   maintenance windows, and network conduits so paths respect the firewall.
   See [docs/OT.md](docs/OT.md).
+- **SCCM and SQL Server** — load what SCCM and SQL Server OpenGraph collectors
+  write and get their attack paths (an SCCM admin deploying to a domain
+  controller, a relayable site server, a SQL link that logs in as sysadmin) and
+  findings for them. Collectors' schema files install as extensions. See
+  [docs/SCCM_MSSQL.md](docs/SCCM_MSSQL.md).
 - **Posture over time** — one snapshot per ingest (exposure %, findings by
   severity, per-finding counts) and a diff between any two snapshots listing
   exactly which finding items appeared or were resolved.

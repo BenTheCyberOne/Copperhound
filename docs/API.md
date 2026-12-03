@@ -16,7 +16,7 @@ The web UI (served from `/`) is built on this API, and scripts can use it too. P
 5. [Reports, notifications, schedules and alerts](#5-reports-notifications-schedules-and-alerts)
    - [Reports](#reports) · [Notification channels](#notification-channels-admin) · [Scheduled reports](#scheduled-reports-admin) · [Change alerts](#change-alerts)
 6. [Administration](#6-administration)
-   - [Own account and API tokens](#own-account-and-api-tokens) · [Two-factor sign-in](#two-factor-sign-in-totp) · [Users](#users-admin) · [Audit log](#audit-log-admin) · [Settings and watch folder](#settings-and-watch-folder-admin) · [Retention](#retention-admin) · [Built-in LDAP collector](#built-in-ldap-collector-admin) · [Entra collector](#entra-collector-admin) · [Collector clients](#collector-clients-admin) · [Node kind styles](#node-kind-styles) · [Network conduits](#network-conduits) · [Backup and restore](#backup-and-restore-admin) · [Database management](#database-management-admin)
+   - [Own account and API tokens](#own-account-and-api-tokens) · [Two-factor sign-in](#two-factor-sign-in-totp) · [Users](#users-admin) · [Audit log](#audit-log-admin) · [Settings and watch folder](#settings-and-watch-folder-admin) · [Retention](#retention-admin) · [Built-in LDAP collector](#built-in-ldap-collector-admin) · [Entra collector](#entra-collector-admin) · [Collector clients](#collector-clients-admin) · [Node kind styles](#node-kind-styles) · [Extension schemas](#extension-schemas) · [Network conduits](#network-conduits) · [Backup and restore](#backup-and-restore-admin) · [Database management](#database-management-admin)
 7. [Single sign-on](#7-single-sign-on)
    - [Sign-in providers](#sign-in-providers) · [OpenID Connect](#openid-connect) · [SSO accounts](#sso-accounts) · [OIDC configuration](#oidc-configuration-admin) · [SAML 2.0](#saml-20) · [Break-glass](#break-glass-when-may-the-built-in-admin-use-its-password) · [SSO audit actions](#sso-audit-actions) · [SCIM provisioning](#scim-provisioning)
 8. [BloodHound-compatible API (`/api/v2`)](#8-bloodhound-compatible-api-apiv2)
@@ -126,7 +126,7 @@ Roles are resolved on every request, so changes apply immediately. Roles are ord
 | `uploader` | upload-only (collector service accounts): `POST /upload`, `POST /ingest`, `GET /uploads`, `GET /jobs`, `GET /jobs/{id}`, the `/api/v2/file-upload…` endpoints, `/logout` and own account (`/me…`, incl. API tokens); nothing else, not even reads of the graph. The web UI shows only an upload page. Anything else → `403 {"error":"upload-only accounts may only upload files and start an ingest"}`. |
 | `viewer` | every `GET` except the admin-only ones below (and `GET /alerts`, analyst), plus read-only analysis that takes a request body: `POST /query`, `DELETE /query/{id}`, `/path`, `/subgraph`, `/nodes/resolve`, `/nodes/filter`, `/simulate`, `/remediation-plan`, `/zones/membership`, `/report`, `/remediation/commands`; own account (`/me…`) and `/logout` |
 | `analyst` | viewer + every other change not listed under admin: marks, saved queries, zones and zone review, uploads (`POST /upload`, `DELETE /uploads/{name}`), ingest, risk acceptance, creating tickets (`POST /tickets`), alert history (`GET /alerts`) |
-| `admin` | analyst + `/users…`, `/audit`, `/settings…` (including `/settings/sso` and `/settings/saml`), `/database/…`, `/collectors…`, `/collect/…`, `/backup`, `/restore`, `/notify/…`, `/schedules…`, `/alerts/rules`, `DELETE /posture/{id}`, changing or testing `/tickets/targets`, `PUT /kind-styles`, `POST /api/v2/custom-nodes` |
+| `admin` | analyst + `/users…`, `/audit`, `/settings…` (including `/settings/sso` and `/settings/saml`), `/database/…`, `/collectors…`, `/collect/…`, `/backup`, `/restore`, `/notify/…`, `/schedules…`, `/alerts/rules`, `DELETE /posture/{id}`, changing or testing `/tickets/targets`, `PUT /kind-styles`, `POST /api/v2/custom-nodes`, changing `/extensions` and `PUT /api/v2/extensions` |
 
 Too low → `403 {"error":"this action requires the analyst role"}` (and a `denied` audit entry).
 `GET /me` returns `permissions: {analyse, upload, modify, admin}` so a client can adapt its UI.
@@ -282,6 +282,8 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET | `/agent/targets` | viewer, uploader | [Agent](#agent-sessions-and-local-groups) |
 | POST | `/agent/upload` | analyst, uploader | [Agent](#agent-sessions-and-local-groups) |
 | GET, PUT | `/kind-styles` | viewer, admin | [Kind styles](#node-kind-styles) |
+| GET, PUT | `/extensions` | viewer, admin | [Extension schemas](#extension-schemas) |
+| GET, DELETE | `/extensions/{name}` | viewer, admin | [Extension schemas](#extension-schemas) |
 | GET | `/backup` | admin | [Backup](#backup-and-restore-admin) |
 | POST | `/restore` | admin | [Backup](#backup-and-restore-admin) |
 | POST | `/database/clear` | admin | [Database management](#database-management-admin) |
@@ -297,6 +299,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET | `/api/v2/file-upload` | viewer (uploader) | [`/api/v2`](#8-bloodhound-compatible-api-apiv2) |
 | POST | `/api/v2/file-upload/start`, `/api/v2/file-upload/{id}`, `/api/v2/file-upload/{id}/end` | analyst (uploader) | [`/api/v2`](#8-bloodhound-compatible-api-apiv2) |
 | POST | `/api/v2/custom-nodes` | admin | [Kind styles](#node-kind-styles) |
+| PUT | `/api/v2/extensions` | admin | [Extension schemas](#extension-schemas) |
 
 ---
 
@@ -350,7 +353,9 @@ for uploads not yet ingested).
 ```
 Running jobs include `"phase"` (`queued`, `extracting`, `scanning`, `parsing`, `merging`, `building`,
 `post-processing`, `writing`, `loading`, `done`, `failed`) and `"percent"` (0–100, approximate). In `report`,
-`sources` is a count. Jobs started by the watch folder carry `trigger: "watch"`.
+`sources` is a count; `extension_schemas` (one message per schema file among the uploads, e.g.
+`"installed extension schema SCCM"`) is present when there were any. Jobs started by the watch folder carry
+`trigger: "watch"`.
 
 Uploads can also arrive through the [watch folder](#settings-and-watch-folder-admin), the
 [built-in LDAP collector](#built-in-ldap-collector-admin), [collector clients](#collector-clients-admin) and the
@@ -1352,6 +1357,30 @@ BloodHound's `POST /api/v2/custom-nodes` (admin)
 `{"custom_types": {"Kind": {"icon": {"type", "name", "color"}}}}` merges colours (Font Awesome names are kept
 as `icon_name`, not drawn).
 
+### Extension schemas
+
+OpenGraph extension schemas published by collectors for other systems (details:
+[SCCM_MSSQL.md](SCCM_MSSQL.md#schema-files)).
+
+- `GET /extensions` (viewer) → `{"extensions": [{"name", "display_name", "version", "installed_at", "source":
+  "api"|"upload", "node_kinds", "relationship_kinds", "traversable", "not_traversable", "ignored": [kind]}]}`.
+  `traversable` / `not_traversable` count the relationship kinds the schema sets; `ignored` lists AD and Entra
+  kinds whose traversability it may not change.
+- `GET /extensions/{name}` (viewer) → the schema as installed, plus `installed_at` and `source`.
+- `PUT /extensions` (admin) with the schema file (`{"schema": {"name", "display_name"?, "version"?,
+  "namespace"?}, "node_kinds"?: [{"name", "display_name"?, "description"?, "icon"?, "color"?}],
+  "relationship_kinds"?: [{"name", "description"?, "is_traversable"?}]}`; other keys are ignored) →
+  `{"extension": {…summary}, "reanalysing": bool}`. A schema with the same `schema.name` is replaced. When the
+  traversability of any kind changes, the graph is reloaded and analysis runs again. Node kinds get the
+  schema's `color` (and `icon` as `icon_name`) in the [kind styles](#node-kind-styles) unless they already
+  have a colour. 400 for a missing or invalid name, kind names other than letters, digits, `_` and `-`, more
+  than 2000 kinds of either sort, or texts over 4000 characters.
+- `DELETE /extensions/{name}` (admin) → `{"deleted", "reanalysing"}`; kind styles it set are kept.
+- BloodHound's `PUT /api/v2/extensions` (admin) does the same as `PUT /extensions` → `{"data": {…summary}}`.
+
+Schema files uploaded with the data are installed by the ingest (`"source": "upload"`); the job report lists
+them under `extension_schemas`.
+
 ### Network conduits
 
 Firewall conduits between network zones, so paths and exposure can respect them (details:
@@ -1378,7 +1407,8 @@ conduits allow.
 - `GET /backup[?uploads=1&tls=1]` → zip (`manifest.json` + files): `users.json`, `sso.json`, `saml.json`,
   `settings.json`, `notify.json`, `alert_rules.json`, `schedules.json`, `zones.json`, `saved_queries.json`,
   `marks.json`, `accepted_risks.json`, `collectors.json`, `posture.json`, `snapshots/*`, `alert_state.json`,
-  `audit.jsonl`, `alerts.jsonl`; with `uploads=1` the collector uploads, with `tls=1` `tls/cert.pem` /
+  `kind_styles.json`, `extensions.json`, `siem.json` (SIEM destinations with their tokens), `audit.jsonl`,
+  `alerts.jsonl` and the other configuration files; with `uploads=1` the collector uploads, with `tls=1` `tls/cert.pem` /
   `tls/key.pem`. Graphs are not included (rebuilt from the uploads). The archive holds password, token and
   SSO secrets: treat it as a credential.
 - `POST /restore` (multipart field `backup`) →
@@ -1654,6 +1684,7 @@ A subset of BloodHound CE's API, so existing upload tooling works unchanged:
   starts an ingest of all uploads (`"ingest_job"`); `GET /api/v2/file-upload` lists your upload jobs.
   Upload-only accounts may use all of these (see [Roles](#roles)).
 - `POST /api/v2/custom-nodes` (admin) merges kind colours; see [Node kind styles](#node-kind-styles).
+- `PUT /api/v2/extensions` (admin) installs an OpenGraph extension schema; see [Extension schemas](#extension-schemas).
 - Authentication: `Authorization: Bearer <session or cht_ token>`, or BloodHound request signing —
   `Authorization: bhesignature <token id>`, `RequestDate` (RFC 3339, within an hour), `Signature` =
   base64(HMAC-SHA256 chain over `METHOD+URI`, the first 13 characters of `RequestDate`, then the body), keyed

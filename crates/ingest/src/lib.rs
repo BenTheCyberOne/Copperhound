@@ -171,6 +171,14 @@ pub struct IngestReport {
     pub superseded_edges: u64,
     /// One entry per input file / zip entry.
     pub sources: Vec<SourceInfo>,
+    /// OpenGraph extension schemas found among the inputs (not graph data;
+    /// the server installs them). Listed by name in the report.
+    #[serde(serialize_with = "schema_names", skip_serializing_if = "Vec::is_empty")]
+    pub extension_schemas: Vec<opengraph::ExtensionSchema>,
+}
+
+fn schema_names<S: serde::Serializer>(v: &[opengraph::ExtensionSchema], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(v.iter().map(|x| x.schema.name.as_str()))
 }
 
 struct TempDir(PathBuf);
@@ -382,6 +390,8 @@ enum Format {
     Agent,
     /// Conditional Access policies and OAuth2 grants (`meta.type` `copperhound-entra`).
     Entra,
+    /// An OpenGraph extension schema: no records, kept in the report.
+    Schema,
 }
 
 impl Format {
@@ -395,6 +405,7 @@ impl Format {
             Format::Defender => "defender",
             Format::Agent => "agent",
             Format::Entra => "entra",
+            Format::Schema => "opengraph-schema",
         }
     }
 }
@@ -425,6 +436,7 @@ fn parse_batch(
             Format::Defender => serde_json::from_slice::<logons::DefenderRecord>(bytes).map(|r| logons::extract_defender(r, &mut em)),
             Format::Agent => serde_json::from_slice::<agent::Record>(bytes).map(|r| agent::extract(r, &mut em)),
             Format::Entra => serde_json::from_slice::<entra::Record>(bytes).map(|r| entra::extract(r, &mut em)),
+            Format::Schema => Ok(()),
         };
         if let Err(err) = res {
             em.error(|| format!("{file} @ byte {s}: {err}"));
@@ -444,6 +456,8 @@ struct ScannedFile {
     source: u32,
     meta_type: Option<String>,
     meta_time: Option<i64>,
+    /// Set for [`Format::Schema`].
+    schema: Option<opengraph::ExtensionSchema>,
 }
 
 /// AzureHound records start with a `"kind"` key (`{"kind":"AZUser","data":…}`).
@@ -465,6 +479,21 @@ fn scan_file(path: &Path, source: u32) -> Result<Option<ScannedFile>> {
     let Some(layout) = peek_layout(&map) else {
         bail!("not a JSON object or array")
     };
+    if layout == Layout::Wrapped && opengraph::is_extension_schema(&map) {
+        let schema: opengraph::ExtensionSchema =
+            serde_json::from_slice(&map).context("OpenGraph extension schema")?;
+        return Ok(Some(ScannedFile {
+            display,
+            map,
+            format: Format::Schema,
+            kind: None,
+            ranges: Vec::new(),
+            source,
+            meta_type: None,
+            meta_time: None,
+            schema: Some(schema),
+        }));
+    }
     if layout == Layout::Wrapped && opengraph::is_opengraph(&map) {
         let len = map.len();
         return Ok(Some(ScannedFile {
@@ -476,6 +505,7 @@ fn scan_file(path: &Path, source: u32) -> Result<Option<ScannedFile>> {
             source,
             meta_type: None,
             meta_time: None,
+            schema: None,
         }));
     }
     let summary = scan::scan_records(&map)?;
@@ -520,6 +550,7 @@ fn scan_file(path: &Path, source: u32) -> Result<Option<ScannedFile>> {
         source,
         meta_type,
         meta_time,
+        schema: None,
     }))
 }
 
@@ -547,6 +578,7 @@ fn parse_files(
         })
         .collect();
     report.scan_secs = t.elapsed().as_secs_f64();
+    report.extension_schemas = files.iter().filter_map(|f| f.schema.clone()).collect();
     for f in &files {
         let s = &mut sources[f.source as usize];
         s.format = f.format.name();

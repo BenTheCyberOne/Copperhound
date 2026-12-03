@@ -751,7 +751,7 @@ pub fn edge_help(name: &str) -> Option<EdgeHelp> {
             "Control of the source (local admin or a logon on the engineering workstation, or the programming account) lets an attacker download modified logic or firmware to the controller, change setpoints or stop the process (MITRE ATT&CK for ICS: Modify Controller Tasking, Program Download).",
             "Limit which workstations and accounts can program each controller; keep engineering workstations out of IT administration (no IT admin groups as local admins, no IT admin logons), require the controller's key switch or password for downloads, and monitor program changes.",
         ),
-        _ => None,
+        _ => crate::help_sccm::edge_help(name),
     }
 }
 
@@ -764,7 +764,7 @@ mod generated {
     use std::fmt::Write;
     use std::path::PathBuf;
 
-    pub const CATEGORIES: &[&str] = &["Active Directory", "ADCS", "Azure", "Hybrid", "OT"];
+    pub const CATEGORIES: &[&str] = &["Active Directory", "ADCS", "Azure", "Hybrid", "OT", "SCCM", "MSSQL"];
     pub const MD_BEGIN: &str = "<!-- BEGIN GENERATED edge reference: edit crates/model/src/help.rs, then run `CH_BLESS=1 cargo test -p ch-model` -->";
     pub const MD_END: &str = "<!-- END GENERATED edge reference -->";
 

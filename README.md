@@ -22,12 +22,15 @@ container serves the web UI and REST API.
 
 <sub>Screenshots use fabricated demo data (<code>scripts/demo_data.py</code>).</sub>
 
-**Documentation:** [User guide](docs/USER_GUIDE.md) · [Deployment](docs/DEPLOYMENT.md) ·
+**Documentation:** [Requirements](docs/REQUIREMENTS.md) · [User guide](docs/USER_GUIDE.md) · [Deployment](docs/DEPLOYMENT.md) ·
 [Data sources](docs/DATA.md) · [REST API](docs/API.md) · [CHQL](docs/CHQL.md) ·
 [Edge reference](docs/EDGES.md) · [OT](docs/OT.md) · [SCCM and SQL Server](docs/SCCM_MSSQL.md) · [Performance](docs/PERFORMANCE.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
 ## Quick start (Docker)
+
+Check [what you need](docs/REQUIREMENTS.md) first: a small server (2 GB RAM is enough for up to
+~100k users and computers), a browser, and read access to your directory.
 
 ```sh
 docker compose up -d --build

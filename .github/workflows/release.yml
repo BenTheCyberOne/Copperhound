@@ -143,7 +143,9 @@ jobs:
           IMAGE: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
         run: |
           cosign sign --yes "$IMAGE"
-          cosign attest --yes --type cyclonedx --predicate image.cdx.json "$IMAGE"
+          # As a Sigstore bundle, like the provenance attestation below: once
+          # an image has bundles, cosign verify-attestation reads only those.
+          cosign attest --yes --new-bundle-format --type cyclonedx --predicate image.cdx.json "$IMAGE"
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-name: ${{ steps.name.outputs.image }}

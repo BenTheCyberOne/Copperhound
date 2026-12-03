@@ -203,6 +203,7 @@ async fn notifications_schedules_alerts() {
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["when"]["weekday"], "mon");
+    assert_eq!(v["report"], "full", "default report kind");
     assert!(v["next_run"].as_str().unwrap().ends_with("T07:00:00Z"), "{v}");
     let sid = v["id"].as_str().unwrap().to_string();
     let (s, _) = call(
@@ -211,6 +212,25 @@ async fn notifications_schedules_alerts() {
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    for (format, report, ok) in [("pdf", "executive", true), ("pdf", "full", true), ("md", "executive", true), ("csv", "executive", false), ("pdf", "brief", false)] {
+        let (s, v) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/v1/schedules",
+                Some(t),
+                json!({"name": "k", "when": {"kind":"daily","at":"06:00"}, "format": format, "report": report, "channels": [hook_id]}),
+            ),
+        )
+        .await;
+        assert_eq!(s == StatusCode::OK, ok, "{format}/{report}: {v}");
+        if ok {
+            assert_eq!((v["format"].as_str(), v["report"].as_str()), (Some(format), Some(report)));
+            let id = v["id"].as_str().unwrap();
+            let (s, _) = call(&app, json_req("DELETE", &format!("/api/v1/schedules/{id}"), Some(t), json!({}))).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+    }
     let before = got.lock().len();
     let (s, _) = call(&app, json_req("POST", &format!("/api/v1/schedules/{sid}/run"), Some(t), json!({}))).await;
     assert_eq!(s, StatusCode::ACCEPTED);
@@ -234,12 +254,13 @@ async fn notifications_schedules_alerts() {
             "PUT",
             &format!("/api/v1/schedules/{sid}"),
             Some(t),
-            json!({"name": "Six-hourly", "when": {"kind": "interval", "hours": 6}, "channels": [hook_id], "enabled": false}),
+            json!({"name": "Six-hourly", "when": {"kind": "interval", "hours": 6}, "format": "pdf", "report": "executive", "channels": [hook_id], "enabled": false}),
         ),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["enabled"], false);
+    assert_eq!((v["format"].as_str(), v["report"].as_str()), (Some("pdf"), Some("executive")));
     assert_eq!(v["last_status"], "ok");
 
     // Second ingest with different data: new principals reach Tier Zero → alert.

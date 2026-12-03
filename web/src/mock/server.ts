@@ -85,7 +85,7 @@ import {
   testChannel,
 } from "./notify";
 import { getSsoSettings, providers, putSsoSettings, testSso } from "./sso";
-import { renderReport } from "./report";
+import { placeholderPdf, renderReport } from "./report";
 import { edgeCategory, edges, nodeCategory, NON_TRAVERSABLE, nodes, prebuiltQueries, type MockNode } from "./data";
 import { exposureReport, tier0Targets } from "./exposure";
 import { getNode, inAdj, outAdj, publicNode, resultFrom, shortestPath } from "./graph";
@@ -1197,19 +1197,26 @@ export const mockBackend: Backend = {
     if (progress !== null) return { status: 202, body: { status: "computing", progress }, blob: null, filename: null };
     const q = req.query ?? {};
     const format = String(q.format ?? "html");
-    if (format !== "html" && format !== "md" && format !== "csv") {
-      return { status: 400, body: { error: "format must be html, md or csv" }, blob: null, filename: null };
+    if (format !== "html" && format !== "pdf" && format !== "md" && format !== "csv") {
+      return { status: 400, body: { error: "format must be html, pdf, md or csv" }, blob: null, filename: null };
+    }
+    const kind = String(q.kind ?? "full");
+    if (kind !== "full" && kind !== "executive") return { status: 400, body: { error: "kind must be full or executive" }, blob: null, filename: null };
+    if (kind === "executive" && format === "csv") {
+      return { status: 400, body: { error: "the executive summary is html, pdf or md" }, blob: null, filename: null };
+    }
+    const title = String(q.title ?? "").trim() || "Attack path assessment";
+    const stem = kind === "executive" ? "copperhound-executive-summary" : "copperhound-report";
+    const filename = q.download ? `${stem}-${state.snapshotId}.${format}` : null;
+    if (format === "pdf") {
+      // The demo has no PDF renderer: a one-page placeholder.
+      return { status: 200, body: null, blob: new Blob([placeholderPdf(title)], { type: "application/pdf" }), filename };
     }
     const { text, type } = renderReport(format, {
-      title: String(q.title ?? "").trim() || "Attack path assessment",
+      title: kind === "executive" ? `${title} — executive summary` : title,
       planSteps: Math.min(50, Number(q.plan_steps ?? 10)),
       items: Math.min(10000, Number(q.items ?? 25)),
     });
-    return {
-      status: 200,
-      body: null,
-      blob: new Blob([text], { type: `${type};charset=utf-8` }),
-      filename: q.download ? `copperhound-report-${state.snapshotId}.${format}` : null,
-    };
+    return { status: 200, body: null, blob: new Blob([text], { type: `${type};charset=utf-8` }), filename };
   },
 };

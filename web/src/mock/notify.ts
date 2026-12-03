@@ -233,7 +233,8 @@ const schedules: Schedule[] = [
     name: "Weekly posture to SOC",
     enabled: true,
     when: { kind: "weekly", weekday: "mon", at: "07:30" },
-    format: "html",
+    format: "pdf",
+    report: "executive",
     title: "",
     plan_steps: 10,
     channels: ["c-5f1e0a9b2c3d", "c-7a8b9c0d1e2f"],
@@ -254,6 +255,7 @@ const schedules: Schedule[] = [
     enabled: false,
     when: { kind: "interval", hours: 6 },
     format: "csv",
+    report: "full",
     title: "CopperHound posture feed",
     plan_steps: 0,
     channels: ["c-0e1d2c3b4a59"],
@@ -279,7 +281,9 @@ function validateSchedule(b: Partial<ScheduleInput>): string | null {
   } else if (w.kind === "interval") {
     if (!(Number.isInteger(w.hours) && w.hours >= 1 && w.hours <= 744)) return "when.hours must be 1-744";
   } else return "when.kind must be daily, weekly or interval";
-  if (b.format && !["html", "md", "csv"].includes(b.format)) return "format must be html, md or csv";
+  if (b.format && !["html", "pdf", "md", "csv"].includes(b.format)) return "format must be html, pdf, md or csv";
+  if (b.report && !["full", "executive"].includes(b.report)) return "kind must be full or executive";
+  if (b.report === "executive" && b.format === "csv") return "the executive summary is html, pdf or md";
   if ((b.title ?? "").length > 200) return "title must be at most 200 characters";
   if ((b.plan_steps ?? 10) > 50 || (b.plan_steps ?? 10) < 0) return "plan_steps must be 0-50";
   const chs = b.channels ?? [];
@@ -301,6 +305,7 @@ export function saveSchedule(b: Partial<ScheduleInput>, id?: string): ApiRespons
     enabled: b.enabled ?? true,
     when: b.when!,
     format: b.format ?? "html",
+    report: b.report ?? "full",
     title: b.title ?? "",
     plan_steps: b.plan_steps ?? 10,
     channels: b.channels!,

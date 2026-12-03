@@ -9,8 +9,10 @@
 //! * [`network`] — network conduits between zones, for attack paths that
 //!   respect firewall rules.
 
+pub mod doc;
 pub mod findings;
 pub mod network;
+pub mod pdf;
 pub mod posture;
 pub mod report;
 pub mod simulate;

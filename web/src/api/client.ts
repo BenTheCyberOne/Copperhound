@@ -436,11 +436,12 @@ export const api = {
   saveAlertRules: (r: AlertRules) => call<AlertRules>("PUT", "/alerts/rules", { body: r }),
   alerts: (limit = 100) => call<{ alerts: Alert[] }>("GET", "/alerts", { query: { limit } }),
 
-  /** Assessment report as a file (self-contained HTML, Markdown or CSV). */
+  /** Assessment report as a file (self-contained HTML, PDF, Markdown or CSV). */
   async report(p: ReportParams): Promise<{ blob: Blob; filename: string }> {
     const backend = await backendPromise;
     const query = {
       format: p.format,
+      kind: p.kind && p.kind !== "full" ? p.kind : undefined,
       title: p.title,
       plan_steps: p.plan_steps,
       items: p.items,

@@ -192,7 +192,7 @@ const W: f64 = 640.0;
 const H: f64 = 180.0;
 const PAD: f64 = 36.0;
 
-fn line_chart(points: &[(String, f64)], unit: &str) -> String {
+pub(crate) fn line_chart(points: &[(String, f64)], unit: &str) -> String {
     if points.len() < 2 {
         return "<p class=\"muted\">The trend chart appears after two or more ingests.</p>".into();
     }
@@ -222,7 +222,7 @@ fn line_chart(points: &[(String, f64)], unit: &str) -> String {
     s
 }
 
-fn bar_chart(bars: &[(String, f64)], unit: &str) -> String {
+pub(crate) fn bar_chart(bars: &[(String, f64)], unit: &str) -> String {
     if bars.is_empty() {
         return String::new();
     }
@@ -245,7 +245,7 @@ fn bar_chart(bars: &[(String, f64)], unit: &str) -> String {
 
 // --------------------------------------------------------------- HTML
 
-const CSS: &str = r#"
+pub(crate) const CSS: &str = r#"
 :root{--fg:#1d2330;--muted:#5d6678;--line:#d9dde5;--bg:#fff;--panel:#f5f7fa;--accent:#a4502a;
 --crit:#b3261e;--high:#d0570f;--med:#a77a00;--low:#3c6e9f}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
@@ -549,7 +549,27 @@ pub fn render_html(r: &ReportInput) -> String {
 
 /// A Markdown table cell: no column breaks, newlines or raw HTML.
 fn md_cell(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('|', "\\|").replace(['\n', '\r'], " ")
+    md_escape(s)
+}
+
+/// Collected text for Markdown: no raw HTML, newlines, table breaks,
+/// emphasis, code spans or links.
+pub(crate) fn md_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '\n' | '\r' => o.push(' '),
+            '\\' | '|' | '*' | '_' | '`' | '[' | ']' => {
+                o.push('\\');
+                o.push(c);
+            }
+            _ => o.push(c),
+        }
+    }
+    o
 }
 
 /// A code fence longer than any backtick run in `lines`, so collected names
@@ -704,6 +724,625 @@ pub fn render_csv(r: &ReportInput) -> String {
         }
     }
     c
+}
+
+// ------------------------------------------------------ Document model
+
+use crate::doc::{Block, Cell, Col, Doc, Kpi, Span, Table, Tone};
+
+fn subtitle(r: &ReportInput, what: &str) -> String {
+    format!(
+        "{what}Generated {} · snapshot {} · {} objects, {} relationships · CopperHound",
+        r.generated_at,
+        r.snapshot_id,
+        num(r.graph.node_count() as u64),
+        num(r.graph.edge_count() as u64)
+    )
+}
+
+/// Findings with measured Tier Zero impact, largest first.
+fn by_impact<'a>(r: &'a ReportInput) -> Vec<&'a FindingResult> {
+    let mut top: Vec<&FindingResult> = r
+        .findings
+        .iter()
+        .filter(|f| f.exposure.as_ref().is_some_and(|e| e.principals_cut > 0 && e.target == crate::findings::TIER0_LABEL))
+        .collect();
+    top.sort_by_key(|f| std::cmp::Reverse(f.exposure.as_ref().map_or(0, |e| e.principals_cut)));
+    top
+}
+
+fn impact_cell(f: &FindingResult) -> Cell {
+    match &f.exposure {
+        Some(e) => Cell::spans(vec![
+            Span::plain(format!("{:.1}%", e.percent_of_exposed)),
+            Span::muted(format!(" ({}){}", num(e.principals_cut), target_suffix(e.target))),
+        ]),
+        None => Cell::text("—"),
+    }
+}
+
+fn plan_table(g: &Graph, p: &Plan) -> Table {
+    Table {
+        cols: vec![Col::num("#"), Col::text("Sever"), Col::text("Edges to remove"), Col::num("Cuts"), Col::num("Total cut")],
+        rows: p
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let mut edges: Vec<String> = s.edges.iter().take(4).map(|&e| edge_label(g, e)).collect();
+                if s.edges.len() > 4 {
+                    edges.push(format!("… and {} more", s.edges.len() - 4));
+                }
+                vec![
+                    Cell::text((i + 1).to_string()),
+                    Cell::spans(vec![
+                        Span::plain(g.name(s.node)),
+                        Span::muted(format!(" ({}){}", g.kind_name(s.node), if s.needs_window { " · maintenance window" } else { "" })),
+                    ]),
+                    Cell::text(edges.join("\n")),
+                    Cell::text(num(s.principals_cut)),
+                    Cell::text(format!("{:.1}%", s.cumulative_reduction_percent)),
+                ]
+            })
+            .collect(),
+    }
+}
+
+/// The full report as a document (same sections and numbers as
+/// [`render_html`]), for the PDF.
+pub fn full_doc(r: &ReportInput) -> Doc {
+    let g = r.graph;
+    let sm = summary(r);
+    let mut b: Vec<Block> = Vec::new();
+    b.push(Block::Heading("Executive summary".into()));
+    b.push(Block::Kpis(vec![
+        Kpi { value: sm.grade.0.to_string(), label: "Posture grade".into(), tone: grade_tone(sm.grade.0), delta: None },
+        Kpi {
+            value: format!("{:.1}%", sm.exposure_percent),
+            label: format!("{} of {} principals have an attack path to Tier Zero", num(r.tier0.exposed_principals), num(r.tier0.total_principals)),
+            tone: Tone::Normal,
+            delta: None,
+        },
+        Kpi { value: num(r.tier0.tier0_nodes), label: "Tier Zero objects".into(), tone: Tone::Normal, delta: None },
+        Kpi {
+            value: r.findings.len().to_string(),
+            label: format!("findings: {} critical · {} high · {} medium · {} low", sm.by_sev[0], sm.by_sev[1], sm.by_sev[2], sm.by_sev[3]),
+            tone: Tone::Normal,
+            delta: None,
+        },
+    ]));
+    b.push(Block::Para(vec![Span::plain(format!("Grade {}: {}.", sm.grade.0, sm.grade.1))]));
+    let top = by_impact(r);
+    if let Some(f) = top.first() {
+        let e = f.exposure.as_ref().expect("filtered");
+        b.push(Block::Para(vec![
+            Span::bold("Highest-impact fix: "),
+            Span::plain(format!(
+                "{} — resolving it removes every attack path for {} principals ({:.1}% of current exposure).",
+                f.def.title,
+                num(e.principals_cut),
+                e.percent_of_exposed
+            )),
+        ]));
+    }
+    if let Some(p) = r.plan.filter(|p| !p.steps.is_empty()) {
+        let last = p.steps.last().expect("non-empty");
+        b.push(Block::Para(vec![
+            Span::bold("Remediation plan: "),
+            Span::plain(format!(
+                "the {} fixes in section 3 cut exposure by {:.1}% ({} → {} principals).",
+                p.steps.len(),
+                last.cumulative_reduction_percent,
+                num(p.baseline),
+                num(last.exposed_after)
+            )),
+        ]));
+    }
+    if let Some(c) = r.cross_zone_plan.filter(|c| !c.plan.steps.is_empty()) {
+        let last = c.plan.steps.last().expect("non-empty");
+        b.push(Block::Para(vec![
+            Span::bold(format!("Across all {} weighted zones", c.zones.len())),
+            Span::plain(format!(", the {} fixes of the cross-zone plan cut weighted exposure by {:.1}%.", c.plan.steps.len(), last.cumulative_reduction_percent)),
+        ]));
+    }
+
+    b.push(Block::Heading("1. Findings".into()));
+    if r.findings.is_empty() {
+        b.push(Block::Para(vec![Span::plain("No findings.")]));
+    } else {
+        b.push(Block::Table(Table {
+            cols: vec![Col::text("Severity"), Col::text("Finding"), Col::text("Category"), Col::num("Items"), Col::num("Fix removes")],
+            rows: r
+                .findings
+                .iter()
+                .map(|f| {
+                    vec![
+                        Cell::sev(f.def.severity),
+                        Cell::text(f.def.title),
+                        Cell::text(f.def.category),
+                        Cell::text(format!("{}{}", num(f.items.len() as u64), if f.truncated { "+" } else { "" })),
+                        impact_cell(f),
+                    ]
+                })
+                .collect(),
+        }));
+        let bars: Vec<(String, f64)> =
+            top.iter().take(10).map(|f| (f.def.title.to_string(), f.exposure.as_ref().map_or(0.0, |e| e.percent_of_exposed))).collect();
+        if !bars.is_empty() {
+            b.push(Block::Subheading("Exposure removed by fixing each finding".into()));
+            b.push(Block::Bars { bars, unit: "%".into() });
+        }
+    }
+    if !r.accepted.is_empty() {
+        b.push(Block::Subheading("Accepted risks".into()));
+        b.push(Block::Para(vec![Span::muted("Findings accepted as risks; not counted above.")]));
+        b.push(Block::Table(accepted_table(r)));
+    }
+
+    b.push(Block::Heading("2. Posture over time".into()));
+    b.push(Block::Subheading("Principals with a path to Tier Zero".into()));
+    let pts: Vec<(String, f64)> = r.posture.iter().map(|s| (s.created_at.chars().take(10).collect(), s.exposure_percent)).collect();
+    b.push(Block::Line { points: pts, unit: "%".into() });
+    if !r.posture.is_empty() {
+        b.push(Block::Table(Table {
+            cols: vec![Col::text("Snapshot"), Col::num("Objects"), Col::num("Exposed"), Col::num("Exposure"), Col::num("Critical"), Col::num("High")],
+            rows: r
+                .posture
+                .iter()
+                .rev()
+                .take(12)
+                .map(|s| {
+                    let c = |k: &str| s.findings.get(k).copied().unwrap_or(0).to_string();
+                    vec![
+                        Cell::text(s.created_at.clone()),
+                        Cell::text(num(s.nodes)),
+                        Cell::text(num(s.exposed_principals)),
+                        Cell::text(format!("{:.1}%", s.exposure_percent)),
+                        Cell::text(c("critical")),
+                        Cell::text(c("high")),
+                    ]
+                })
+                .collect(),
+        }));
+    }
+
+    b.push(Block::Heading("3. Remediation plan".into()));
+    match r.plan {
+        Some(p) if !p.steps.is_empty() => {
+            b.push(Block::Para(vec![Span::muted(
+                "Ordered by impact. Each step removes every attack path for the principals it cuts; the counts are exact, not estimates.",
+            )]));
+            let bars: Vec<(String, f64)> =
+                p.steps.iter().enumerate().map(|(i, s)| (format!("{}. {}", i + 1, g.name(s.node)), s.cumulative_reduction_percent)).collect();
+            b.push(Block::Bars { bars, unit: "%".into() });
+            b.push(Block::Table(plan_table(g, p)));
+        }
+        _ => b.push(Block::Para(vec![Span::plain("No remediation steps: nothing is exposed, or the plan was not computed.")])),
+    }
+    if let Some(c) = r.cross_zone_plan {
+        b.push(Block::Subheading("Across all zones, by weight".into()));
+        let weights: Vec<String> = c.zones.iter().map(|(n, w)| format!("{n} ×{w}")).collect();
+        b.push(Block::Para(vec![Span::muted(format!(
+            "Each step cuts the most weighted exposure: weight × principals cut off each zone, summed ({}). A principal exposed to two zones counts in both.",
+            weights.join(", ")
+        ))]));
+        if c.plan.steps.is_empty() {
+            b.push(Block::Para(vec![Span::plain("No remediation steps.")]));
+        } else {
+            b.push(Block::Table(Table {
+                cols: vec![Col::num("#"), Col::text("Sever"), Col::text("Cuts per zone"), Col::num("Weighted cut"), Col::num("Total cut")],
+                rows: c
+                    .plan
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        vec![
+                            Cell::text((i + 1).to_string()),
+                            Cell::spans(vec![
+                                Span::plain(g.name(s.node)),
+                                Span::muted(format!(" ({}){}", g.kind_name(s.node), if s.needs_window { " · maintenance window" } else { "" })),
+                            ]),
+                            Cell::text(per_zone(c, s)),
+                            Cell::text(num(s.score)),
+                            Cell::text(format!("{:.1}%", s.cumulative_reduction_percent)),
+                        ]
+                    })
+                    .collect(),
+            }));
+        }
+    }
+
+    let mut sec = 3;
+    if r.zones.len() > 1 {
+        sec += 1;
+        b.push(Block::Heading(format!("{sec}. Zones")));
+        b.push(Block::Para(vec![Span::muted("Principals with an attack path into each privilege zone.")]));
+        let bars: Vec<(String, f64)> = r.zones.iter().map(|z| (z.name.clone(), pct(z.exposure.exposed_principals, z.exposure.total_principals))).collect();
+        b.push(Block::Bars { bars, unit: "%".into() });
+        b.push(Block::Table(Table {
+            cols: vec![Col::text("Zone"), Col::num("Weight"), Col::num("Members"), Col::num("Exposed principals"), Col::num("Exposure"), Col::num("Longest path")],
+            rows: r
+                .zones
+                .iter()
+                .map(|z| {
+                    vec![
+                        Cell::text(z.name.clone()),
+                        Cell::text(z.weight.to_string()),
+                        Cell::text(num(z.members)),
+                        Cell::text(num(z.exposure.exposed_principals)),
+                        Cell::text(format!("{:.1}%", pct(z.exposure.exposed_principals, z.exposure.total_principals))),
+                        Cell::text(z.exposure.max_depth.to_string()),
+                    ]
+                })
+                .collect(),
+        }));
+    }
+    if !r.tier0.choke_points.is_empty() {
+        sec += 1;
+        b.push(Block::Heading(format!("{sec}. Choke points")));
+        b.push(Block::Para(vec![Span::muted("Relationships carrying the most shortest attack paths into Tier Zero.")]));
+        b.push(Block::Table(Table {
+            cols: vec![Col::text("From"), Col::text("Relationship"), Col::text("To"), Col::num("Paths routed")],
+            rows: r
+                .tier0
+                .choke_points
+                .iter()
+                .map(|c| {
+                    vec![
+                        Cell::text(g.name(c.src)),
+                        Cell::text(g.edge_kind_name(c.kind)),
+                        Cell::text(g.name(c.dst)),
+                        Cell::text(num(c.flow.round() as u64)),
+                    ]
+                })
+                .collect(),
+        }));
+    }
+    b.push(Block::Heading(format!("{}. Finding details", sec + 1)));
+    for f in r.findings {
+        let mut items = item_lines(g, f, r.items_per_finding);
+        let more = f.items.len().saturating_sub(items.len());
+        if more > 0 {
+            items.push(format!("… and {} more (full list in the CSV export)", num(more as u64)));
+        }
+        b.push(Block::Finding {
+            severity: f.def.severity,
+            title: f.def.title.to_string(),
+            paras: vec![
+                (None, f.def.description.to_string()),
+                (Some("Impact.".into()), f.def.impact.to_string()),
+                (Some("Remediation.".into()), f.def.remediation.to_string()),
+            ],
+            note: (!f.def.mitre.is_empty()).then(|| format!("MITRE ATT&CK: {}", f.def.mitre.join(", "))),
+            items,
+        });
+    }
+    Doc {
+        title: r.title.to_string(),
+        subtitle: subtitle(r, ""),
+        blocks: b,
+        footnote: Some(
+            "Grades: A no exposure · B some exposure · C >5% or a high finding · D >20% or a critical finding · F >50% or three or more critical findings."
+                .into(),
+        ),
+    }
+}
+
+fn accepted_table(r: &ReportInput) -> Table {
+    Table {
+        cols: vec![Col::text("Severity"), Col::text("Finding"), Col::num("Items"), Col::text("Reason"), Col::text("Accepted by"), Col::text("Expires")],
+        rows: r
+            .accepted
+            .iter()
+            .map(|a| {
+                vec![
+                    Cell::sev(a.severity),
+                    Cell::text(a.title.clone()),
+                    Cell::text(num(a.items as u64)),
+                    Cell::text(a.reason.clone()),
+                    Cell::spans(vec![Span::plain(a.accepted_by.clone()), Span::muted(format!(" {}", a.accepted_at))]),
+                    Cell::text(a.expires_at.clone().unwrap_or_else(|| "never".into())),
+                ]
+            })
+            .collect(),
+    }
+}
+
+/// Why a grade C, D or F was given, in plain words (the conditions of
+/// [`grade`] that hold).
+fn grade_reasons(grade: char, exposure: f64, critical: usize, high: usize) -> Vec<String> {
+    let (min_exposure, findings) = match grade {
+        'F' => (50.0, (critical >= 3).then(|| format!("{critical} critical findings are open"))),
+        'D' => (20.0, (critical > 0).then(|| format!("{critical} critical finding{} open", if critical == 1 { " is" } else { "s are" }))),
+        _ => (5.0, (high > 0).then(|| format!("{high} high finding{} open", if high == 1 { " is" } else { "s are" }))),
+    };
+    let mut out = Vec::new();
+    if exposure >= min_exposure {
+        out.push(format!("{exposure:.1}% of accounts and computers can reach Tier Zero"));
+    }
+    out.extend(findings);
+    out
+}
+
+fn grade_tone(g: char) -> Tone {
+    match g {
+        'A' | 'B' => Tone::Good,
+        'C' => Tone::Sev(Severity::Medium),
+        'D' => Tone::Sev(Severity::High),
+        _ => Tone::Sev(Severity::Critical),
+    }
+}
+
+/// The snapshot before the current one in the posture history, if any.
+fn previous<'a>(r: &'a ReportInput) -> Option<&'a Snapshot> {
+    match r.posture.split_last() {
+        Some((last, rest)) if last.snapshot_id == r.snapshot_id => rest.last(),
+        Some((last, _)) => Some(last),
+        None => None,
+    }
+}
+
+/// "3 → 2" or "3" when unchanged.
+fn change(a: u64, b: u64) -> String {
+    if a == b {
+        num(b)
+    } else {
+        format!("{} → {}", num(a), num(b))
+    }
+}
+
+/// The executive summary: grade, exposure and its trend, what changed since
+/// the previous snapshot, the biggest risks in plain terms and the first
+/// fixes. One or two pages.
+pub fn executive_doc(r: &ReportInput) -> Doc {
+    let g = r.graph;
+    let sm = summary(r);
+    let prev = previous(r);
+    let mut b: Vec<Block> = Vec::new();
+
+    let crit_high = (sm.by_sev[0] + sm.by_sev[1]) as u64;
+    let exposure_delta = prev.map(|p| {
+        let d = sm.exposure_percent - p.exposure_percent;
+        let since = p.created_at.chars().take(10).collect::<String>();
+        if d.abs() < 0.05 {
+            (format!("unchanged since {since}"), Tone::Normal)
+        } else if d < 0.0 {
+            (format!("▼ {:.1} points since {since}", -d), Tone::Good)
+        } else {
+            (format!("▲ {d:.1} points since {since}"), Tone::Bad)
+        }
+    });
+    let ch_delta = prev.map(|p| {
+        let before = p.findings.get("critical").copied().unwrap_or(0) + p.findings.get("high").copied().unwrap_or(0);
+        match crit_high.cmp(&before) {
+            std::cmp::Ordering::Less => (format!("▼ {} fewer than before", before - crit_high), Tone::Good),
+            std::cmp::Ordering::Greater => (format!("▲ {} more than before", crit_high - before), Tone::Bad),
+            std::cmp::Ordering::Equal => ("same as before".into(), Tone::Normal),
+        }
+    });
+    b.push(Block::Kpis(vec![
+        Kpi { value: sm.grade.0.to_string(), label: "Posture grade".into(), tone: grade_tone(sm.grade.0), delta: None },
+        Kpi {
+            value: format!("{:.1}%", sm.exposure_percent),
+            label: "of accounts and computers can reach Tier Zero".into(),
+            tone: Tone::Normal,
+            delta: exposure_delta,
+        },
+        Kpi {
+            value: num(r.tier0.exposed_principals),
+            label: format!("principals with an attack path, of {}", num(r.tier0.total_principals)),
+            tone: Tone::Normal,
+            delta: None,
+        },
+        Kpi {
+            value: crit_high.to_string(),
+            label: format!("critical and high findings open ({} critical)", sm.by_sev[0]),
+            tone: if sm.by_sev[0] > 0 { Tone::Sev(Severity::Critical) } else if sm.by_sev[1] > 0 { Tone::Sev(Severity::High) } else { Tone::Good },
+            delta: ch_delta,
+        },
+    ]));
+    let verdict = match sm.grade.0 {
+        'A' => "No account or computer outside Tier Zero has an attack path to it.".to_string(),
+        'B' => format!(
+            "A small number of principals ({}) can reach Tier Zero; no critical or high finding is open.",
+            num(r.tier0.exposed_principals)
+        ),
+        _ => {
+            let mut s = format!("Grade {}: {}.", sm.grade.0, grade_reasons(sm.grade.0, sm.exposure_percent, sm.by_sev[0], sm.by_sev[1]).join(", and "));
+            if r.tier0.exposed_principals > 0 {
+                s.push_str(&format!(
+                    " An attacker who takes over any one of {} accounts or computers can follow existing permissions to domain control.",
+                    num(r.tier0.exposed_principals)
+                ));
+            }
+            s
+        }
+    };
+    b.push(Block::Para(vec![Span::plain(verdict)]));
+
+    // What changed.
+    if let Some(p) = prev {
+        b.push(Block::Heading("Since the last assessment".into()));
+        let since = p.created_at.chars().take(10).collect::<String>();
+        let mut s = vec![Span::plain(format!(
+            "Compared with {since}: exposure {:.1}% → {:.1}%, principals with a path {}, critical findings {}, high findings {}.",
+            p.exposure_percent,
+            sm.exposure_percent,
+            change(p.exposed_principals, r.tier0.exposed_principals),
+            change(p.findings.get("critical").copied().unwrap_or(0), sm.by_sev[0] as u64),
+            change(p.findings.get("high").copied().unwrap_or(0), sm.by_sev[1] as u64),
+        ))];
+        let accepted: std::collections::BTreeSet<&str> = r.accepted.iter().map(|a| a.id.as_str()).collect();
+        let had = |id: &str| p.finding_counts.get(id).is_some_and(|&n| n > 0);
+        let new: Vec<&str> = r.findings.iter().filter(|f| !f.items.is_empty() && !had(f.def.id)).map(|f| f.def.title).collect();
+        let open: std::collections::BTreeSet<&str> = r.findings.iter().filter(|f| !f.items.is_empty()).map(|f| f.def.id).collect();
+        let catalog = crate::findings::CATALOG;
+        let resolved: Vec<&str> = p
+            .finding_counts
+            .iter()
+            .filter(|(id, &n)| n > 0 && !open.contains(id.as_str()) && !accepted.contains(id.as_str()))
+            .filter_map(|(id, _)| catalog.iter().find(|d| d.id == id).map(|d| d.title))
+            .collect();
+        if !new.is_empty() {
+            s.push(Span::bold(" New: "));
+            s.push(Span::plain(format!("{}.", new.join("; "))));
+        }
+        if !resolved.is_empty() {
+            s.push(Span::bold(" Resolved: "));
+            s.push(Span::plain(format!("{}.", resolved.join("; "))));
+        }
+        b.push(Block::Para(s));
+        let pts: Vec<(String, f64)> = r.posture.iter().map(|s| (s.created_at.chars().take(10).collect(), s.exposure_percent)).collect();
+        if pts.len() >= 2 {
+            b.push(Block::Line { points: pts, unit: "%".into() });
+        }
+    }
+
+    // Biggest risks: critical and high first, then by measured impact.
+    let mut risks: Vec<&FindingResult> = r.findings.iter().filter(|f| !f.items.is_empty()).collect();
+    risks.sort_by(|a, b| {
+        (a.def.severity as u8)
+            .cmp(&(b.def.severity as u8))
+            .then_with(|| b.exposure.as_ref().map_or(0, |e| e.principals_cut).cmp(&a.exposure.as_ref().map_or(0, |e| e.principals_cut)))
+            .then_with(|| b.items.len().cmp(&a.items.len()))
+    });
+    b.push(Block::Heading("Biggest risks".into()));
+    if risks.is_empty() {
+        b.push(Block::Para(vec![Span::plain("No open findings.")]));
+    } else {
+        b.push(Block::Table(Table {
+            cols: vec![Col::text("Severity"), Col::text("Risk"), Col::num("Affected"), Col::num("Fixing it removes")],
+            rows: risks
+                .iter()
+                .take(5)
+                .map(|f| {
+                    vec![
+                        Cell::sev(f.def.severity),
+                        Cell::spans(vec![Span::bold(f.def.title), Span::muted(format!(" {}", f.def.impact))]),
+                        Cell::text(format!("{}{}", num(f.items.len() as u64), if f.truncated { "+" } else { "" })),
+                        match &f.exposure {
+                            Some(e) if e.principals_cut > 0 => Cell::text(format!("{} principal{}", num(e.principals_cut), if e.principals_cut == 1 { "" } else { "s" })),
+                            _ => Cell::text("—"),
+                        },
+                    ]
+                })
+                .collect(),
+        }));
+        if risks.len() > 5 {
+            b.push(Block::Para(vec![Span::muted(format!("{} more findings are in the full report.", risks.len() - 5))]));
+        }
+    }
+
+    // First fixes.
+    b.push(Block::Heading("What to fix first".into()));
+    match r.plan.filter(|p| !p.steps.is_empty()) {
+        Some(p) => {
+            let steps: Vec<Vec<Span>> = p
+                .steps
+                .iter()
+                .take(5)
+                .map(|s| {
+                    let n = s.edges.len();
+                    let mut v = vec![
+                        Span::bold(format!(
+                            "Remove {} permission{} that make{} {} a stepping stone",
+                            n,
+                            if n == 1 { "" } else { "s" },
+                            if n == 1 { "s" } else { "" },
+                            g.name(s.node)
+                        )),
+                        Span::muted(format!(" ({})", g.kind_name(s.node))),
+                        Span::plain(format!(
+                            ": {} fewer principal{} can reach Tier Zero; {:.1}% of the exposure is gone after this step.",
+                            num(s.principals_cut),
+                            if s.principals_cut == 1 { "" } else { "s" },
+                            s.cumulative_reduction_percent
+                        )),
+                    ];
+                    if s.needs_window {
+                        v.push(Span::muted(" Needs a maintenance window."));
+                    }
+                    v
+                })
+                .collect();
+            let done = p.steps[..p.steps.len().min(5)].last().expect("non-empty");
+            b.push(Block::Steps(steps));
+            b.push(Block::Para(vec![Span::plain(format!(
+                "Together these {} changes take exposure from {} to {} principals.",
+                p.steps.len().min(5),
+                num(p.baseline),
+                num(done.exposed_after)
+            ))]));
+        }
+        None => b.push(Block::Para(vec![Span::plain(if r.tier0.exposed_principals == 0 {
+            "Nothing to cut: no principal outside Tier Zero has a path to it."
+        } else {
+            "The remediation plan was not computed for this report."
+        })])),
+    }
+
+    if !r.accepted.is_empty() {
+        let soon = r.accepted.iter().filter(|a| a.expires_at.as_deref().is_some_and(|e| days_until(r.generated_at, e).is_some_and(|d| d <= 30))).count();
+        let mut s = format!(
+            "{} finding{} accepted as risk{} and left out above.",
+            r.accepted.len(),
+            if r.accepted.len() == 1 { " is" } else { "s are" },
+            if r.accepted.len() == 1 { "" } else { "s" }
+        );
+        match (soon, r.accepted.len()) {
+            (0, _) => {}
+            (1, 1) => s.push_str(" The acceptance expires within 30 days."),
+            (n, total) if n == total => s.push_str(" All of the acceptances expire within 30 days."),
+            (1, _) => s.push_str(" One of the acceptances expires within 30 days."),
+            (n, _) => s.push_str(&format!(" {n} of the acceptances expire within 30 days.")),
+        }
+        b.push(Block::Para(vec![Span::muted(s)]));
+    }
+
+    Doc {
+        title: r.title.to_string(),
+        subtitle: subtitle(r, "Executive summary · "),
+        blocks: b,
+        footnote: Some(
+            "Exposure counts the users, computers and service principals outside Tier Zero that have an attack path to it. \
+             Affected: objects a finding lists. Fixing it removes: principals that lose every path to Tier Zero when that finding \
+             alone is fixed (— when they still have other paths). Counts are exact for the collected data; the full report lists \
+             every finding, item and plan step."
+                .into(),
+        ),
+    }
+}
+
+/// Whole days from `now` to `then` (both RFC 3339, dates compared).
+fn days_until(now: &str, then: &str) -> Option<i64> {
+    let day = |s: &str| -> Option<i64> {
+        let y: i64 = s.get(0..4)?.parse().ok()?;
+        let m: i64 = s.get(5..7)?.parse().ok()?;
+        let d: i64 = s.get(8..10)?.parse().ok()?;
+        // Days since 1970-01-01 (proleptic Gregorian).
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+        Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468)
+    };
+    Some(day(then)? - day(now)?)
+}
+
+/// Executive summary as `html`, `md` or `pdf`.
+pub fn render_executive(r: &ReportInput, ext: &str) -> Vec<u8> {
+    let d = executive_doc(r);
+    match ext {
+        "md" => crate::doc::to_markdown(&d).into_bytes(),
+        "pdf" => crate::pdf::render(&d, r.generated_at),
+        _ => crate::doc::to_html(&d).into_bytes(),
+    }
+}
+
+/// The full report as PDF.
+pub fn render_pdf(r: &ReportInput) -> Vec<u8> {
+    crate::pdf::render(&full_doc(r), r.generated_at)
 }
 
 #[cfg(test)]

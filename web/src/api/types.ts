@@ -1226,10 +1226,13 @@ export interface SettingsResponse {
   watch_status: WatchStatus;
 }
 
-export type ReportFormat = "html" | "md" | "csv";
+export type ReportFormat = "html" | "pdf" | "md" | "csv";
+/** The full assessment or the one-to-two-page executive summary (not CSV). */
+export type ReportKind = "full" | "executive";
 
 export interface ReportParams {
   format: ReportFormat;
+  kind?: ReportKind;
   title?: string;
   plan_steps?: number;
   items?: number;
@@ -1444,6 +1447,7 @@ export interface ScheduleInput {
   enabled: boolean;
   when: ScheduleWhen;
   format: ReportFormat;
+  report: ReportKind;
   title: string;
   plan_steps: number;
   channels: string[];

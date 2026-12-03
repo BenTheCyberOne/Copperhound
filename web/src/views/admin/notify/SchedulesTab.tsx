@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, errorMessage } from "../../../api/client";
-import { WEEKDAYS, type ChannelOut, type ReportFormat, type Schedule, type ScheduleInput, type ScheduleWhen, type Weekday } from "../../../api/types";
+import { WEEKDAYS, type ChannelOut, type ReportFormat, type ReportKind, type Schedule, type ScheduleInput, type ScheduleWhen, type Weekday } from "../../../api/types";
 import { Modal } from "../../../components/Modal";
 import { NumberField } from "../../../components/NumberField";
 import { EmptyState } from "../../../components/StatusView";
@@ -15,14 +15,30 @@ const NEW_SCHEDULE: ScheduleInput = {
   name: "",
   enabled: true,
   when: { kind: "weekly", weekday: "mon", at: "07:00" },
-  format: "html",
+  format: "pdf",
+  report: "full",
   title: "",
   plan_steps: 10,
   channels: [],
 };
 
 function inputOf(s: Schedule): ScheduleInput {
-  return { name: s.name, enabled: s.enabled, when: s.when, format: s.format, title: s.title, plan_steps: s.plan_steps, channels: s.channels };
+  return { name: s.name, enabled: s.enabled, when: s.when, format: s.format, report: s.report ?? "full", title: s.title, plan_steps: s.plan_steps, channels: s.channels };
+}
+
+/** Attachment choices: format and report kind together. */
+const ATTACHMENTS: { value: string; label: string; format: ReportFormat; report: ReportKind }[] = [
+  { value: "pdf:full", label: "PDF report", format: "pdf", report: "full" },
+  { value: "pdf:executive", label: "PDF executive summary", format: "pdf", report: "executive" },
+  { value: "html:full", label: "HTML report", format: "html", report: "full" },
+  { value: "html:executive", label: "HTML executive summary", format: "html", report: "executive" },
+  { value: "md:full", label: "Markdown report", format: "md", report: "full" },
+  { value: "csv:full", label: "CSV (one row per finding item)", format: "csv", report: "full" },
+];
+
+function attachmentLabel(s: Pick<ScheduleInput, "format" | "report">): string {
+  const a = ATTACHMENTS.find((x) => x.format === s.format && x.report === (s.report ?? "full"));
+  return a ? a.label : s.format.toUpperCase();
 }
 
 function ScheduleDialog({
@@ -118,17 +134,29 @@ function ScheduleDialog({
           <label htmlFor="sc-title">Title</label>
           <input id="sc-title" value={s.title} maxLength={200} placeholder={s.name || "defaults to the name"} onChange={(e) => set("title", e.target.value)} />
           <label htmlFor="sc-format">Attachment</label>
-          <select id="sc-format" value={s.format} onChange={(e) => set("format", e.target.value as ReportFormat)}>
-            <option value="html">HTML report</option>
-            <option value="md">Markdown report</option>
-            <option value="csv">CSV (one row per finding item)</option>
+          <select
+            id="sc-format"
+            value={`${s.format}:${s.report ?? "full"}`}
+            onChange={(e) => {
+              const a = ATTACHMENTS.find((x) => x.value === e.target.value);
+              if (a) {
+                set("format", a.format);
+                set("report", a.report);
+              }
+            }}
+          >
+            {ATTACHMENTS.map((a) => (
+              <option key={a.value} value={a.value}>
+                {a.label}
+              </option>
+            ))}
           </select>
           <label htmlFor="sc-steps">Plan steps</label>
           <NumberField id="sc-steps" min={0} max={50} value={s.plan_steps} onCommit={(v) => set("plan_steps", Math.round(v))} />
         </div>
         <span className="muted small-text">
           Every channel gets the grade, exposure, finding counts, top findings and the change since the previous snapshot. The
-          full report (with {s.plan_steps} remediation-plan steps) is attached to emails only
+          {s.report === "executive" ? " executive summary" : " full report"} (with {s.plan_steps} remediation-plan steps) is attached to emails only
           {hasEmail ? "." : " — none of the selected channels is email."}
         </span>
         <label className="toggle">
@@ -286,7 +314,7 @@ export function SchedulesTab({ channels }: { channels: ChannelOut[] }) {
                     <td>
                       <strong>{s.name}</strong>
                       <div className="muted small-text">
-                        {s.format.toUpperCase()} · {s.plan_steps} plan steps
+                        {attachmentLabel(s)} · {s.plan_steps} plan steps
                       </div>
                     </td>
                     <td className="nowrap">

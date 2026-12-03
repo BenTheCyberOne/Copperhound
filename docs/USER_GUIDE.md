@@ -240,15 +240,16 @@ into your SIEM, along with the audit log, add a destination under Notifications 
 
 ## Reports
 
-**Reports** produces an assessment report as HTML (open or download), Markdown or CSV:
+**Reports** makes two documents, each as PDF, HTML or Markdown:
 
-- executive summary;
-- findings with guidance;
-- exposure and choke points;
-- optionally, the first steps of the remediation plan;
-- with custom zones, exposure per zone and a plan across all zones by weight.
+- **Executive summary**: a page or two for the people who decide. The grade and why, what changed since last
+  time, the biggest risks and the first fixes.
+- **Full report**: everything, for the people doing the work. Every finding with guidance, exposure and
+  choke points, the remediation plan and, with custom zones, exposure per zone. Also as CSV, one row per
+  finding item.
 
-It is also available from the CLI (`copperhound report`, with `--zone` for zones) and the API.
+Scheduled reports can email either one. Both are in the CLI too (`copperhound report`, `--executive` for the
+summary) and the API.
 
 ## Administration
 

@@ -8,6 +8,12 @@ Notable changes to CopperHound. The format follows
 
 ### Added
 
+- **PDF reports and an executive summary**: the full report is now also a PDF, and a new one-to-two-page
+  executive summary (grade and why, change since the last snapshot, new and resolved findings, biggest risks,
+  first fixes) comes as PDF, HTML or Markdown. Reports page, `GET /report?format=pdf&kind=executive`,
+  `copperhound report --executive`, and scheduled reports can attach either. PDFs are built in-process with
+  embedded Liberation Sans (SIL OFL 1.1); no browser or external tool is needed.
+
 - `ADCSESC7`: CA managers. A certificate manager with Enroll on the CA, or a CA administrator on a CA without
   role separation, reaches the domain through a template that takes the subject from the request; the
   manager issues the request the CA denied.

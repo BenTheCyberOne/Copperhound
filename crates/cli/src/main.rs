@@ -121,12 +121,16 @@ enum Cmd {
         #[arg(long, default_value_t = 1)]
         tier0_weight: u32,
     },
-    /// Assessment report (HTML, Markdown or CSV) for a graph.
+    /// Assessment report (HTML, PDF, Markdown or CSV) for a graph.
     Report {
         graph: PathBuf,
-        /// Output file; the format follows the extension (.html, .md, .csv).
+        /// Output file; the format follows the extension (.html, .pdf, .md, .csv).
         #[arg(short, long)]
         out: PathBuf,
+        /// The one-to-two-page executive summary instead of the full report
+        /// (.html, .pdf or .md).
+        #[arg(long)]
+        executive: bool,
         #[arg(long, default_value = "Attack path assessment")]
         title: String,
         #[arg(long, default_value_t = 10)]
@@ -395,7 +399,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Report { graph, out, title, plan_steps, items, zones, tier0_weight } => {
+        Cmd::Report { graph, out, executive, title, plan_steps, items, zones, tier0_weight } => {
             let g = open(&graph)?;
             let t = Instant::now();
             let tier0 = g.nodes_with_flag(flags::TIER0);
@@ -432,13 +436,18 @@ fn main() -> Result<()> {
                 zones: &zone_reports,
                 cross_zone_plan: cross.as_ref(),
             };
-            let text = match ext.as_str() {
-                "md" | "markdown" => ch_analysis::report::render_markdown(&input),
-                "csv" => ch_analysis::report::render_csv(&input),
-                "html" | "htm" => ch_analysis::report::render_html(&input),
-                other => anyhow::bail!("unsupported report extension .{other} (use .html, .md or .csv)"),
+            let bytes = match (ext.as_str(), executive) {
+                ("md" | "markdown", true) => ch_analysis::report::render_executive(&input, "md"),
+                ("pdf", true) => ch_analysis::report::render_executive(&input, "pdf"),
+                ("html" | "htm", true) => ch_analysis::report::render_executive(&input, "html"),
+                (other, true) => anyhow::bail!("unsupported executive summary extension .{other} (use .html, .pdf or .md)"),
+                ("md" | "markdown", false) => ch_analysis::report::render_markdown(&input).into_bytes(),
+                ("csv", false) => ch_analysis::report::render_csv(&input).into_bytes(),
+                ("html" | "htm", false) => ch_analysis::report::render_html(&input).into_bytes(),
+                ("pdf", false) => ch_analysis::report::render_pdf(&input),
+                (other, false) => anyhow::bail!("unsupported report extension .{other} (use .html, .pdf, .md or .csv)"),
             };
-            std::fs::write(&out, text)?;
+            std::fs::write(&out, bytes)?;
             eprintln!("report → {} ({} findings, {:.2}s)", out.display(), findings.len(), t.elapsed().as_secs_f64());
             Ok(())
         }

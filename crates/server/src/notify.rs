@@ -511,7 +511,6 @@ async fn post_json(url: &str, body: &Value, extra: &[(&str, String)]) -> Result<
 }
 
 async fn send_email(c: &Channel, m: &Message) -> Result<(), SendError> {
-    use lettre::message::{header::ContentType, Attachment as MailAttachment, Mailbox, MultiPart, SinglePart};
     use lettre::transport::smtp::authentication::Credentials;
     use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
     let perm = |msg: String| SendError { retry: false, msg };
@@ -526,6 +525,19 @@ async fn send_email(c: &Channel, m: &Message) -> Result<(), SendError> {
         builder = builder.credentials(Credentials::new(c.smtp_username.clone(), c.smtp_password.clone()));
     }
     let mailer = builder.build();
+    let email = build_email(c, m)?;
+    match tokio::time::timeout(SMTP_TIMEOUT * 2, mailer.send(email)).await {
+        Err(_) => Err(SendError { retry: true, msg: "smtp: timed out".into() }),
+        Ok(Err(e)) => Err(SendError { retry: !e.is_permanent(), msg: format!("smtp: {e}") }),
+        Ok(Ok(_)) => Ok(()),
+    }
+}
+
+/// The email for a message: plain text, plus the report as an attachment
+/// (binary bodies are base64-encoded).
+fn build_email(c: &Channel, m: &Message) -> Result<lettre::Message, SendError> {
+    use lettre::message::{header::ContentType, Attachment as MailAttachment, Mailbox, MultiPart, SinglePart};
+    let perm = |msg: String| SendError { retry: false, msg };
     let mut mb = lettre::Message::builder()
         .from(c.email_from.parse::<Mailbox>().map_err(|e| perm(format!("email_from: {e}")))?)
         .subject(m.title.clone());
@@ -533,7 +545,7 @@ async fn send_email(c: &Channel, m: &Message) -> Result<(), SendError> {
         mb = mb.to(t.parse::<Mailbox>().map_err(|e| perm(format!("recipient {t}: {e}")))?);
     }
     let text = plain_text(m);
-    let email = match &m.attachment {
+    match &m.attachment {
         Some(a) => {
             let ct = ContentType::parse(&a.content_type).map_err(|e| perm(format!("attachment type: {e}")))?;
             mb.multipart(
@@ -544,12 +556,7 @@ async fn send_email(c: &Channel, m: &Message) -> Result<(), SendError> {
         }
         None => mb.header(ContentType::TEXT_PLAIN).body(text),
     }
-    .map_err(|e| perm(format!("building email: {e}")))?;
-    match tokio::time::timeout(SMTP_TIMEOUT * 2, mailer.send(email)).await {
-        Err(_) => Err(SendError { retry: true, msg: "smtp: timed out".into() }),
-        Ok(Err(e)) => Err(SendError { retry: !e.is_permanent(), msg: format!("smtp: {e}") }),
-        Ok(Ok(_)) => Ok(()),
-    }
+    .map_err(|e| perm(format!("building email: {e}")))
 }
 
 async fn send_once(c: &Channel, m: &Message) -> Result<(), SendError> {
@@ -727,6 +734,40 @@ mod tests {
 
     fn input(v: Value) -> ChannelIn {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// A PDF report attachment survives the trip into MIME: base64, its
+    /// content type and file name, and the exact bytes.
+    #[test]
+    fn email_carries_binary_attachment() {
+        use base64::Engine as _;
+        let c = merge_channel(
+            None,
+            input(json!({"name":"mail","type":"email","smtp_host":"smtp.example.com","email_from":"CopperHound <ch@example.com>","email_to":["soc@example.com"]})),
+        )
+        .unwrap();
+        let body: Vec<u8> = b"%PDF-1.7\n".iter().copied().chain((0..=255u8).cycle().take(3000)).collect();
+        let m = Message {
+            event: "report",
+            title: "Weekly".into(),
+            lines: vec!["Grade F".into()],
+            facts: vec![],
+            link: None,
+            color: "0090FF",
+            data: json!({}),
+            attachment: Some(Attachment {
+                filename: "copperhound-executive-summary-s1.pdf".into(),
+                content_type: "application/pdf".into(),
+                body: body.clone(),
+            }),
+        };
+        let raw = String::from_utf8(build_email(&c, &m).map_err(|e| e.msg).unwrap().formatted()).unwrap();
+        assert!(raw.contains("Content-Type: application/pdf"), "{raw}");
+        // Long names are folded per RFC 2231 (`filename*0=`).
+        assert!(raw.contains("=\"copperhound-executive-summary-s1.pdf\"") && raw.contains("Content-Disposition: attachment"));
+        let part = raw.split("Content-Transfer-Encoding: base64").nth(1).expect("base64 part");
+        let b64: String = part.split("\r\n\r\n").nth(1).unwrap().split("--").next().unwrap().chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(b64).unwrap(), body);
     }
 
     #[test]

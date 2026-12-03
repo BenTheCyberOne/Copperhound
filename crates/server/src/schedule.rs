@@ -23,6 +23,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const TICK: Duration = Duration::from_secs(20);
 const MAX_SCHEDULES: usize = 100;
 const DAY: i64 = 86_400;
+
+fn full_report() -> String {
+    "full".into()
+}
 const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,8 +46,11 @@ pub struct Schedule {
     pub name: String,
     pub enabled: bool,
     pub when: When,
-    /// Report format for email attachments: `html`, `md` or `csv`.
+    /// Report format for email attachments: `html`, `pdf`, `md` or `csv`.
     pub format: String,
+    /// `full` or `executive` (the executive summary; not as CSV).
+    #[serde(default = "full_report")]
+    pub report: String,
     pub title: String,
     pub plan_steps: usize,
     pub channels: Vec<String>,
@@ -303,21 +310,21 @@ pub async fn run_schedule(st: Arc<AppState>, id: String, scheduled: bool) {
             let mut err = None;
             if wants_email {
                 let (st2, res2, fmt, t2, steps) = (st.clone(), res.clone(), sched.format.clone(), title.clone(), sched.plan_steps);
+                let kind = crate::analysis::ReportKind::parse(Some(&sched.report), &sched.format).unwrap_or(crate::analysis::ReportKind::Full);
                 let rendered = tokio::task::spawn_blocking(move || {
-                    crate::analysis::render_report(&st2, &res2, &fmt, Some(&t2), steps, 25)
+                    crate::analysis::render_report(&st2, &res2, &fmt, kind, Some(&t2), steps, 25)
                 })
                 .await;
                 match rendered {
-                    Ok(Ok((text, snap))) => {
-                        let ct = match sched.format.as_str() {
-                            "md" => "text/markdown; charset=utf-8",
-                            "csv" => "text/csv; charset=utf-8",
-                            _ => "text/html; charset=utf-8",
+                    Ok(Ok((body, snap))) => {
+                        let stem = match kind {
+                            crate::analysis::ReportKind::Full => "copperhound-report",
+                            crate::analysis::ReportKind::Executive => "copperhound-executive-summary",
                         };
                         msg.attachment = Some(Attachment {
-                            filename: format!("copperhound-report-{snap}.{}", sched.format),
-                            content_type: ct.into(),
-                            body: text.into_bytes(),
+                            filename: format!("{stem}-{snap}.{}", sched.format),
+                            content_type: crate::analysis::report_content_type(&sched.format).into(),
+                            body,
                         });
                     }
                     Ok(Err(_)) | Err(_) => err = Some("report rendering failed; summary sent without attachment".to_string()),
@@ -365,6 +372,9 @@ pub struct ScheduleIn {
     when: When,
     #[serde(default)]
     format: Option<String>,
+    /// `full` (default) or `executive`.
+    #[serde(default)]
+    report: Option<String>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -373,16 +383,20 @@ pub struct ScheduleIn {
     channels: Vec<String>,
 }
 
-fn validate(st: &AppState, r: &ScheduleIn) -> Result<(When, String), ApiError> {
+fn validate(st: &AppState, r: &ScheduleIn) -> Result<(When, String, String), ApiError> {
     if r.name.trim().is_empty() || r.name.len() > 100 {
         return Err(ApiError::bad("name must be 1-100 characters"));
     }
     let when = validate_when(&r.when).map_err(ApiError::bad)?;
     let format = r.format.clone().unwrap_or_else(|| "html".into()).to_ascii_lowercase();
     let format = match format.as_str() {
-        "html" | "md" | "csv" => format,
+        "html" | "pdf" | "md" | "csv" => format,
         "markdown" => "md".into(),
-        _ => return Err(ApiError::bad("format must be html, md or csv")),
+        _ => return Err(ApiError::bad("format must be html, pdf, md or csv")),
+    };
+    let report = match crate::analysis::ReportKind::parse(r.report.as_deref(), &format)? {
+        crate::analysis::ReportKind::Full => "full",
+        crate::analysis::ReportKind::Executive => "executive",
     };
     if r.title.as_ref().is_some_and(|t| t.len() > 200) {
         return Err(ApiError::bad("title must be at most 200 characters"));
@@ -399,7 +413,7 @@ fn validate(st: &AppState, r: &ScheduleIn) -> Result<(When, String), ApiError> {
             return Err(ApiError::bad(format!("unknown channel '{id}'")));
         }
     }
-    Ok((when, format))
+    Ok((when, format, report.to_string()))
 }
 
 /// `GET /schedules`
@@ -409,7 +423,7 @@ pub async fn list(State(st): St) -> Json<Value> {
 
 /// `POST /schedules`
 pub async fn create(State(st): St, Json(r): Json<ScheduleIn>) -> Result<Json<Schedule>, ApiError> {
-    let (when, format) = validate(&st, &r)?;
+    let (when, format, report) = validate(&st, &r)?;
     let mut list = st.notify.schedules.lock();
     if list.len() >= MAX_SCHEDULES {
         return Err(ApiError::bad(format!("at most {MAX_SCHEDULES} schedules")));
@@ -421,6 +435,7 @@ pub async fn create(State(st): St, Json(r): Json<ScheduleIn>) -> Result<Json<Sch
         enabled: r.enabled.unwrap_or(true),
         when,
         format,
+        report,
         title: r.title.unwrap_or_default().trim().into(),
         plan_steps: r.plan_steps.unwrap_or(10),
         channels: r.channels,
@@ -439,7 +454,7 @@ pub async fn create(State(st): St, Json(r): Json<ScheduleIn>) -> Result<Json<Sch
 
 /// `PUT /schedules/{id}` — replaces the definition; run history is kept.
 pub async fn update(State(st): St, Path(id): Path<String>, Json(r): Json<ScheduleIn>) -> Result<Json<Schedule>, ApiError> {
-    let (when, format) = validate(&st, &r)?;
+    let (when, format, report) = validate(&st, &r)?;
     let mut list = st.notify.schedules.lock();
     let s = list.iter_mut().find(|s| s.id == id).ok_or_else(|| ApiError::not_found(format!("no schedule '{id}'")))?;
     let last = s.last_run.as_deref().and_then(parse_ts);
@@ -448,6 +463,7 @@ pub async fn update(State(st): St, Path(id): Path<String>, Json(r): Json<Schedul
     s.enabled = r.enabled.unwrap_or(true);
     s.when = when;
     s.format = format;
+    s.report = report;
     s.title = r.title.unwrap_or_default().trim().into();
     s.plan_steps = r.plan_steps.unwrap_or(10);
     s.channels = r.channels;

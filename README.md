@@ -259,7 +259,8 @@ Each version, in short; the details are in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-Apache-2.0. CopperHound is an independent project and is not affiliated with
+Apache-2.0. PDF reports embed Liberation Sans, under the SIL Open Font License 1.1
+(`crates/analysis/fonts/LICENSE-OFL.txt`). CopperHound is an independent project and is not affiliated with
 SpecterOps or BloodHound; it reads the open collector output formats.
 
 Use CopperHound only against environments you are authorised to assess.

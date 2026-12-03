@@ -366,8 +366,40 @@ async fn v12_findings_simulation_zones_posture() {
             assert!(body.lines().count() > 5);
         }
     }
-    let (s, _) = call(&app, get("/api/v1/report?format=pdf", t)).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // PDF: the full report carries the same findings and plan as the HTML.
+    let html = {
+        let resp = app.clone().oneshot(get("/api/v1/report?format=html", t)).await.unwrap();
+        String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    };
+    let resp = app.clone().oneshot(get("/api/v1/report?format=pdf&download=1", t)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/pdf");
+    assert!(resp.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().contains("copperhound-report-"));
+    let pdf = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    assert!(pdf.starts_with(b"%PDF-"));
+    let text = ch_analysis::pdf::extract_text(&pdf).join("\n");
+    for f in list {
+        let title = f["title"].as_str().unwrap();
+        assert!(html.contains(title) && text.contains(title), "PDF lacks finding {title}");
+    }
+    assert!(text.contains("3. Remediation plan") && text.contains("Finding details"));
+    // Executive summary: html, pdf and md; not csv.
+    for (fmt, ctype) in [("html", "text/html"), ("pdf", "application/pdf"), ("md", "text/markdown")] {
+        let resp = app.clone().oneshot(get(&format!("/api/v1/report?format={fmt}&kind=executive&download=1"), t)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{fmt}");
+        assert!(resp.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with(ctype));
+        assert!(resp.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().contains(&format!("copperhound-executive-summary-{first_snapshot}.{fmt}")));
+        let body = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+        let text = if fmt == "pdf" { ch_analysis::pdf::extract_text(&body).join("\n") } else { String::from_utf8(body).unwrap() };
+        for needle in ["Biggest risks", "What to fix first", "Posture grade"] {
+            assert!(text.contains(needle), "{fmt}: {needle}");
+        }
+        assert!(!text.contains("Finding details"), "{fmt}: the summary is not the full report");
+    }
+    for bad in ["format=csv&kind=executive", "format=pdf&kind=brief", "format=docx"] {
+        let (s, _) = call(&app, get(&format!("/api/v1/report?{bad}"), t)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
 
     let (s, v) = call(&app, get("/api/v1/findings/privileged-sessions?limit=2", t)).await;
     assert_eq!(s, StatusCode::OK, "{v}");

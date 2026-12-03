@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ApiError, ComputingError, api, errorMessage } from "../api/client";
-import type { ReportFormat } from "../api/types";
+import type { ReportFormat, ReportKind } from "../api/types";
 import { EnvironmentSelect } from "../components/EnvironmentSelect";
 import { NumberField } from "../components/NumberField";
 import { useEnvironment } from "../hooks/useEnvironment";
@@ -23,6 +23,7 @@ function saveBlob(blob: Blob, filename: string): void {
 export function ReportsView() {
   const { generation } = useCatalog();
   const [env, setEnv, envs] = useEnvironment(generation);
+  const [kind, setKind] = useState<ReportKind>("full");
   const [title, setTitle] = useState("Attack path assessment");
   const [planSteps, setPlanSteps] = useState(10);
   const [items, setItems] = useState(25);
@@ -39,15 +40,17 @@ export function ReportsView() {
     setBusy(`${format}-${download}`);
     setStatus(null);
     try {
-      const { blob, filename } = await api.report({ format, title, plan_steps: planSteps, items, download, env });
+      const { blob, filename } = await api.report({ format, kind, title, plan_steps: planSteps, items, download, env });
       if (download) {
-        saveBlob(blob, filename.endsWith(`.${format}`) ? filename : `copperhound-report.${format}`);
-        setStatus({ text: `Saved ${filename}.`, kind: "info" });
+        const fallback = kind === "executive" ? `copperhound-executive-summary.${format}` : `copperhound-report.${format}`;
+        const name = filename.endsWith(`.${format}`) ? filename : fallback;
+        saveBlob(blob, name);
+        setStatus({ text: `Saved ${name}.`, kind: "info" });
       } else {
         const url = URL.createObjectURL(new Blob([blob], { type: "text/html" }));
         if (win) win.location.href = url;
         else window.open(url, "_blank");
-        // Keep the URL alive long enough for the tab (and its print preview) to load it.
+        // Keep the URL alive long enough for the tab to load it.
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
         setStatus({ text: "Report opened in a new tab.", kind: "info" });
       }
@@ -77,14 +80,21 @@ export function ReportsView() {
         <div>
           <h1>Reports</h1>
           <p className="muted">
-            A self-contained assessment of the current snapshot: Tier Zero exposure, every finding with sample items, the
-            remediation plan and the posture trend.
+            The current snapshot as a document: Tier Zero exposure, findings with their measured impact, the remediation plan and
+            the trend.
           </p>
         </div>
       </header>
       <div className="data-grid">
         <section className="card form-stack">
           <h2>Report options</h2>
+          <div className="seg" role="radiogroup" aria-label="Report">
+            {(["full", "executive"] as const).map((k) => (
+              <button key={k} type="button" role="radio" aria-checked={kind === k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>
+                {k === "full" ? "Full report" : "Executive summary"}
+              </button>
+            ))}
+          </div>
           {envs.length > 1 && (
             <label>
               Scope
@@ -98,15 +108,24 @@ export function ReportsView() {
           <div className="form-grid">
             <label htmlFor="rep-steps">Remediation plan steps</label>
             <NumberField id="rep-steps" min={0} max={50} value={planSteps} onCommit={(v) => setPlanSteps(Math.round(v))} />
-            <label htmlFor="rep-items">Items listed per finding</label>
-            <NumberField id="rep-items" min={1} max={10000} value={items} onCommit={(v) => setItems(Math.round(v))} />
+            {kind === "full" && (
+              <>
+                <label htmlFor="rep-items">Items listed per finding</label>
+                <NumberField id="rep-items" min={1} max={10000} value={items} onCommit={(v) => setItems(Math.round(v))} />
+              </>
+            )}
           </div>
-          <p className="muted small-text">0 plan steps leaves the plan out. The CSV export lists finding items only.</p>
+          <p className="muted small-text">
+            {kind === "full"
+              ? "0 plan steps leaves the plan out. The CSV export lists finding items only."
+              : "The summary shows the first five plan steps; 0 leaves them out."}
+          </p>
           <div className="row gap wrap">
-            {button("Open HTML report", { format: "html", download: false }, true)}
+            {button("Download PDF", { format: "pdf", download: true }, true)}
+            {button("Open in browser", { format: "html", download: false })}
             {button("Download HTML", { format: "html", download: true })}
             {button("Download Markdown", { format: "md", download: true })}
-            {button("Download CSV", { format: "csv", download: true })}
+            {kind === "full" && button("Download CSV", { format: "csv", download: true })}
           </div>
           {status && (
             <p className={status.kind === "error" ? "error" : "muted"} role={status.kind === "error" ? "alert" : "status"}>
@@ -115,14 +134,18 @@ export function ReportsView() {
           )}
         </section>
         <section className="card">
-          <h2>Need a PDF?</h2>
+          <h2>Which one?</h2>
           <p>
-            Open the HTML report, then use your browser&apos;s <strong>Print → Save as PDF</strong>. The report has print styles,
-            so pages break cleanly and the colours carry over.
+            <strong>Executive summary</strong>: one or two pages for people who decide. The grade, how exposure moved since last
+            time, the biggest risks in plain words and the first fixes.
+          </p>
+          <p>
+            <strong>Full report</strong>: everything, for the people doing the work. Every finding with sample items, the whole
+            plan, zones and choke points.
           </p>
           <p className="muted small-text">
-            The HTML file has no scripts and loads nothing from the network, so it is safe to email or attach to a ticket.
-            Markdown suits wikis and pull requests; CSV suits spreadsheets and ticket imports.
+            Both are self-contained: no scripts, nothing loaded from the network, safe to email. Scheduled reports can attach
+            either (Admin → Notifications → Schedules).
           </p>
         </section>
       </div>

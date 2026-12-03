@@ -1025,9 +1025,12 @@ pub async fn delete_snapshot(State(st): St, Path(id): Path<String>) -> Result<Js
 
 #[derive(Deserialize)]
 pub struct ReportQ {
-    /// `html` (default), `md` or `csv`.
+    /// `html` (default), `pdf`, `md` or `csv`.
     #[serde(default)]
     format: Option<String>,
+    /// `full` (default) or `executive` (html, pdf or md).
+    #[serde(default)]
+    kind: Option<String>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -1042,19 +1045,53 @@ pub struct ReportQ {
     env: Option<String>,
 }
 
-/// Render the assessment report (`ext`: `html`, `md` or `csv`) for the
-/// current graph; returns `(text, snapshot id)`. Blocking (runs the planner).
+/// Which report: the full assessment or the executive summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportKind {
+    Full,
+    Executive,
+}
+
+impl ReportKind {
+    /// `full` / `executive`, with the formats each supports.
+    pub fn parse(kind: Option<&str>, format: &str) -> Result<Self, ApiError> {
+        let k = match kind.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("full") => ReportKind::Full,
+            Some("executive") => ReportKind::Executive,
+            Some(_) => return Err(ApiError::bad("kind must be full or executive")),
+        };
+        if k == ReportKind::Executive && format == "csv" {
+            return Err(ApiError::bad("the executive summary is html, pdf or md"));
+        }
+        Ok(k)
+    }
+}
+
+/// Content type of a report format.
+pub fn report_content_type(ext: &str) -> &'static str {
+    match ext {
+        "md" => "text/markdown; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "pdf" => "application/pdf",
+        _ => "text/html; charset=utf-8",
+    }
+}
+
+/// Render the assessment report (`ext`: `html`, `pdf`, `md` or `csv`) for
+/// the current graph; returns `(bytes, snapshot id)`. Blocking (runs the
+/// planner).
 pub fn render_report(
     st: &AppState,
     res: &AnalysisResult,
     ext: &str,
+    kind: ReportKind,
     title: Option<&str>,
     plan_steps: usize,
     items: usize,
-) -> Result<(String, String), ApiError> {
+) -> Result<(Vec<u8>, String), ApiError> {
     let guard = st.graph.read_recursive();
     let l = guard.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no graph loaded yet"))?;
-    render_report_in(st, l, true, res, ext, title, plan_steps, items)
+    render_report_in(st, l, true, res, ext, kind, title, plan_steps, items)
 }
 
 /// [`render_report`] over `l` (the loaded graph or an environment view);
@@ -1066,10 +1103,11 @@ pub fn render_report_in(
     with_posture: bool,
     res: &AnalysisResult,
     ext: &str,
+    kind: ReportKind,
     title: Option<&str>,
     plan_steps: usize,
     items: usize,
-) -> Result<(String, String), ApiError> {
+) -> Result<(Vec<u8>, String), ApiError> {
     let posture: Vec<Snapshot> = if with_posture { load_json(&st.posture_path()) } else { Vec::new() };
     let g = &l.graph;
     let tier0 = g.nodes_with_flag(flags::TIER0);
@@ -1132,10 +1170,12 @@ pub fn render_report_in(
         zones: &zones,
         cross_zone_plan: cross.as_ref(),
     };
-    let out = match ext {
-        "html" => ch_analysis::report::render_html(&input),
-        "md" => ch_analysis::report::render_markdown(&input),
-        _ => ch_analysis::report::render_csv(&input),
+    let out = match (kind, ext) {
+        (ReportKind::Executive, e) => ch_analysis::report::render_executive(&input, e),
+        (ReportKind::Full, "html") => ch_analysis::report::render_html(&input).into_bytes(),
+        (ReportKind::Full, "md") => ch_analysis::report::render_markdown(&input).into_bytes(),
+        (ReportKind::Full, "pdf") => ch_analysis::report::render_pdf(&input),
+        (ReportKind::Full, _) => ch_analysis::report::render_csv(&input).into_bytes(),
     };
     Ok((out, snap))
 }
@@ -1147,11 +1187,17 @@ pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q
         Err(resp) => return resp,
     };
     let format = q.format.clone().unwrap_or_else(|| "html".into()).to_ascii_lowercase();
-    let (ctype, ext) = match format.as_str() {
-        "html" => ("text/html; charset=utf-8", "html"),
-        "md" | "markdown" => ("text/markdown; charset=utf-8", "md"),
-        "csv" => ("text/csv; charset=utf-8", "csv"),
-        _ => return ApiError::new(StatusCode::BAD_REQUEST, "format must be html, md or csv").into_response(),
+    let ext = match format.as_str() {
+        "html" => "html",
+        "pdf" => "pdf",
+        "md" | "markdown" => "md",
+        "csv" => "csv",
+        _ => return ApiError::new(StatusCode::BAD_REQUEST, "format must be html, pdf, md or csv").into_response(),
+    };
+    let ctype = report_content_type(ext);
+    let kind = match ReportKind::parse(q.kind.as_deref(), ext) {
+        Ok(k) => k,
+        Err(e) => return e.into_response(),
     };
     let st2 = st.clone();
     let body = tokio::task::spawn_blocking(move || {
@@ -1163,7 +1209,7 @@ pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q
             _ => String::new(),
         };
         let l = crate::view::loaded(&st2, &who)?;
-        render_report_in(&st2, &l, !who.scoped(), &res, ext, Some(&title), q.plan_steps.unwrap_or(10), q.items.unwrap_or(25))
+        render_report_in(&st2, &l, !who.scoped(), &res, ext, kind, Some(&title), q.plan_steps.unwrap_or(10), q.items.unwrap_or(25))
     })
     .await;
     let (text, snap) = match body {
@@ -1179,7 +1225,10 @@ pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q
         axum::http::HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; img-src data:"),
     );
     if q.download == Some(1) {
-        let name = format!("copperhound-report-{snap}.{ext}");
+        let name = match kind {
+            ReportKind::Full => format!("copperhound-report-{snap}.{ext}"),
+            ReportKind::Executive => format!("copperhound-executive-summary-{snap}.{ext}"),
+        };
         if let Ok(v) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
             headers.insert(axum::http::header::CONTENT_DISPOSITION, v);
         }

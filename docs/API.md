@@ -910,14 +910,23 @@ secrets); the alert history is readable by **analysts**. Changes are [audited](#
 
 ### Reports
 
-`GET /report?format=html|md|csv&title=&plan_steps=10&items=25&download=1[&env=<id>]` — a self-contained
-assessment report for the current snapshot: posture grade, exposure, findings with measured impact, posture
-trend, remediation plan, choke points and per-finding details. With custom zones, it adds exposure per zone and
-a [cross-zone plan](#cross-zone-weighted-plans) by zone weight (HTML and Markdown). HTML has inline CSS/SVG and print styles
-(print → PDF); CSV has one row per finding item. `202` while analysis is computing. See also
+`GET /report?format=html|pdf|md|csv&kind=full|executive&title=&plan_steps=10&items=25&download=1[&env=<id>]` — a
+self-contained assessment report for the current snapshot.
+
+- `kind=full` (default): posture grade, exposure, findings with measured impact, posture trend, remediation plan,
+  choke points and per-finding details. With custom zones, it adds exposure per zone and a
+  [cross-zone plan](#cross-zone-weighted-plans) by zone weight (HTML, PDF and Markdown). CSV has one row per finding item.
+- `kind=executive`: one or two pages: the grade and why, exposure and critical/high findings with the change since
+  the previous snapshot, new and resolved findings, the biggest risks, the first five plan steps and accepted
+  risks. HTML, PDF or Markdown (`400` for CSV).
+
+HTML has inline CSS/SVG and no scripts. PDF (`application/pdf`, A4) embeds subsets of Liberation Sans, has a
+bookmark per section and the same numbers as the HTML. Downloads are named `copperhound-report-<snapshot>.<ext>`
+or `copperhound-executive-summary-<snapshot>.<ext>`. `202` while analysis is computing. See also
 [Risk acceptance](#risk-acceptance) and [`env`](#environments-scope-by-domain--tenant).
 
-CLI: `copperhound report <graph> -o report.html|.md|.csv` (`--zone NAME=WEIGHT:SELECTOR` and `--tier0-weight` add zones).
+CLI: `copperhound report <graph> -o report.html|.pdf|.md|.csv` (`--executive` for the summary: `.html|.pdf|.md`;
+`--zone NAME=WEIGHT:SELECTOR` and `--tier0-weight` add zones).
 
 ### Notification channels (admin)
 
@@ -993,7 +1002,8 @@ admins should not reach internal services through CopperHound.
  "when": {"kind":"daily","at":"07:30"}                    // HH:MM (two digits each), UTC
        | {"kind":"weekly","weekday":"mon","at":"07:30"}   // mon…sun (full names accepted on input, stored as 3 letters)
        | {"kind":"interval","hours":6},                   // 1-744, counted from the previous run
- "format":"html|md|csv",          // email attachment format
+ "format":"html|pdf|md|csv",      // email attachment format
+ "report":"full|executive",       // attached report (executive: not csv)
  "title":"",                      // report / message title ("" → name)
  "plan_steps":10,                 // 0-50 remediation-plan steps in the attached report
  "channels":["c-…"],
@@ -1003,13 +1013,13 @@ admins should not reach internal services through CopperHound.
 ```
 
 - `GET /schedules` → `{"schedules":[Schedule],"public_url":"…|null"}`
-- `POST /schedules` `{"name","when","format"?:"html","title"?:"","plan_steps"?:10,"channels":["c-…"],"enabled"?:true}` → `Schedule`
+- `POST /schedules` `{"name","when","format"?:"html","report"?:"full","title"?:"","plan_steps"?:10,"channels":["c-…"],"enabled"?:true}` → `Schedule`
 - `PUT /schedules/{id}` same body (full replacement of the definition; run history kept; `next_run` recomputed) → `Schedule`
 - `DELETE /schedules/{id}` → `{}`
 - `POST /schedules/{id}/run` → `202 {"started":true}`; `409` if already running; `404` unknown id. The run
   happens in the background — poll `GET /schedules` for `running` / `last_status`. A manual run does not
   move `next_run` (except for `interval` schedules, which count from the last run).
-- Validation (`400`): name 1-100 chars, valid `when`, `format`, title ≤ 200 chars, `plan_steps` ≤ 50, 1-20
+- Validation (`400`): name 1-100 chars, valid `when`, `format` and `report`, title ≤ 200 chars, `plan_steps` ≤ 50, 1-20
   existing channel ids, ≤ 100 schedules.
 - A background task checks for due schedules every 20 s; a run missed while the server was down happens once
   at the next check. `skipped` = no finished analysis (no graph yet, or analysis still computing).

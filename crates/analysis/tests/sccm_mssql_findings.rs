@@ -2,6 +2,8 @@
 //! SCCM and SQL Server collectors emit, the built-in edge kinds'
 //! traversability, and the findings. All names and ids are made up.
 
+#[path = "support/sound.rs"]
+mod sound;
 use ch_analysis::findings::{evaluate, FindingResult, Items, CATALOG};
 use ch_ingest::{build_graph, IngestOptions};
 use ch_model::flags;
@@ -194,6 +196,8 @@ fn sccm_and_mssql_findings() {
     let tier0 = g.nodes_with_flag(flags::TIER0);
     let res = evaluate(&g, &tier0, &ch_query::Cancel::never(), &|_, _| {});
 
+    sound::assert_sound(&g);
+
     // The Application Author role cannot deploy: not an item.
     let deploy = find(&res, "sccm-tier0-deploy");
     assert_eq!(items(&g, deploy), ["EXAMPLE\\HELPDESK@PS1 -SCCM_FullAdministrator-> DC1@PS1"]);
@@ -239,6 +243,8 @@ fn no_sccm_or_mssql_findings_without_their_data() {
     let (d, g) = graph("sccm-none", false);
     let tier0 = g.nodes_with_flag(flags::TIER0);
     let res = evaluate(&g, &tier0, &ch_query::Cancel::never(), &|_, _| {});
+
+    sound::assert_sound(&g);
     let hits: Vec<&str> = res.iter().filter(|f| matches!(f.def.category, "SCCM" | "MSSQL")).map(|f| f.def.id).collect();
     assert!(hits.is_empty(), "{hits:?}");
     assert_eq!(CATALOG.iter().filter(|d| matches!(d.category, "SCCM" | "MSSQL")).count(), 10);

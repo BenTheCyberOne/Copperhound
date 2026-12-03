@@ -417,6 +417,16 @@ export interface QualityResponse {
   unknown_objects?: number;
   /** How to fix each warning code. */
   advice?: Record<string, string>;
+  /** Findings that can't run on this data, by the data they need. */
+  not_checked?: NotChecked[];
+}
+
+export interface NotChecked {
+  source: string;
+  label: string;
+  /** Which collector provides it. */
+  how: string;
+  findings: { id: string; title: string; severity: Severity }[];
 }
 
 export interface LdapTargetInput {

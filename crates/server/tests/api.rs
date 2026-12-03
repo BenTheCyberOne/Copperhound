@@ -796,6 +796,13 @@ async fn database_clear() {
     assert_eq!(d["warnings"].as_array().unwrap().len(), d["warning_codes"].as_array().unwrap().len());
     assert!(q["advice"]["sessions"].as_str().is_some());
     assert!(q["unknown_objects"].is_u64());
+    // Findings the data can't support: synth has sessions but no Conditional Access.
+    let gaps = q["not_checked"].as_array().unwrap();
+    let gap = |id: &str| gaps.iter().find(|g| g["source"] == id);
+    assert!(gap("sessions").is_none(), "{q}");
+    let ca = gap("conditional_access").expect("conditional access reported");
+    assert!(ca["how"].as_str().unwrap().contains("Collectors"));
+    assert!(ca["findings"].as_array().unwrap().iter().any(|f| f["id"] == "entra-users-no-mfa" && f["severity"].is_string()), "{ca}");
 
     let (_, v) = call(&app, get("/api/v1/search?q=USER1@&limit=1", t)).await;
     let id = v[0]["id"].as_u64().unwrap();

@@ -8,6 +8,8 @@ Notable changes to CopperHound. The format follows
 
 ### Upgrading from 0.5
 
+See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
+
 - Nothing to change: existing TLS certificates and keys (RSA, ECDSA, Ed25519; PKCS#1, PKCS#8, SEC1),
   SSO, notification channels and schedules keep working. Servers that don't offer post-quantum key
   exchange get a classical one, as before.
@@ -17,6 +19,18 @@ Notable changes to CopperHound. The format follows
 
 ### Added
 
+- **Getting started**: with no data loaded, Explore, Findings and the other analysis views show three short
+  steps (collect, upload, rebuild) instead of an error.
+- **Not checked**: Data quality lists the findings the loaded data can't support (no sessions, no AD CS, no
+  Conditional Access…), with where to get that data; the Findings page links to it. Derived from each finding's
+  query, so new findings are covered automatically.
+- **Phones and tablets**: below 900px the views move to a bar along the bottom, Explore stacks its panels and
+  multi-column pages go to one column; no more sideways scrolling below 1024px.
+- **OpenAPI**: `GET /api/v1/openapi.json` (public) and [docs/openapi.json](docs/openapi.json) describe all 171
+  operations with their minimum role. Tests keep the description in step with the router, and check real
+  responses against the schemas.
+- **Docs**: [Requirements](docs/REQUIREMENTS.md) (measured sizing, ports, collector permissions) and
+  [Upgrading](docs/UPGRADING.md) (steps, graph format versions, rollback).
 - **Post-quantum TLS**: all TLS, in and out (HTTPS, SSO, webhooks, SMTP, LDAPS, SIEM, the agent),
   now prefers the hybrid X25519MLKEM768 key exchange, with classical fallback. rustls now uses the
   aws-lc-rs provider instead of ring.

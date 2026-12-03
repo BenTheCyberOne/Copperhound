@@ -1,11 +1,15 @@
 import type { ReactNode } from "react";
 import type { AnalysisState } from "../hooks/useAnalysis";
+import { useCatalog } from "../state/CatalogContext";
+import { GetStarted } from "./GetStarted";
 
 /**
  * Shared loading / computing / error presentation for analysis-backed views.
  * Returns null once data is available so callers can render their content.
  */
 export function StatusView<T>({ state, what }: { state: AnalysisState<T>; what: string }) {
+  const { health } = useCatalog();
+  if (health && !health.graph_loaded && !state.data) return <GetStarted />;
   if (state.progress !== null) {
     return (
       <div className="status-view" role="status">

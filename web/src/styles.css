@@ -3594,3 +3594,180 @@ body.col-resizing {
 .session-age input {
   width: 64px;
 }
+
+/* ---------- first run: no data yet ---------- */
+
+.get-started {
+  max-width: 520px;
+  margin: 8px 0;
+  padding: 16px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  text-align: left;
+  pointer-events: auto;
+}
+.get-started h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+.get-started ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+.get-started li {
+  margin: 4px 0;
+}
+.get-started.compact {
+  margin: 0 auto;
+}
+.button-link.primary {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: #fff;
+  font-weight: 600;
+}
+.button-link.primary:hover {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* ---------- findings the data can't support ---------- */
+
+.sev-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sev);
+  vertical-align: middle;
+}
+.not-checked h3 {
+  margin: 14px 0 2px;
+  font-size: 14px;
+}
+.not-checked > ul > li {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+.not-checked summary {
+  cursor: pointer;
+}
+.not-checked details > p {
+  margin: 6px 0;
+}
+.not-checked details li {
+  padding: 2px 0;
+}
+.not-checked-note {
+  margin: 4px 0 0;
+}
+
+/* ---------- tablets and phones ---------- */
+
+/* The desktop layout's panels need about 860px; below 1024 it no longer
+   forces a minimum width. */
+@media (max-width: 1023px) {
+  .app {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 900px) {
+  /* Top bar: logo, search, theme and account. */
+  .brand-name,
+  .brand .tag,
+  .topbar .kind-select,
+  .topbar > .muted.small-text,
+  .topbar > .spacer {
+    display: none;
+  }
+  .topbar {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .global-search {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
+  /* Views along the bottom, scrolling sideways. */
+  .shell {
+    flex-direction: column-reverse;
+  }
+  .rail {
+    width: auto;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 4px 6px;
+    border-right: none;
+    border-top: 1px solid var(--border);
+  }
+  .rail-item {
+    flex: none;
+    min-width: 64px;
+  }
+  .rail-group {
+    flex-direction: row;
+    margin: 0 0 0 4px;
+    padding: 0 0 0 4px;
+    border-top: none;
+    border-left: 1px solid var(--border);
+  }
+  .rail-group-label,
+  .rail > .spacer {
+    display: none;
+  }
+  /* Pages. */
+  .view-page {
+    padding: 12px 12px 32px;
+  }
+  .view-head {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sev-cards,
+  .sim-cards,
+  .alert-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .two-col,
+  .chart-grid,
+  .diff-items,
+  .zones-layout,
+  .settings-layout,
+  .stat-grid.wide,
+  .job-report,
+  .pred-row,
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Explore: tools on top, graph below, details over the graph. */
+  .workspace {
+    position: relative;
+    flex-direction: column;
+  }
+  .sidebar {
+    width: auto !important;
+    min-width: 0;
+    max-height: 45%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .center {
+    min-width: 0;
+    min-height: 0;
+  }
+  .drawer {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    width: auto !important;
+    min-width: 0;
+  }
+  .sidebar-grip,
+  .drawer-grip {
+    display: none;
+  }
+}

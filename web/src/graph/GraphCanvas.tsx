@@ -9,6 +9,7 @@ import { useNodeActions, type NodeAction } from "../components/useNodeActions";
 import { useSettings } from "../settings/SettingsContext";
 import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
+import { GetStarted } from "../components/GetStarted";
 import { useFixList } from "../state/FixListContext";
 import { useZones } from "../state/ZonesContext";
 import { downloadCanvas, parseCanvasFile, positionsOf, resolveCanvasFile } from "./canvasFile";
@@ -101,7 +102,7 @@ export function GraphCanvas({
 }) {
   const { store, selectedId, select, replaceMode, setReplaceMode, relayout, openSettings, stale, reloadCanvas, notify } = useApp();
   const { settings, theme } = useSettings();
-  const { isTraversable, generation, kindStylesVersion } = useCatalog();
+  const { isTraversable, generation, kindStylesVersion, health } = useCatalog();
   useEffect(() => {
     if (kindStylesVersion > 0) store.recolor();
   }, [kindStylesVersion, store]);
@@ -441,8 +442,14 @@ export function GraphCanvas({
 
       {empty && (
         <div className="canvas-empty">
-          <p>The canvas is empty.</p>
-          <p className="muted">Search for an object above, run a prebuilt query, or find a path.</p>
+          {health && !health.graph_loaded ? (
+            <GetStarted compact />
+          ) : (
+            <>
+              <p>The canvas is empty.</p>
+              <p className="muted">Search for an object above, run a prebuilt query, or find a path.</p>
+            </>
+          )}
         </div>
       )}
 

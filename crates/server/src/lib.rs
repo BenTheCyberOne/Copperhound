@@ -27,6 +27,7 @@ pub mod costs;
 pub mod mfa;
 pub mod network;
 pub mod notify;
+pub mod openapi;
 pub mod quality;
 pub mod retention;
 pub mod rfc3339;
@@ -183,6 +184,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/health", get(api::health))
         .route("/ready", get(api::ready))
         .route("/login", post(api::login))
+        .route("/openapi.json", get(openapi::serve))
         .merge(sso::public_routes())
         .merge(saml::public_routes())
         .merge(authed)

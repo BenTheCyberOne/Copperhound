@@ -6,7 +6,7 @@ The web UI (served from `/`) is built on this API, and scripts can use it too. P
 ## Contents
 
 1. [Overview and conventions](#1-overview-and-conventions)
-   - [Authentication](#authentication) · [Signed requests (CH-HMAC)](#signed-requests-ch-hmac) · [Roles](#roles) · [Errors and status codes](#errors-and-status-codes) · [Graph generations and snapshots](#graph-generations-and-snapshots) · [Common objects](#common-objects) · [Endpoint index](#endpoint-index)
+   - [Authentication](#authentication) · [Signed requests (CH-HMAC)](#signed-requests-ch-hmac) · [Roles](#roles) · [Errors and status codes](#errors-and-status-codes) · [Graph generations and snapshots](#graph-generations-and-snapshots) · [Common objects](#common-objects) · [Endpoint index](#endpoint-index) · [OpenAPI](#openapi)
 2. [Graph and data](#2-graph-and-data)
    - [Health and statistics](#health-and-statistics) · [Upload, ingest and jobs](#upload-ingest-and-jobs) · [Collection-aware merging and sources](#collection-aware-merging-and-sources) · [Environments](#environments-scope-by-domain--tenant) · [Nodes](#nodes) · [Search](#search) · [Property filters](#property-filters) · [Node and edge kinds](#node-and-edge-kinds) · [Edge composition](#edge-composition)
 3. [Paths and queries](#3-paths-and-queries)
@@ -197,6 +197,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | Method | Path | Role | Section |
 |---|---|---|---|
 | GET | `/health` | public | [Health](#health-and-statistics) |
+| GET | `/openapi.json` | public | [OpenAPI](#openapi) |
 | POST | `/login` | public | [Authentication](#authentication) |
 | POST | `/logout` | any | [Authentication](#authentication) |
 | GET | `/stats` | viewer | [Health](#health-and-statistics) |
@@ -300,6 +301,15 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | POST | `/api/v2/file-upload/start`, `/api/v2/file-upload/{id}`, `/api/v2/file-upload/{id}/end` | analyst (uploader) | [`/api/v2`](#8-bloodhound-compatible-api-apiv2) |
 | POST | `/api/v2/custom-nodes` | admin | [Kind styles](#node-kind-styles) |
 | PUT | `/api/v2/extensions` | admin | [Extension schemas](#extension-schemas) |
+
+### OpenAPI
+
+`GET /openapi.json` (public) returns an OpenAPI 3.1 description of every endpoint, the same as
+[`docs/openapi.json`](openapi.json). Each operation carries its minimum role (`x-min-role`, taken from the
+code that enforces it), whether upload-only accounts may call it (`x-uploader`), and a link to its section
+here. Core objects (Node, Edge, GraphResult, Job, Finding, Zone, …) have full schemas that the test suite
+checks against real responses; other bodies are typed loosely and described in this document. Point a client
+generator (openapi-generator, oapi-codegen, …) or an API tool such as Postman at it.
 
 ---
 
@@ -904,8 +914,14 @@ is known), `age_days`, `sources`, short plain-language `warnings` (coverage belo
 groups, below 90 % for ACLs, missing role assignments, memberships, owners or subscriptions, data older than
 30 days) and `warning_codes` (one per warning; `sessions`, `local_groups`, `acl`, `stale`, `az_roles`,
 `az_members`, `az_owners`, `az_subscriptions`). `advice` explains how to fix each code, and `unknown` the
-`unknown_objects` count (objects referenced but never described). Also available on the command line:
-`copperhound quality <graph>`.
+`unknown_objects` count (objects referenced but never described). `not_checked` lists the findings the data
+can't support at all, by the data they need:
+`[{"source": "sessions", "label": "Sessions", "how": "…", "findings": [{"id", "title", "severity"}]}]`. A finding
+is listed when a label, relationship kind or property its query requires is absent from the graph and the source
+that provides it wasn't collected (so absent derived edges, such as no ESC1 template, don't count); a listed
+finding can't have results. Sources: `ad`, `sessions`, `local_groups`, `adcs`, `ca_keys`, `template_keys`,
+`kerberos_enc`, `ntlm`, `entra`, `conditional_access`, `consent`, `sccm`, `mssql`, `ot`. Also available on the
+command line: `copperhound quality <graph>`.
 
 ---
 

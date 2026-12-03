@@ -22,8 +22,8 @@ container serves the web UI and REST API.
 
 <sub>Screenshots use fabricated demo data (<code>scripts/demo_data.py</code>).</sub>
 
-**Documentation:** [Requirements](docs/REQUIREMENTS.md) · [User guide](docs/USER_GUIDE.md) · [Deployment](docs/DEPLOYMENT.md) ·
-[Data sources](docs/DATA.md) · [REST API](docs/API.md) · [CHQL](docs/CHQL.md) ·
+**Documentation:** [Requirements](docs/REQUIREMENTS.md) · [User guide](docs/USER_GUIDE.md) · [Deployment](docs/DEPLOYMENT.md) · [Upgrading](docs/UPGRADING.md) ·
+[Data sources](docs/DATA.md) · [REST API](docs/API.md) ([OpenAPI](docs/openapi.json)) · [CHQL](docs/CHQL.md) ·
 [Edge reference](docs/EDGES.md) · [OT](docs/OT.md) · [SCCM and SQL Server](docs/SCCM_MSSQL.md) · [Performance](docs/PERFORMANCE.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 

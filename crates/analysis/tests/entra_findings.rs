@@ -1,6 +1,8 @@
 //! Conditional Access and consent findings: each flags exactly the expected
 //! items, and the CA findings stay silent for tenants without CA data.
 
+#[path = "support/sound.rs"]
+mod sound;
 use ch_analysis::findings::CATALOG;
 use ch_ingest::{build_graph, IngestOptions};
 use ch_query::{run_capped, Cancel};
@@ -106,6 +108,8 @@ fn ca_and_consent_findings() {
     let d = dir("all");
     fixture(&d, true);
     let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+
+    sound::assert_sound(&b.graph);
     assert_eq!(b.ingest.parse_errors, 0, "{:?}", b.ingest.first_error);
     let g = &b.graph;
 
@@ -125,6 +129,8 @@ fn silent_without_ca_data() {
     let d = dir("none");
     fixture(&d, false);
     let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+
+    sound::assert_sound(&b.graph);
     for id in ["entra-privileged-no-mfa", "entra-ca-excludes-privileged", "entra-ca-report-only", "entra-privileged-consent", "entra-data-consent-all", "entra-users-no-mfa"] {
         assert!(run(&b.graph, id).is_empty(), "{id}");
     }

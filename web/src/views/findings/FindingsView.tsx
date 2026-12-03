@@ -6,6 +6,7 @@ import { useAnalysis } from "../../hooks/useAnalysis";
 import { routeHref } from "../../hooks/useRoute";
 import { useCatalog } from "../../state/CatalogContext";
 import { FindingDetailView } from "./FindingDetailView";
+import { NotCheckedNote } from "./NotCheckedNote";
 import { ImpactBar, MitreChips, SEVERITY_LABEL, SEVERITY_RANK, SeverityBadge } from "./findingParts";
 import { EnvironmentSelect } from "../../components/EnvironmentSelect";
 import { useEnvironment } from "../../hooks/useEnvironment";
@@ -130,9 +131,10 @@ function FindingsList() {
               {rows.length} of {state.data.findings.length} · snapshot <code>{state.data.snapshot_id}</code> · {Math.round(state.data.computed_ms)} ms
             </span>
           </div>
+          <NotCheckedNote generation={generation} />
 
           {state.data.findings.length === 0 ? (
-            <EmptyState title="No findings">Nothing in this graph matched a detection. Nice.</EmptyState>
+            <EmptyState title="No findings">Nothing in this graph matched a detection.</EmptyState>
           ) : rows.length === 0 ? (
             <EmptyState title="No finding matches the filters" />
           ) : (

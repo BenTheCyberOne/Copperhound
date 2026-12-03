@@ -1,6 +1,8 @@
 //! OT findings (docs/OT.md): items, and impact measured against OT
 //! controllers instead of Tier Zero.
 
+#[path = "support/sound.rs"]
+mod sound;
 use ch_analysis::findings::{evaluate, FindingResult, Items, CATALOG, OT_CONTROLLERS, TIER0_LABEL};
 use ch_ingest::{build_graph, IngestOptions};
 use ch_model::flags;
@@ -110,6 +112,8 @@ fn ot_findings_measured_against_controllers() {
     let tier0 = g.nodes_with_flag(flags::TIER0);
     let res = evaluate(&g, &tier0, &ch_query::Cancel::never(), &|_, _| {});
 
+    sound::assert_sound(&g);
+
     // OT-ENG (ot_role) and Domain Admins (Tier Zero) are not IT findings.
     let ews = find(&res, "ot-ews-it-access").expect("ot-ews-it-access");
     assert_eq!(items(&g, ews), ["IT-WKS@CORP.LOCAL -AdminTo-> EWS1.CORP.LOCAL"]);
@@ -141,6 +145,8 @@ fn no_ot_findings_without_ot_data() {
     let (d, g) = graph("ot-findings-none", false);
     let tier0 = g.nodes_with_flag(flags::TIER0);
     let res = evaluate(&g, &tier0, &ch_query::Cancel::never(), &|_, _| {});
+
+    sound::assert_sound(&g);
     let ot: Vec<&str> = res.iter().filter(|f| f.def.category == "OT").map(|f| f.def.id).collect();
     assert!(ot.is_empty(), "{ot:?}");
     assert!(CATALOG.iter().filter(|d| d.category == "OT").all(|d| d.mitre.iter().all(|m| m.starts_with("T0"))));

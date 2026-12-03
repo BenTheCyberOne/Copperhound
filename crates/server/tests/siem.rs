@@ -590,11 +590,17 @@ async fn posture_and_finding_events_after_ingest() {
     }
     let (_, v) = call(&app, "POST", "/api/v1/ingest", a, json!({})).await;
     let job = v["job_id"].as_str().unwrap().to_string();
+    // The posture event is queued before the finding events, so wait for
+    // every finding with items, not just for posture.
     let mut events = Vec::new();
     for _ in 0..600 {
         events = all_events(&app, a).await;
         if events.iter().any(|e| e.kind == "posture") {
-            break;
+            let (_, history) = call(&app, "GET", "/api/v1/posture", a, Value::Null).await;
+            let with_items = history.as_array().and_then(|h| h.last()).and_then(|s| s["finding_counts"].as_object()).map_or(0, |c| c.values().filter(|n| n.as_u64() > Some(0)).count());
+            if events.iter().filter(|e| e.kind == "finding").count() >= with_items {
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

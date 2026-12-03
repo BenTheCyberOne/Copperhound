@@ -203,6 +203,8 @@ async fn environment_scoped_accounts() {
     let (s, q) = call(&app, "GET", "/api/v1/quality", c, Value::Null).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!((q["domains"].as_array().unwrap().len(), q["tenants"].as_array().unwrap().len()), (0, 1), "{q}");
+    // A tenant-only view has no AD to run AD findings on.
+    assert!(q["not_checked"].as_array().unwrap().iter().any(|g| g["source"] == "ad"), "{q}");
 
     // ---- closed routes
     for (method, uri) in [

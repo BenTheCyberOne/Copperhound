@@ -10,6 +10,7 @@ mod ast;
 mod exec;
 mod expr;
 mod library;
+mod needs;
 mod parse;
 mod pushdown;
 mod value;
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 
 pub use ast::Query;
 pub use library::{Prebuilt, PREBUILT};
+pub use needs::{needs, Need, Needs};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct QueryError {

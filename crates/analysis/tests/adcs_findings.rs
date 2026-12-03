@@ -1,6 +1,8 @@
 //! ADCS findings without composite edges: ESC2 (Any Purpose / no EKU),
 //! ESC5 (PKI object control) and ESC15 (schema v1 + supplied subject).
 
+#[path = "support/sound.rs"]
+mod sound;
 use ch_analysis::findings::CATALOG;
 use ch_ingest::{build_graph, IngestOptions};
 use ch_store::Graph;
@@ -88,6 +90,8 @@ fn esc2_esc5_esc15_findings() {
     let d = dir("adcs-findings");
     fixture(&d);
     let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+
+    sound::assert_sound(&b.graph);
     assert_eq!(b.ingest.parse_errors, 0, "{:?}", b.ingest.first_error);
     let g = &b.graph;
     assert_eq!(hits(g, "adcs-esc15"), ["DOMAIN USERS@CORP.LOCAL -Enroll-> WEBSERVER@CORP.LOCAL"]);

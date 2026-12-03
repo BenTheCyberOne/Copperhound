@@ -13,8 +13,9 @@
 //! * **Freshness**: the newest collection time of the sources naming the
 //!   domain / tenant.
 //!
-//! Warnings flag coverage below the thresholds below. GET /quality, cached
-//! per graph generation.
+//! Warnings flag coverage below the thresholds below; `not_checked` lists the
+//! findings the data cannot support at all. GET /quality, cached per graph
+//! generation.
 
 use crate::api::{ApiError, St};
 use crate::state::AppState;
@@ -276,7 +277,24 @@ pub fn compute(g: &Graph, sources: &[Value]) -> Value {
         "tenants": tenants,
         "unknown_objects": unknown,
         "advice": ADVICE.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<String, Value>>(),
+        "not_checked": not_checked(g),
     })
+}
+
+/// Findings the data cannot support, by the data they need
+/// (`ch_analysis::coverage`).
+fn not_checked(g: &Graph) -> Value {
+    ch_analysis::coverage::gaps(g)
+        .into_iter()
+        .map(|gap| {
+            json!({
+                "source": gap.source.id,
+                "label": gap.source.label,
+                "how": gap.source.how,
+                "findings": gap.findings.iter().map(|f| json!({"id": f.id, "title": f.title, "severity": f.severity})).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
 
 type Cache = Mutex<Option<(u64, Arc<Value>)>>;

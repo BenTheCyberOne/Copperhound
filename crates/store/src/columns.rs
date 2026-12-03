@@ -283,6 +283,15 @@ impl Columns {
     pub(crate) fn col(&self, key_lower: &str) -> Option<usize> {
         self.by_key.get(key_lower).copied()
     }
+    /// Whether any node can have property `key`: a node attribute or flag, or
+    /// a column holding a value. Also `true` when not every key has a column.
+    pub fn may_have(&self, key: &str) -> bool {
+        let k = key.to_ascii_lowercase();
+        shadowed(&k)
+            || crate::filter::flag_key(&k).is_some()
+            || !self.man.complete
+            || self.col(&k).is_some_and(|i| self.man.columns[i].count > 0)
+    }
     /// Every property key has a column; a key without one is always null.
     pub fn complete(&self) -> bool {
         self.man.complete

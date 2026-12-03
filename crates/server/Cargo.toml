@@ -65,6 +65,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
 ch-synth.workspace = true
+jsonschema = { version = "0.64", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 ch-agent = { path = "../agent" }

@@ -35,7 +35,8 @@ export function DataQuality({ generation }: { generation: number | null }) {
     };
   }, [generation]);
   if (error) return null;
-  if (!q || (q.domains.length === 0 && q.tenants.length === 0)) return null;
+  const gaps = q?.not_checked ?? [];
+  if (!q || (q.domains.length === 0 && q.tenants.length === 0 && gaps.length === 0)) return null;
   // Tenants can share a display name: label them with the start of their id.
   const tenantNames = new Map<string, number>();
   for (const t of q.tenants) tenantNames.set(t.name, (tenantNames.get(t.name) ?? 0) + 1);
@@ -144,6 +145,34 @@ export function DataQuality({ generation }: { generation: number | null }) {
             </li>
           ))}
         </ul>
+      )}
+      {gaps.length > 0 && (
+        <div className="not-checked">
+          <h3>Not checked</h3>
+          <p className="muted small-text">These findings need data that isn&apos;t loaded, so they can&apos;t report anything yet.</p>
+          <ul className="plain-list">
+            {gaps.map((g) => (
+              <li key={g.source}>
+                <details>
+                  <summary>
+                    <strong>{g.label}</strong>{" "}
+                    <span className="muted small-text">
+                      · {g.findings.length} {g.findings.length === 1 ? "finding" : "findings"}
+                    </span>
+                  </summary>
+                  <p className="small-text">{g.how}</p>
+                  <ul className="plain-list small-text">
+                    {g.findings.map((f) => (
+                      <li key={f.id}>
+                        <span className={`sev-dot sev-${f.severity}`} aria-label={f.severity} /> {f.title}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {(q.unknown_objects ?? 0) > 0 && (
         <p className="muted small-text">

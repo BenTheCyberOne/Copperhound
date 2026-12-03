@@ -71,7 +71,9 @@ time) to see posture history and change alerts at work.
   ("How merging works").
 - **Data quality** shows what the collection is missing (sessions, local groups,
   Azure subscriptions…), so a short list of paths is not mistaken for a clean
-  environment.
+  environment. **Not checked** lists the findings that can't run at all on the
+  loaded data, grouped by what they need and where to get it; the Findings page
+  links to it.
 
 Other ways in: the watch folder (**Admin → Server**), the built-in LDAP collector and
 collector clients (**Admin → Collectors**), and the BloodHound-compatible upload API, which

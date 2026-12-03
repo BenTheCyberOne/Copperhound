@@ -853,6 +853,23 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
         az_subscriptions: "Azure RBAC (resource) paths are not covered: collect with an identity that can read subscriptions.",
         unknown: "Objects referenced by SID or id that no collected record describes: principals of domains or forests not collected, deleted objects, or well-known SIDs. Their paths are real, but their kind is unknown.",
       },
+      not_checked: [
+        {
+          source: "conditional_access",
+          label: "Conditional Access",
+          how: "Add the tenant under Admin → Collectors → Entra.",
+          findings: [
+            { id: "entra-privileged-no-mfa", title: "Privileged Entra users without enforced MFA", severity: "critical" },
+            { id: "entra-users-no-mfa", title: "Enabled Entra users without enforced MFA", severity: "medium" },
+          ],
+        },
+        {
+          source: "sccm",
+          label: "SCCM",
+          how: "Upload SCCM data as OpenGraph JSON; see docs/SCCM_MSSQL.md.",
+          findings: [{ id: "sccm-tier0-deploy", title: "SCCM administrators can run code on Tier Zero hosts", severity: "critical" }],
+        },
+      ],
     });
   }
   if (method === "POST" && p === "/database/clear") {

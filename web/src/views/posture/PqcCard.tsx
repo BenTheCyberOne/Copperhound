@@ -33,7 +33,10 @@ export function PqcCard() {
         <span className="muted small-text">CA keys against the NIST IR 8547 deadlines</span>
       </div>
       {!r.key_data ? (
-        <p className="muted">No CA key data. SharpHound doesn&apos;t collect it; the built-in LDAP collector does.</p>
+        <p className="muted">
+          No CA key data yet. It comes from LDAP data (the built-in collector, LDIF or AD Explorer), not SharpHound. Upgraded from 0.5? Rebuild
+          the graph once.
+        </p>
       ) : (
         <>
           <p>

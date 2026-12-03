@@ -39,8 +39,13 @@ impl Server {
         if token.is_empty() {
             bail!("empty token");
         }
-        // aws-lc-rs, preferring the post-quantum X25519MLKEM768 key exchange.
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        // aws-lc-rs, preferring the post-quantum X25519MLKEM768 key exchange
+        // (COPPERHOUND_TLS_PQ=off drops it, for TLS-inspecting middleboxes).
+        let mut p = rustls::crypto::aws_lc_rs::default_provider();
+        if matches!(std::env::var("COPPERHOUND_TLS_PQ").ok().map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("off" | "0" | "false" | "no")) {
+            p.kx_groups.retain(|g| g.name() != rustls::NamedGroup::X25519MLKEM768);
+        }
+        let _ = p.install_default();
         let mut b = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(600))
             .connect_timeout(Duration::from_secs(20))

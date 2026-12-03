@@ -21,12 +21,36 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio_rustls::TlsAcceptor;
 
-/// Make aws-lc-rs (post-quantum key exchange preferred) the process-wide
-/// rustls provider, which reqwest, ldap3 and lettre build on. Idempotent.
+/// The rustls provider for every connection: aws-lc-rs, preferring the
+/// hybrid X25519MLKEM768 key exchange. `COPPERHOUND_TLS_PQ=off` drops the
+/// hybrid group, for networks whose TLS-inspecting middleboxes cannot handle
+/// the larger handshake.
+pub fn provider() -> rustls::crypto::CryptoProvider {
+    provider_with(pq_enabled(std::env::var("COPPERHOUND_TLS_PQ").ok().as_deref()))
+}
+
+fn pq_enabled(v: Option<&str>) -> bool {
+    !matches!(v.map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("off" | "0" | "false" | "no"))
+}
+
+fn provider_with(pq: bool) -> rustls::crypto::CryptoProvider {
+    let mut p = rustls::crypto::aws_lc_rs::default_provider();
+    if !pq {
+        p.kx_groups.retain(|g| g.name() != rustls::NamedGroup::X25519MLKEM768);
+    }
+    p
+}
+
+/// Make [`provider`] the process-wide rustls provider, which reqwest, ldap3
+/// and lettre build on. Idempotent.
 pub fn install_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let p = provider();
+        if !p.kx_groups.iter().any(|g| g.name() == rustls::NamedGroup::X25519MLKEM768) {
+            tracing::info!("post-quantum TLS key exchange is off (COPPERHOUND_TLS_PQ)");
+        }
+        let _ = p.install_default();
     });
 }
 
@@ -95,7 +119,7 @@ fn load(files: &TlsFiles) -> Result<Arc<ServerConfig>> {
         bail!("no certificate in {}", files.cert.display());
     }
     let key = PrivateKeyDer::from_pem_file(&files.key).with_context(|| format!("reading the private key {}", files.key.display()))?;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = Arc::new(provider());
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
@@ -147,6 +171,17 @@ impl Reloading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pq_switch() {
+        let has = |p: &rustls::crypto::CryptoProvider| p.kx_groups.iter().any(|g| g.name() == rustls::NamedGroup::X25519MLKEM768);
+        for (v, on) in [(None, true), (Some("on"), true), (Some(""), true), (Some("off"), false), (Some(" OFF "), false), (Some("0"), false), (Some("false"), false), (Some("no"), false)] {
+            assert_eq!(pq_enabled(v), on, "{v:?}");
+        }
+        assert!(has(&provider_with(true)));
+        let off = provider_with(false);
+        assert!(!has(&off) && off.kx_groups[0].name() == rustls::NamedGroup::X25519, "classical groups stay, X25519 first");
+    }
 
     #[test]
     fn self_signed_loads() {

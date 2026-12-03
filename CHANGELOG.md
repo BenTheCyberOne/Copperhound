@@ -6,6 +6,15 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+### Upgrading from 0.5
+
+- Nothing to change: existing TLS certificates and keys (RSA, ECDSA, Ed25519; PKCS#1, PKCS#8, SEC1),
+  SSO, notification channels and schedules keep working. Servers that don't offer post-quantum key
+  exchange get a classical one, as before.
+- Rebuild the graph once (Data → Rebuild graph) to get the new CA key data, template key sizes and Kerberos
+  encryption types behind the post-quantum readiness section and the weak-crypto findings.
+- If a TLS-inspecting proxy breaks connections after the upgrade, set `COPPERHOUND_TLS_PQ=off`.
+
 ### Added
 
 - **Post-quantum TLS**: all TLS, in and out (HTTPS, SSO, webhooks, SMTP, LDAPS, SIEM, the agent),

@@ -101,3 +101,22 @@ fn pqc_readiness() {
     assert!(pdf.contains("Post-quantumreadiness") && pdf.contains("Validafter2030"));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// CAs without key data (SharpHound input, or a graph built by 0.5): the
+/// section says why instead of showing an empty table.
+#[test]
+fn cas_without_key_data() {
+    use ch_analysis::doc::Block;
+    let d = std::env::temp_dir().join(format!("ch-crypto-nokeys-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    let text: String = ldif(&CERTS).lines().filter(|l| !l.starts_with("cACertificate::")).map(|l| format!("{l}\n")).collect();
+    fs::write(d.join("corp6.ldif"), text).unwrap();
+    let g = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap().graph;
+    assert!(ch_analysis::crypto::ca_inventory(&g).is_none());
+    let blocks = ch_analysis::crypto::section(&g).expect("CAs exist");
+    let Block::Para(p) = &blocks[0] else { panic!("{blocks:?}") };
+    let p: String = p.iter().map(|s| s.text.as_str()).collect();
+    assert!(p.starts_with("No CA key data in this snapshot.") && p.contains("rebuilding once"), "{p}");
+    let _ = fs::remove_dir_all(&d);
+}

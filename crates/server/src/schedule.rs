@@ -502,6 +502,18 @@ pub async fn run_now(State(st): St, Path(id): Path<String>) -> Response {
 mod tests {
     use super::*;
 
+    /// schedules.json written by 0.5.0 (no `report` field) still loads, as
+    /// the full report it always attached.
+    #[test]
+    fn loads_schedules_from_0_5() {
+        let old = r#"[{"id":"s-1a2b3c4d5e6f","name":"Weekly","enabled":true,"when":{"kind":"weekly","weekday":"mon","at":"07:00"},
+            "format":"html","title":"","plan_steps":10,"channels":["c-1"],"created_at":"2026-11-20T10:00:00Z",
+            "last_run":"2026-11-30T07:00:00Z","last_status":"ok","last_error":null,"last_deliveries":[],"next_run":"2026-12-07T07:00:00Z"}]"#;
+        let list: Vec<Schedule> = serde_json::from_str(old).unwrap();
+        assert_eq!((list[0].format.as_str(), list[0].report.as_str()), ("html", "full"));
+        assert!(matches!(crate::analysis::ReportKind::parse(Some(&list[0].report), &list[0].format), Ok(crate::analysis::ReportKind::Full)));
+    }
+
     fn ts(s: &str) -> i64 {
         parse_ts(s).unwrap()
     }

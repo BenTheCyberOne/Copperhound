@@ -1722,6 +1722,7 @@ A subset of BloodHound CE's API, so existing upload tooling works unchanged:
 | `COPPERHOUND_TLS` | `self-signed` (certificate generated in `<data>/tls/`) or `off` (default) |
 | `COPPERHOUND_TLS_CERT`, `COPPERHOUND_TLS_KEY` | PEM certificate and key (set both) |
 | `COPPERHOUND_TLS_HOSTNAMES` | comma-separated host names for the self-signed certificate |
+| `COPPERHOUND_TLS_PQ` | `off` drops the post-quantum X25519MLKEM768 key exchange from every TLS connection (server, clients and the agent) |
 | `COPPERHOUND_ADMIN_PASSWORD` | password of the built-in `admin` (authoritative when set; else generated at first start and stored in the data directory) |
 | `COPPERHOUND_WATCH_DIR` | enables the [watch folder](#settings-and-watch-folder-admin) on first start, at this path |
 | `COPPERHOUND_MAX_SIGNED_BODY_MB` | largest body of a `bhesignature`-signed request, read before its signature can be checked (default 4096) |

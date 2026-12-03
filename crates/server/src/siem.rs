@@ -1082,7 +1082,7 @@ async fn send_syslog(d: &Dest, events: &[Event]) -> Result<(), SendError> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&addr)).await.map_err(|_| SendError::new(format!("{addr}: connect timed out")))?.map_err(io)?;
     let write = async {
         if d.transport == Transport::Tls {
-            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls::provider()))
                 .with_safe_default_protocol_versions()
                 .map_err(|e| SendError::new(e.to_string()))?
                 .with_root_certificates(roots(d).map_err(SendError::new)?)

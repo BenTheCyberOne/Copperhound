@@ -189,7 +189,8 @@ pub fn section(g: &Graph) -> Option<Vec<Block>> {
     let mut b = Vec::new();
     let Some(inv) = ca_inventory(g) else {
         b.push(Block::Para(vec![Span::plain(
-            "No CA key data in this snapshot. SharpHound does not collect CA certificates' keys; CopperHound's LDAP collector does.",
+            "No CA key data in this snapshot. It comes from LDAP data (the built-in collector, LDIF or AD Explorer), not SharpHound. \
+             Graphs built by CopperHound 0.5 or earlier need rebuilding once to pick it up.",
         )]));
         return Some(b);
     };

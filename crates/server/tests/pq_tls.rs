@@ -100,3 +100,60 @@ fn every_provider_prefers_ml_kem() {
     let names: Vec<NamedGroup> = default.kx_groups.iter().map(|g| g.name()).collect();
     assert!(names.contains(&NamedGroup::X25519) && names.contains(&NamedGroup::secp256r1), "{names:?}");
 }
+
+/// A server with the given provider and protocol versions; returns the port
+/// and the key-exchange group it negotiated.
+async fn plain_server(provider: rustls::crypto::CryptoProvider, versions: &[&'static rustls::SupportedProtocolVersion]) -> (u16, String, Arc<Mutex<Vec<NamedGroup>>>) {
+    let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let key = rustls_pki_types::PrivateKeyDer::from_pem_slice(ck.key_pair.serialize_pem().as_bytes()).unwrap();
+    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(versions)
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![ck.cert.der().clone()], key)
+        .unwrap();
+    let acc = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let groups = Arc::new(Mutex::new(Vec::new()));
+    let g2 = groups.clone();
+    tokio::spawn(async move {
+        let Ok((tcp, _)) = l.accept().await else { return };
+        let Ok(mut s) = acc.accept(tcp).await else { return };
+        if let Some(k) = s.get_ref().1.negotiated_key_exchange_group() {
+            g2.lock().push(k.name());
+        }
+        let mut b = [0u8; 2048];
+        let _ = s.read(&mut b).await;
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await;
+        let _ = s.shutdown().await;
+    });
+    (port, ck.cert.pem(), groups)
+}
+
+/// Identity providers, webhooks, SMTP and LDAP servers without ML-KEM, or
+/// still on TLS 1.2: the client falls back to a classical group.
+#[tokio::test(flavor = "multi_thread")]
+async fn falls_back_for_servers_without_ml_kem() {
+    let classical = || {
+        let mut p = rustls::crypto::aws_lc_rs::default_provider();
+        p.kx_groups.retain(|g| g.name() != NamedGroup::X25519MLKEM768);
+        p
+    };
+    let only_p256 = || {
+        let mut p = rustls::crypto::aws_lc_rs::default_provider();
+        p.kx_groups.retain(|g| g.name() == NamedGroup::secp256r1);
+        p
+    };
+    for (what, provider, versions, want) in [
+        ("TLS 1.3 without ML-KEM", classical(), &[&rustls::version::TLS13][..], NamedGroup::X25519),
+        ("TLS 1.2 only", classical(), &[&rustls::version::TLS12][..], NamedGroup::X25519),
+        ("TLS 1.3, P-256 only", only_p256(), &[&rustls::version::TLS13][..], NamedGroup::secp256r1),
+    ] {
+        let (port, pem, groups) = plain_server(provider, versions).await;
+        let c = ch_server::tls::http_client().add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap()).build().unwrap();
+        let r = c.get(format!("https://localhost:{port}/")).send().await.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(r.status(), 200, "{what}");
+        assert_eq!(*groups.lock(), [want], "{what}");
+    }
+}

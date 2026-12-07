@@ -32,6 +32,8 @@ pub enum InputKind {
     AdExplorer,
     /// CSV export of Microsoft Defender XDR `DeviceLogonEvents`.
     Csv,
+    /// DSInternals `Test-PasswordQuality` report or JSON result.
+    Passwords,
 }
 
 /// Detect the input kind of `path` (reads at most 4 KB). `None` for files
@@ -40,7 +42,7 @@ pub fn detect(path: &std::path::Path) -> Option<InputKind> {
     use std::io::Read;
     let lower = path.file_name()?.to_string_lossy().to_ascii_lowercase();
     if lower.ends_with(".json") {
-        return Some(InputKind::Json);
+        return Some(if crate::passwords::sniff_file(path) { InputKind::Passwords } else { InputKind::Json });
     }
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
@@ -60,6 +62,9 @@ pub fn detect(path: &std::path::Path) -> Option<InputKind> {
     }
     if lower.ends_with(".csv") && crate::logons::looks_like_defender_csv(&head) {
         return Some(InputKind::Csv);
+    }
+    if crate::passwords::sniff_file(path) {
+        return Some(InputKind::Passwords);
     }
     None
 }

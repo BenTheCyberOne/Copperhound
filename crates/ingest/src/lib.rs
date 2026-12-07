@@ -20,7 +20,8 @@
 //! Supported formats: SharpHound / bloodhound-python (`{"data":[..],"meta":{..}}`,
 //! v4–v6), ldapdomaindump JSON (`[{"attributes":{..},"dn":..}]`), AzureHound,
 //! and raw directory dumps — LDIF (plain or `.gz`) and AD Explorer snapshots —
-//! via [`ldap`].
+//! via [`ldap`]. Password audits (DSInternals) are read by [`passwords`] and
+//! applied after the graph is built.
 
 pub mod agent;
 pub mod de;
@@ -31,6 +32,7 @@ pub mod ldapdomaindump;
 pub mod logons;
 pub mod merge;
 pub mod opengraph;
+pub mod passwords;
 pub mod pipeline;
 pub mod postprocess;
 pub mod scan;
@@ -175,6 +177,10 @@ pub struct IngestReport {
     /// the server installs them). Listed by name in the report.
     #[serde(serialize_with = "schema_names", skip_serializing_if = "Vec::is_empty")]
     pub extension_schemas: Vec<opengraph::ExtensionSchema>,
+    /// Password audits found among the inputs, matched to accounts by
+    /// [`build_graph`] (see [`passwords`]).
+    #[serde(skip)]
+    pub password_audits: Vec<passwords::Audit>,
 }
 
 fn schema_names<S: serde::Serializer>(v: &[opengraph::ExtensionSchema], s: S) -> Result<S::Ok, S::Error> {
@@ -232,7 +238,7 @@ fn collect_inputs(p: &Path, root: &Path, jsons: &mut Vec<InFile>, zips: &mut Vec
 /// Zip entries worth extracting: collector JSON and raw directory dumps.
 fn wanted_zip_entry(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
-    [".json", ".ldif", ".ldf", ".gz", ".dat", ".csv"].iter().any(|x| l.ends_with(x))
+    [".json", ".ldif", ".ldf", ".gz", ".dat", ".csv", ".txt"].iter().any(|x| l.ends_with(x))
 }
 
 fn mtime(p: &Path) -> Option<String> {
@@ -639,10 +645,23 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         let root = if p.is_dir() { p.as_path() } else { p.parent().unwrap_or(Path::new("")) };
         collect_inputs(p, root, &mut jsons, &mut zips, &mut others)?;
     }
+    // Password audits are JSON or text; keep them apart.
+    let mut pw: Vec<InFile> = Vec::new();
+    jsons.retain(|f| {
+        let p = passwords::sniff_file(&f.path);
+        if p {
+            pw.push(InFile { path: f.path.clone(), rel: f.rel.clone() });
+        }
+        !p
+    });
     // Non-JSON files: keep only recognised raw directory dumps.
     let mut raw: Vec<(InFile, scan::InputKind)> =
         others.into_iter().filter_map(|f| scan::detect(&f.path).map(|k| (f, k))).collect();
     raw.retain(|(f, k)| match k {
+        scan::InputKind::Passwords => {
+            pw.push(InFile { path: f.path.clone(), rel: f.rel.clone() });
+            false
+        }
         scan::InputKind::Json => {
             jsons.push(InFile { path: f.path.clone(), rel: f.rel.clone() });
             false
@@ -671,6 +690,7 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
     let mut json_files: Vec<(PathBuf, u32)> =
         jsons.iter().map(|f| (f.path.clone(), add_source(&mut sources, f, "json"))).collect();
     let mut csv_files: Vec<(PathBuf, u32)> = csvs.iter().map(|f| (f.path.clone(), add_source(&mut sources, f, "defender-csv"))).collect();
+    let mut pw_files: Vec<(PathBuf, u32)> = pw.iter().map(|f| (f.path.clone(), add_source(&mut sources, f, passwords::FORMAT))).collect();
     let mut raw_files: Vec<(PathBuf, scan::InputKind, u32)> = raw
         .iter()
         .map(|(f, k)| {
@@ -681,6 +701,7 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
 
     progress("extracting", 2);
     let t = Instant::now();
+    let mut pw_errors: Vec<String> = Vec::new();
     let needs_tmp = !zips.is_empty() || raw_files.iter().any(|(_, k, _)| *k == scan::InputKind::Gzip);
     let _tmp = if !needs_tmp {
         None
@@ -701,6 +722,10 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
                 Some(scan::InputKind::Csv) => {
                     sources[src as usize].format = "defender-csv";
                     csv_files.push((p, src))
+                }
+                Some(scan::InputKind::Passwords) => {
+                    sources[src as usize].format = passwords::FORMAT;
+                    pw_files.push((p, src))
                 }
                 Some(k @ (scan::InputKind::Ldif | scan::InputKind::Gzip | scan::InputKind::AdExplorer)) => {
                     sources[src as usize].format = if k == scan::InputKind::AdExplorer { "adexplorer" } else { "ldif" };
@@ -723,9 +748,27 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
     for f in csv_files.iter_mut() {
         f.1 = remap[f.1 as usize];
     }
+    for f in pw_files.iter_mut() {
+        f.1 = remap[f.1 as usize];
+    }
+    pw_files.sort_by_key(|f| f.1);
+    // Password audits are small: read them before the temp dir goes away.
+    for (p, src) in &pw_files {
+        match passwords::read(p) {
+            Ok(mut a) => {
+                a.source = *src;
+                let s = &mut sources[*src as usize];
+                s.records = a.weak.len() as u64 + a.empty.len() as u64 + a.lm.len() as u64 + a.reversible.len() as u64 + a.shared.iter().map(|g| g.len() as u64).sum::<u64>();
+                s.t_meta = a.time;
+                report.bytes += fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                report.password_audits.push(a);
+            }
+            Err(e) => pw_errors.push(format!("{}: {e}", p.display())),
+        }
+    }
     raw_files.sort_by_key(|f| f.2);
     // Open raw dumps (gzip LDIF is decompressed into the temp dir).
-    let ldap_errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let ldap_errors: Mutex<Vec<String>> = Mutex::new(std::mem::take(&mut pw_errors));
     let tmp_path = _tmp.as_ref().map(|t| t.0.clone()).unwrap_or_else(std::env::temp_dir);
     let ldap_inputs: Vec<ldap::Input> = raw_files
         .par_iter()
@@ -757,7 +800,7 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         .map(|(p, s)| (fs::metadata(&p).map(|m| m.len()).unwrap_or(0), p, s))
         .collect();
     sized.sort_by_key(|s| std::cmp::Reverse(s.0));
-    report.files = sized.len() + ldap_inputs.len() + csv_files.len();
+    report.files = sized.len() + ldap_inputs.len() + csv_files.len() + pw_files.len();
     report.bytes = sized.iter().map(|s| s.0).sum::<u64>() + ldap_inputs.iter().map(|i| i.len()).sum::<u64>();
 
     let t = Instant::now();

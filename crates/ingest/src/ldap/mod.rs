@@ -266,7 +266,7 @@ pub fn open(path: &Path, kind: InputKind, tmp: &Path) -> Result<Option<Input>> {
             let Some(out) = gunzip_ldif(path, tmp)? else { return Ok(None) };
             Source::Ldif(ldif::LdifFile::open(&out)?)
         }
-        InputKind::Json | InputKind::Zip | InputKind::Csv => return Ok(None),
+        InputKind::Json | InputKind::Zip | InputKind::Csv | InputKind::Passwords => return Ok(None),
     };
     Ok(Some(Input { display, source: 0, src }))
 }

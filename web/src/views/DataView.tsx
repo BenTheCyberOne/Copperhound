@@ -13,7 +13,7 @@ import { SourcesSection } from "./SourcesSection";
 
 const fmt = new Intl.NumberFormat();
 /** Fallback when /health has no limits (older servers). */
-const DEFAULT_EXTENSIONS = [".json", ".zip", ".ldif", ".ldf", ".ldif.gz", ".dat", ".csv"];
+const DEFAULT_EXTENSIONS = [".json", ".zip", ".ldif", ".ldf", ".ldif.gz", ".dat", ".csv", ".txt"];
 
 /**
  * The file picker matches `accept` against the last extension only, so ".ldif.gz" also
@@ -311,7 +311,8 @@ export function DataView() {
               SharpHound / AzureHound JSON or zip, LDIF exports (<code>ldapsearch</code>, <code>ldifde</code>; also gzipped) and
               Sysinternals AD Explorer snapshots (<code>.dat</code>), OpenGraph JSON for custom node and edge kinds from any other
               system, and logon data for sessions (<code>Export-CopperHoundLogons.ps1</code> output, Defender XDR{" "}
-              <code>DeviceLogonEvents</code> as JSON or CSV).
+              <code>DeviceLogonEvents</code> as JSON or CSV), and DSInternals <code>Test-PasswordQuality</code> reports (text or
+              JSON) for weak and shared passwords.
             </p>
             {maxBytes !== null && <p className="muted small-text">Up to {humanSize(maxBytes)} per file</p>}
             <button type="button" onClick={() => fileInput.current?.click()} {...modify}>

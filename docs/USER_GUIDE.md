@@ -66,6 +66,9 @@ time) to see posture history and change alerts at work.
   `DeviceLogonEvents` export (CSV or JSON). Click a `HasSession` edge to see when
   the session was last seen and by which source. **Admin → Server → Session max
   age** drops sessions not seen recently.
+- A password audit: a DSInternals `Test-PasswordQuality` report, or the output of
+  `scripts/Export-CopperHoundPasswords.ps1`. It adds weak, empty and shared
+  passwords to the accounts and their findings. See [Password audit](DATA.md#password-audit).
 - **Rebuild graph** re-ingests every upload and swaps the new graph in without downtime.
   Several collections of the same domain are merged object by object, newest wins
   ("How merging works").

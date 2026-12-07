@@ -1035,4 +1035,9 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     abuse: "The YubiHSM key storage provider keeps the device's authentication password in the registry (HKLM\\SOFTWARE\\Yubico\\YubiHSM\\AuthKeysetPassword) in clear text. Log on to the CA host, read it and use the CA key through the provider to sign a certificate for any user (forge a Golden Certificate, or certutil -sign a request with a privileged user's SAN), then authenticate with PKINIT.",
     remediation: "Treat CA hosts as Tier Zero: remove Remote Desktop, Remote Management and DCOM access for anyone outside Tier Zero, and protect the YubiHSM password (restrict the registry key, use a YubiHSM authentication key that needs touch or a smaller set of capabilities).",
   },
+  SharedPassword: {
+    description: "A password audit (DSInternals Test-PasswordQuality) found that both accounts have the same NT hash, so they have the same password.",
+    abuse: "Anyone who has one account's password or NT hash, by cracking a Kerberos ticket, dumping it from a computer or reading it in a script, can log on as the other with it (pass-the-hash works too). Resetting the source account's password does not reveal the shared one, so this edge needs the credential itself, not control of the account.",
+    remediation: "Give every account its own password; use a separate, unique password for each privileged account and Windows LAPS for local administrators. Run the audit again after the change.",
+  },
 };

@@ -99,7 +99,7 @@ const LIMITS: Health["limits"] = {
   max_query_limit: 100000,
   default_query_timeout_ms: 30000,
   max_query_timeout_ms: 300000,
-  upload_extensions: [".json", ".zip", ".ldif", ".ldf", ".ldif.gz", ".dat", ".csv"],
+  upload_extensions: [".json", ".zip", ".ldif", ".ldf", ".ldif.gz", ".dat", ".csv", ".txt"],
   max_upload_bytes: 512 * 1024 * 1024,
 };
 

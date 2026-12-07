@@ -90,12 +90,23 @@ fn conjuncts(e: &Expr, node_vars: &[&str], out: &mut Needs) {
             conjuncts(a, node_vars, out);
             conjuncts(b, node_vars, out);
         }
-        // Either side may hold, so only what both need is needed.
+        // Either side may hold: a row needs one of A's groups or one of B's,
+        // so each A group joined with each B group is a group of alternatives
+        // (a group both sides need stays as it is).
         Expr::Or(a, b) => {
             let (mut na, mut nb) = (Vec::new(), Vec::new());
             conjuncts(a, node_vars, &mut na);
             conjuncts(b, node_vars, &mut nb);
-            out.extend(na.into_iter().filter(|g| nb.contains(g)));
+            for ga in &na {
+                for gb in &nb {
+                    let mut g: Vec<Need> = ga.iter().chain(gb).cloned().collect();
+                    g.sort();
+                    g.dedup();
+                    if !out.contains(&g) {
+                        out.push(g);
+                    }
+                }
+            }
         }
         // `n.flag` alone: null is false.
         Expr::Prop(..) => out.extend(prop(e).map(|k| vec![Need::Prop(k)])),
@@ -161,9 +172,10 @@ mod tests {
 
     #[test]
     fn leaves_out_what_is_not_certain() {
-        // Negated, OR-ed, <>, IS NULL, null literal, relationship properties.
+        // Negated, <>, IS NULL, null literal, relationship properties; an OR
+        // with an uncertain side.
         assert_eq!(
-            n("MATCH (n)-[r:MemberOf]->(g) WHERE NOT n.tier0 AND (n.a = 1 OR n.b = 2) AND n.c <> 1 AND n.d IS NULL AND r.lastseen > 0 RETURN n"),
+            n("MATCH (n)-[r:MemberOf]->(g) WHERE NOT n.tier0 AND (n.a = 1 OR NOT n.b = 2) AND n.c <> 1 AND n.d IS NULL AND r.lastseen > 0 RETURN n"),
             vec![vec![vec![e("MemberOf")]]]
         );
         assert_eq!(n("MATCH (n {x: null}) RETURN n"), vec![Vec::<Vec<Need>>::new()]);
@@ -173,10 +185,15 @@ mod tests {
     }
 
     #[test]
-    fn or_keeps_what_both_sides_need() {
+    fn or_needs_one_side() {
         assert_eq!(
             n("MATCH (n:User) WHERE (n.a = 'x' OR n.a = 'y') AND (n.b = 1 OR n.c = 2) AND ((n.d = 1 AND n.e = 1) OR n.d = 2) RETURN n"),
-            vec![vec![vec![l("User")], vec![p("a")], vec![p("d")]]]
+            vec![vec![vec![l("User")], vec![p("a")], vec![p("b"), p("c")], vec![p("d")], vec![p("d"), p("e")]]]
+        );
+        // Nested: (a AND b) OR (c AND d) needs a or c, a or d, b or c, b or d.
+        assert_eq!(
+            n("MATCH (n) WHERE (n.a AND n.b) OR (n.c AND n.d) RETURN n"),
+            vec![vec![vec![p("a"), p("c")], vec![p("a"), p("d")], vec![p("b"), p("c")], vec![p("b"), p("d")]]]
         );
     }
 

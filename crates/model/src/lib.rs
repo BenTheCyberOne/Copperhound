@@ -143,6 +143,16 @@ pub mod flags {
     pub const TIER1: u32 = 1 << 8;
     /// Tier 2: a workstation, or a principal with local admin on one.
     pub const TIER2: u32 = 1 << 9;
+    /// Password audit (DSInternals `Test-PasswordQuality`): the password is
+    /// in a weak or breached password list, equals the account name, or is a
+    /// computer's default password. See `ch_ingest::passwords`.
+    pub const WEAK_PASSWORD: u32 = 1 << 10;
+    /// Password audit: the account has an empty password.
+    pub const EMPTY_PASSWORD: u32 = 1 << 11;
+    /// Password audit: an LM hash of the password is stored.
+    pub const LM_HASH: u32 = 1 << 12;
+    /// Password audit: the password is stored with reversible encryption.
+    pub const REVERSIBLE_PASSWORD: u32 = 1 << 13;
 }
 
 /// Ids of the built-in edge kinds. Must match [`BUILTIN_EDGE_KINDS`] order.
@@ -390,6 +400,8 @@ pub const BUILTIN_EDGE_KINDS: &[(&str, bool)] = &[
     // ---- ADCS: CA managers (docs/EDGES.md, "ADCS") ----
     ("ADCSESC7", true),
     ("ADCSESC12", true),
+    // ---- password audit (docs/EDGES.md, "Password audit") ----
+    ("SharedPassword", true),
 ];
 
 /// Edge kinds appended after the Azure block that belong to the "ADCS" category.
@@ -631,6 +643,7 @@ mod tests {
         assert_eq!(edge_category("CoerceAndRelayNTLMToLDAP"), "Active Directory");
         assert_eq!(edge_category("WriteAltSecurityIdentities"), "Active Directory");
         assert_eq!(edge_category("DCFor"), "Active Directory");
+        assert_eq!(edge_category("SharedPassword"), "Active Directory");
         assert_eq!(node_category(NodeKind::AzVm), "Azure");
         assert_eq!(node_category(NodeKind::RootCa), "ADCS");
     }

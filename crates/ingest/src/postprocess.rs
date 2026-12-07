@@ -11,6 +11,7 @@ mod ntlm;
 mod repl;
 mod tiers;
 pub use tiers::tiers;
+pub(crate) use ad::{domain_of, netbios_name};
 
 use ahash::AHashMap;
 use parking_lot::Mutex;

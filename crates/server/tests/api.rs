@@ -605,7 +605,7 @@ fn upload_names_are_sanitized() {
     assert_eq!(s("20240101_BloodHound.zip").as_deref(), Some("20240101_BloodHound.zip"));
     assert_eq!(s("../../etc/passwd.json").as_deref(), Some("passwd.json"));
     assert_eq!(s("C:\\x\\evil name.json").as_deref(), Some("evil_name.json"));
-    assert_eq!(s("notes.txt"), None);
+    assert_eq!(s("notes.doc"), None);
     assert_eq!(s(".hidden.json"), None);
 }
 
@@ -1425,6 +1425,73 @@ async fn logon_sessions_api() {
     assert_eq!(v["logon_types"], json!([10]));
     let (s, _) = call(&app, get(&format!("/api/v1/edges/session?src={alice}&dst={ws}"), t)).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Password audits: `.txt` uploads must be DSInternals reports; a report sets
+/// flags, the job message counts matches, and the findings use it.
+#[tokio::test(flavor = "multi_thread")]
+async fn password_audit_api() {
+    let data = std::env::temp_dir().join(format!("ch-server-passwords-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let up = data.join("uploads");
+    std::fs::create_dir_all(&up).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    let d = "S-1-5-21-6-6-7";
+    let wrap = |ty: &str, data: Value| json!({"data": data, "meta": {"type": ty, "count": 1, "version": 6}}).to_string();
+    std::fs::write(up.join("20261101000000_domains.json"), wrap("domains", json!([{"ObjectIdentifier": d, "Properties": {"name": "CORP.LOCAL"}}]))).unwrap();
+    let user = |rid: u32, name: &str| json!({"ObjectIdentifier": format!("{d}-{rid}"), "Properties": {"name": format!("{name}@CORP.LOCAL"), "enabled": true, "domainsid": d}});
+    std::fs::write(up.join("20261101000000_users.json"), wrap("users", json!([user(1101, "ALICE"), user(1102, "BOB")]))).unwrap();
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let t = t.as_str();
+
+    let upload = |name: &str, body: &str| {
+        let b = "XBOUNDARYX";
+        let payload = format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{name}\"\r\nContent-Type: text/plain\r\n\r\n{body}\r\n--{b}--\r\n"
+        );
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/upload")
+            .header(header::AUTHORIZATION, format!("Bearer {t}"))
+            .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={b}"))
+            .body(Body::from(payload))
+            .unwrap()
+    };
+    let (s, v) = call(&app, upload("notes.txt", "shopping list")).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(!up.join("notes.txt").exists() && !up.join(".notes.txt.part").exists());
+    let report = "Active Directory Password Quality Report\r\n----------------------------------------\r\n\r\n\
+                  Passwords of these accounts have been found in the dictionary:\r\n  CORP\\bob\r\n  CORP\\ghost\r\n\r\n\
+                  These groups of accounts have the same passwords:\r\n  Group 1:\r\n    CORP\\alice\r\n    CORP\\bob\r\n";
+    let (s, v) = call(&app, upload("pwquality.txt", report)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (_, v) = call(&app, json_req("POST", "/api/v1/ingest", Some(t), json!({}))).await;
+    let job = v["job_id"].as_str().unwrap().to_string();
+    let mut done = Value::Null;
+    for _ in 0..400 {
+        let (_, v) = call(&app, get(&format!("/api/v1/jobs/{job}"), t)).await;
+        if v["state"] == "done" {
+            done = v;
+            break;
+        }
+        assert_ne!(v["state"], "failed", "{v}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let msg = done["message"].as_str().unwrap();
+    assert!(msg.ends_with("; password audit: 2 accounts matched, 1 names not matched"), "{msg}");
+    assert_eq!(done["report"]["passwords"]["shared_password_edges"], 2, "{done}");
+
+    let bob = call(&app, get("/api/v1/search?q=BOB@CORP.LOCAL", t)).await.1[0]["id"].as_u64().unwrap();
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{bob}"), t)).await;
+    assert!(v["flags"].as_array().unwrap().contains(&json!("weakpassword")), "{v}");
+    let f = wait_findings(&app, t).await;
+    let ids: Vec<&str> = f["findings"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
+    assert!(ids.contains(&"weak-passwords") && ids.contains(&"shared-passwords"), "{ids:?}");
     let _ = std::fs::remove_dir_all(&data);
 }
 

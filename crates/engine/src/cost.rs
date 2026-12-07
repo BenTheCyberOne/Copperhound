@@ -71,6 +71,8 @@ pub fn default_cost(p: Profile, kind: &str) -> Option<u32> {
         "SQLAdmin" => (2, 2),
         // Credential theft from a host (base; session age adds to it).
         "HasSession" => (2, 3),
+        // Reuse a cracked or dumped password (or its hash) on another account.
+        "SharedPassword" => (2, 2),
         "DumpSMSAPassword" => (1, 2),
         "ReadLAPSPassword" | "ReadGMSAPassword" | "SyncLAPSPassword" => (1, 1),
         // Directory writes.

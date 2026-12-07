@@ -19,6 +19,7 @@ and how several collections are merged into one graph.
 | Microsoft Defender XDR `DeviceLogonEvents` | advanced hunting export as JSON array or `.csv` | sessions; same section |
 | `copperhound-agent` | `{"meta":{"type":"copperhound-agent"},"data":[…]}` | sessions and local group members; see [Session and local-group agent](#session-and-local-group-agent) |
 | `copperhound-entra` | `{"meta":{"type":"copperhound-entra"},"data":[…]}` | Conditional Access policies and OAuth2 grants; see [Conditional Access and consent](#conditional-access-and-consent) |
+| DSInternals `Test-PasswordQuality` | the text report (`.txt`, UTF-8 or UTF-16) or the result as JSON, e.g. from `scripts/Export-CopperHoundPasswords.ps1` | weak, empty and shared passwords; see [Password audit](#password-audit) |
 
 All inputs can be given as files, directories or `.zip` archives (zips may
 contain LDIF, `.ldif.gz` and snapshots too), on the CLI or uploaded to the
@@ -216,6 +217,54 @@ policy data.
 When several Entra files are loaded, the newest one decides a policy's
 targets. The collector overwrites its file each run, so deleted policies and
 revoked grants drop out at the next ingest.
+
+## Password audit
+
+LDAP data can't say whether a password is weak or reused. A password audit
+can: [DSInternals](https://github.com/MichaelGrafnetter/DSInternals)
+`Test-PasswordQuality` compares every account's NT hash with weak and breached
+password lists and with each other. Upload its result with the domain's
+collector data:
+
+- **The script** (recommended): `scripts/Export-CopperHoundPasswords.ps1
+  -Server dc01 -WeakPasswordHashesSortedFile pwned-passwords-ntlm-ordered-by-hash.txt`
+  runs the audit and adds each listed account's SID, so accounts are matched
+  exactly.
+- **A report you already have**: the text report
+  (`Get-ADReplAccount -All -Server dc01 | Test-PasswordQuality | Out-File report.txt`)
+  or the result as JSON (`… | ConvertTo-Json -Depth 3`).
+
+Reading hashes needs replication rights; run the audit from an admin
+workstation. The files hold account names (and SIDs) only, never hashes.
+
+What CopperHound takes from it:
+
+| From the audit | In CopperHound |
+|---|---|
+| found in the weak / breached list, account name as password, computer default password | `weakpassword` |
+| no password set | `emptypassword` |
+| LM hash stored | `lmhash` |
+| reversible encryption | `reversiblepassword` |
+| groups with the same password | `SharedPassword` edges, both ways |
+
+The other checks in the report (AES keys, pre-authentication, Kerberoastable,
+password never expires…) come from the directory data already and are ignored.
+
+Rules:
+- Without SIDs, `CORP\alice` is matched through the domain's NetBIOS name
+  (its `netbios` property, else the first label of its DNS name) and
+  `samaccountname`. A name that matches no account, or more than one, is
+  dropped and counted (`post.passwords.unmatched` in the ingest report).
+- Groups of up to 16 accounts get an edge between every pair. Larger groups
+  are linked through one member outside Tier Zero, plus direct edges between
+  each Tier Zero member and every other member.
+- When several audits cover the same domain, the newest decides for that
+  domain (`CopperHound.Collected`, else the file time), so a password changed
+  since an older audit no longer shows.
+- Seven findings use the audit: weak or empty passwords (privileged and other
+  accounts), computer default passwords, Tier Zero accounts sharing a password,
+  other shared passwords, reversible encryption and LM hashes. Without an
+  audit they are listed under **Not checked**.
 
 ## Derived edges
 

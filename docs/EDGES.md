@@ -233,6 +233,13 @@ no edge between an AD object and an Azure object is followed, and AD principals
 are measured against AD Tier Zero only, Entra principals against Entra Tier
 Zero only.
 
+## Password audit
+
+`SharedPassword` (traversable) joins accounts that a DSInternals password audit
+found with the same NT hash, both ways. It needs the credential itself (cracked
+or dumped), not control of the account: resetting a password does not reveal
+the shared one. How audits are read and matched: [DATA.md](DATA.md#password-audit).
+
 ## Queries and findings
 
 CHQL library entries:
@@ -315,6 +322,7 @@ registered dynamically at ingest: traversable, with no help.
 | `ClaimSpecialIdentity` | yes | Membership of the target special identity is decided when a principal authenticates, not by a member list, so any authenticated principal (the source) can obtain it: for example Network (S-1-5-2), This Organization (S-1-5-15), NTLM Authentication (S-1-64-10), Schannel Authentication (S-1-64-14) or Key Trust (S-1-18-4). From Everyone, the edge points to the domain's Guest account when it is enabled. | Authenticate in the way that adds the identity to the token (over the network, with NTLM, with a certificate over Schannel, with shadow credentials over PKINIT) and use the rights granted to it; log on as Guest when it is enabled. | Do not grant rights to special identities; remove such ACEs and keep the Guest account disabled. |
 | `ProtectAdminGroups` | **no** | The source AdminSDHolder container's security descriptor is copied onto the target protected object (adminsdholderprotected) by the ProtectAdminGroups task on the PDC emulator, by default every hour. Not traversable: the change applies only on the next run. | Write access to AdminSDHolder (Owns, WriteOwner, WriteDacl) grants rights that spread to every protected account and group within the hour, a common persistence technique. | Treat AdminSDHolder as Tier Zero, review its DACL for non-default entries, and monitor changes to it (event 5136). |
 | `SQLAdmin` | yes | The source account runs a Microsoft SQL Server instance on the target computer (an MSSQLSvc service principal name for the host is registered on the account). By default the service account is sysadmin of the instance. | Log on to the instance as the service account, read every database, and run operating system commands through SQL Server (xp_cmdshell, agent jobs, CLR) as the service account. | Run SQL Server as a gMSA or virtual account, remove the service account's sysadmin membership where possible, and protect the account at the tier of the data it serves. |
+| `SharedPassword` | yes | A password audit (DSInternals Test-PasswordQuality) found that both accounts have the same NT hash, so they have the same password. | Anyone who has one account's password or NT hash, by cracking a Kerberos ticket, dumping it from a computer or reading it in a script, can log on as the other with it (pass-the-hash works too). Resetting the source account's password does not reveal the shared one, so this edge needs the credential itself, not control of the account. | Give every account its own password; use a separate, unique password for each privileged account and Windows LAPS for local administrators. Run the audit again after the change. |
 
 ### ADCS
 

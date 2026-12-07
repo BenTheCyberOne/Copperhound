@@ -30,6 +30,12 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   (open findings, partly checked, no open findings, not checked). On the Posture page with a trend, in
   the full report, recorded in each posture snapshot, and at `GET /api/v1/compliance`. A finding counts
   against a control only when everything it reports falls within that control.
+- **Password audit**: upload a DSInternals `Test-PasswordQuality` report (text or JSON), or run
+  `scripts/Export-CopperHoundPasswords.ps1`, which adds account SIDs. Accounts get `weakpassword`,
+  `emptypassword`, `lmhash` and `reversiblepassword`; accounts with the same password get `SharedPassword`
+  edges, which paths can follow. Seven findings: weak or empty passwords (privileged and other accounts),
+  computer default passwords, Tier Zero accounts sharing a password, shared passwords, reversible encryption
+  and LM hashes. The newest audit of a domain wins. The files hold names only, never hashes.
 - **Tiering**: computers get a tier from their operating system (servers Tier 1, other systems Tier 2) and
   accounts from where they hold local admin, as `tier1` / `tier2` in CHQL. Three findings: Tier 2 principals
   controlling Tier 1, accounts that administer both servers and workstations, and server admins logged on to

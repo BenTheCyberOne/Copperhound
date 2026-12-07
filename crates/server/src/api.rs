@@ -599,6 +599,12 @@ pub async fn node(State(st): St, axum::Extension(who): axum::Extension<crate::au
             (flags::UNCONSTRAINED_DELEGATION, "unconstraineddelegation"),
             (flags::DONT_REQ_PREAUTH, "dontreqpreauth"),
             (flags::HAS_SPN, "hasspn"),
+            (flags::TIER1, "tier1"),
+            (flags::TIER2, "tier2"),
+            (flags::WEAK_PASSWORD, "weakpassword"),
+            (flags::EMPTY_PASSWORD, "emptypassword"),
+            (flags::LM_HASH, "lmhash"),
+            (flags::REVERSIBLE_PASSWORD, "reversiblepassword"),
         ]
         .into_iter()
         .filter(|(b, _)| f & b != 0)
@@ -1230,8 +1236,15 @@ pub async fn delete_saved(State(st): St, Path(id): Path<String>) -> ApiResult {
 // ------------------------------------------------------------ uploads
 
 /// Accepted upload extensions: collector JSON / zips, LDIF (ldapsearch,
-/// ldifde, gzip) and AD Explorer snapshots.
-pub const UPLOAD_EXTENSIONS: &[&str] = &[".json", ".zip", ".ldif", ".ldf", ".ldif.gz", ".dat", ".csv"];
+/// ldifde, gzip), AD Explorer snapshots, Defender CSV and DSInternals password
+/// quality reports (`.txt`, checked by [`upload_content_ok`]).
+pub const UPLOAD_EXTENSIONS: &[&str] = &[".json", ".zip", ".ldif", ".ldf", ".ldif.gz", ".dat", ".csv", ".txt"];
+
+/// A `.txt` upload must be a DSInternals password quality report; other
+/// kinds are checked by ingest.
+pub fn upload_content_ok(name: &str, path: &std::path::Path) -> bool {
+    !name.to_ascii_lowercase().ends_with(".txt") || ch_ingest::passwords::sniff_file(path)
+}
 
 /// Keep only a safe base file name with an accepted extension.
 pub fn sanitize_upload_name(name: &str) -> Option<String> {
@@ -1262,6 +1275,10 @@ pub async fn upload(State(st): St, axum::Extension(who): axum::Extension<crate::
         }
         f.flush().await.map_err(|e| anyhow::anyhow!(e))?;
         drop(f);
+        if !upload_content_ok(&name, &tmp) {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(ApiError::bad(format!("'{raw}': a .txt upload must be a DSInternals Test-PasswordQuality report")));
+        }
         tokio::fs::rename(&tmp, dir.join(&name)).await.map_err(|e| anyhow::anyhow!(e))?;
         saved.push(name);
     }
@@ -1428,6 +1445,7 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
             "superseded_edges": built.ingest.superseded_edges,
             "sources": built.ingest.sources.len(),
             "extension_schemas": schema_notes,
+            "passwords": built.post.passwords,
             "seconds": t.elapsed().as_secs_f64(),
         }))
     })();
@@ -1440,6 +1458,10 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
                 j.percent = 100;
                 let n = |k: &str| thousands(rep[k].as_u64().unwrap_or(0));
                 j.message = format!("ingested {} nodes / {} edges in {:.1}s", n("nodes"), n("edges"), rep["seconds"].as_f64().unwrap_or(0.0));
+                if let Some(pw) = rep["passwords"].as_object() {
+                    let c = |k: &str| thousands(pw.get(k).and_then(Value::as_u64).unwrap_or(0));
+                    j.message += &format!("; password audit: {} accounts matched, {} names not matched", c("accounts"), c("unmatched"));
+                }
                 j.report = Some(rep);
             }
             Err(e) => {

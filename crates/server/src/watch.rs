@@ -13,7 +13,7 @@
 //! * `merge` mode: files are added next to the existing uploads (same-named
 //!   files are overwritten).
 
-use crate::api::{queue_ingest, sanitize_upload_name, ApiError, St};
+use crate::api::{queue_ingest, sanitize_upload_name, upload_content_ok, ApiError, St};
 use crate::state::{load_json, now_rfc3339, store_json, AppState};
 use ahash::AHashMap;
 use axum::extract::State;
@@ -196,7 +196,7 @@ fn tick(st: &Arc<AppState>, w: &WatchSettings, seen: &mut AHashMap<PathBuf, (u64
         let p = e.path();
         let md = e.metadata()?;
         let name = e.file_name().to_string_lossy().into_owned();
-        if !md.is_file() || sanitize_upload_name(&name).is_none() {
+        if !md.is_file() || sanitize_upload_name(&name).is_none() || !upload_content_ok(&name, &p) {
             continue;
         }
         let key = (md.len(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH));
@@ -354,7 +354,8 @@ mod tests {
             assert_eq!(sanitize_upload_name(ok).as_deref(), Some(ok), "{ok}");
         }
         assert_eq!(sanitize_upload_name("x/../corp dump.ldif").as_deref(), Some("corp_dump.ldif"));
-        for bad in ["a.exe", ".ldif", "a.gz", "notes.txt"] {
+        assert_eq!(sanitize_upload_name("pwquality.txt").as_deref(), Some("pwquality.txt"));
+        for bad in ["a.exe", ".ldif", "a.gz", "notes.doc"] {
             assert!(sanitize_upload_name(bad).is_none(), "{bad}");
         }
     }

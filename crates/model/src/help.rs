@@ -691,6 +691,11 @@ pub fn edge_help(name: &str) -> Option<EdgeHelp> {
             "With administrative access to a DC of the source domain, dump the trust key (mimikatz lsadump::trust /patch, the [ Out ] key) and request a TGT as the trust account in the target domain with its RC4 key. This gives an authenticated foothold in the trusted domain (Kerberos network logons only).",
             "Treat every domain that trusts another as able to authenticate into it; protect DCs of trusting domains as Tier Zero, rotate trust keys after compromise (netdom trust /resetOneSide) and alert on logons by trust accounts (event 4768 / 4624).",
         ),
+        "SharedPassword" => h(
+            "A password audit (DSInternals Test-PasswordQuality) found that both accounts have the same NT hash, so they have the same password.",
+            "Anyone who has one account's password or NT hash, by cracking a Kerberos ticket, dumping it from a computer or reading it in a script, can log on as the other with it (pass-the-hash works too). Resetting the source account's password does not reveal the shared one, so this edge needs the credential itself, not control of the account.",
+            "Give every account its own password; use a separate, unique password for each privileged account and Windows LAPS for local administrators. Run the audit again after the change.",
+        ),
         "SyncedToEntraUser" => h(
             "The AD user is synchronised by Entra Connect to the target Entra ID user (matched by onPremisesSecurityIdentifier or onPremisesImmutableId).",
             "With password hash sync or pass-through authentication the on-premises password is the cloud password: control of the AD user is control of the Entra user.",

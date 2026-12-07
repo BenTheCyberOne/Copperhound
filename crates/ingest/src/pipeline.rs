@@ -15,7 +15,20 @@ pub struct PostReport {
     pub passes: Vec<(String, u64)>,
     /// Nodes newly tagged Tier Zero by post-processing (hybrid rules).
     pub tier0_added: u64,
+    /// Password audits: accounts matched, names not matched to exactly one
+    /// account, and accounts left to a newer audit of their domain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passwords: Option<PasswordReport>,
     pub secs: f64,
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct PasswordReport {
+    pub audits: u64,
+    pub accounts: u64,
+    pub unmatched: u64,
+    pub superseded: u64,
+    pub shared_password_edges: u64,
 }
 
 pub struct Built {
@@ -80,6 +93,37 @@ pub fn build_graph_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progr
                 graph.set_flag(id, f, true);
             }
         }
+    }
+    // Password audits once Tier Zero is final (large shared-password groups
+    // link every Tier Zero member directly).
+    let audits = std::mem::take(&mut ingest_report.password_audits);
+    if !audits.is_empty() {
+        let times: Vec<Option<i64>> = audits
+            .iter()
+            .map(|a| {
+                a.time.or_else(|| {
+                    let s = ingest_report.sources.get(a.source as usize)?;
+                    s.collected_at_unix.or_else(|| s.file_mtime.as_deref().and_then(crate::merge::parse_rfc3339))
+                })
+            })
+            .collect();
+        let r = crate::passwords::resolve(&graph, &audits, &times);
+        for &(id, bits) in &r.flags {
+            for f in [ch_model::flags::WEAK_PASSWORD, ch_model::flags::EMPTY_PASSWORD, ch_model::flags::LM_HASH, ch_model::flags::REVERSIBLE_PASSWORD] {
+                if bits & f != 0 {
+                    graph.set_flag(id, f, true);
+                }
+            }
+        }
+        post.passes.push(("passwords".into(), r.edges.len() as u64));
+        post.passwords = Some(PasswordReport {
+            audits: audits.len() as u64,
+            accounts: r.matched,
+            unmatched: r.unmatched,
+            superseded: r.superseded,
+            shared_password_edges: r.edges.len() as u64,
+        });
+        graph = graph.with_extra_edges(r.edges)?;
     }
     post.secs = t.elapsed().as_secs_f64();
     Ok(Built { graph, ingest: ingest_report, build, post })

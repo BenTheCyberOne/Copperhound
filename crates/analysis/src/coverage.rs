@@ -57,6 +57,11 @@ pub const SOURCES: &[Source] = &[
         label: "Server and workstation tiers",
         how: "Computers need their operating system (SharpHound or LDAP data) to be placed in Tier 1 or Tier 2. Graphs built before 1.0 need one rebuild.",
     },
+    Source {
+        id: "passwords",
+        label: "Password audit",
+        how: "A DSInternals Test-PasswordQuality report (text or JSON) uploaded with the directory data; see docs/DATA.md.",
+    },
     Source { id: "ntlm", label: "NTLM and SMB signing data", how: "SharpHound CE, which reads them from each computer." },
     Source { id: "entra", label: "Entra ID and Azure", how: "Collect with AzureHound." },
     Source { id: "conditional_access", label: "Conditional Access", how: "Add the tenant under Admin → Collectors → Entra." },
@@ -65,6 +70,31 @@ pub const SOURCES: &[Source] = &[
     Source { id: "mssql", label: "SQL Server", how: "Upload SQL Server data as OpenGraph JSON; see docs/SCCM_MSSQL.md." },
     Source { id: "ot", label: "OT assets", how: "Tag OT assets with Purdue levels and roles; see docs/OT.md." },
 ];
+
+/// Flag behind a password audit property.
+fn password_flag(p: &str) -> Option<u32> {
+    Some(match p {
+        "weakpassword" => flags::WEAK_PASSWORD,
+        "emptypassword" => flags::EMPTY_PASSWORD,
+        "lmhash" => flags::LM_HASH,
+        "reversiblepassword" => flags::REVERSIBLE_PASSWORD,
+        _ => return None,
+    })
+}
+
+/// Whether a password audit was among the graph's inputs (a clean audit sets
+/// no flags and draws no edges).
+pub fn password_audited(g: &Graph) -> bool {
+    g.meta()
+        .ingest
+        .as_ref()
+        .and_then(|m| m.get("sources"))
+        .and_then(|s| s.as_array())
+        .is_some_and(|s| s.iter().any(|x| x.get("format").and_then(|f| f.as_str()) == Some(PASSWORD_AUDIT_FORMAT)))
+}
+
+/// `ch_ingest::passwords::FORMAT` (ingest is not a dependency of analysis).
+pub const PASSWORD_AUDIT_FORMAT: &str = "password-audit";
 
 const LOCAL_GROUP_EDGES: &[&str] = &["AdminTo", "CanRDP", "CanPSRemote", "ExecuteDCOM"];
 const ADCS_LABELS: &[&str] = &["EnterpriseCA", "CertTemplate", "RootCA", "AIACA", "NTAuthStore", "IssuancePolicy"];
@@ -81,6 +111,7 @@ pub fn source_of(n: &Need) -> &'static str {
         },
         Need::Edge(e) => match e.as_str() {
             "HasSession" => "sessions",
+            "SharedPassword" => "passwords",
             e if LOCAL_GROUP_EDGES.contains(&e) => "local_groups",
             "AZCAExcludes" => "conditional_access",
             "AZDelegatedGrant" => "consent",
@@ -99,6 +130,7 @@ pub fn source_of(n: &Need) -> &'static str {
             "minimumkeysize" => "template_keys",
             "supportedencryptiontypes" => "kerberos_enc",
             "tier1" | "tier2" => "tiers",
+            p if password_flag(p).is_some() => "passwords",
             "smbsigning" | "restrictoutboundntlm" | "webclientrunning" | "ldapsigning" | "ldapsepa" => "ntlm",
             "purdue_level" | "ot_role" => "ot",
             "enforcesmfa" | "reportonly" | "strictcontrol" => "conditional_access",
@@ -124,6 +156,7 @@ impl Present<'_> {
             Need::Edge(e) => self.edges.contains(e),
             // Tier flags are set by ingest; graphs built before them have none.
             Need::Prop(p) if p == "tier1" || p == "tier2" => self.any_flag(if p == "tier1" { flags::TIER1 } else { flags::TIER2 }),
+            Need::Prop(p) if password_flag(p).is_some() => password_flag(p).is_some_and(|f| self.any_flag(f)),
             Need::Prop(p) => self.g.columns().may_have(p),
         }
     }
@@ -144,6 +177,7 @@ impl Present<'_> {
             "template_keys" => prop("minimumkeysize"),
             "kerberos_enc" => prop("supportedencryptiontypes"),
             "tiers" => self.any_flag(flags::TIER1 | flags::TIER2),
+            "passwords" => password_audited(self.g),
             "ntlm" => ["restrictoutboundntlm", "smbsigning", "webclientrunning", "ldapsigning"].iter().any(|p| prop(p)),
             "entra" => label("AZTenant") || label("AZUser"),
             "conditional_access" => label("AZConditionalAccessPolicy"),

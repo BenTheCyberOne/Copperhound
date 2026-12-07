@@ -403,6 +403,10 @@ pub fn flag_key(key_lower: &str) -> Option<u32> {
         "hasspn" => flags::HAS_SPN,
         "tier1" => flags::TIER1,
         "tier2" => flags::TIER2,
+        "weakpassword" => flags::WEAK_PASSWORD,
+        "emptypassword" => flags::EMPTY_PASSWORD,
+        "lmhash" => flags::LM_HASH,
+        "reversiblepassword" => flags::REVERSIBLE_PASSWORD,
         _ => return None,
     })
 }

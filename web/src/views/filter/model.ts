@@ -79,6 +79,12 @@ export const BUILTIN_KEYS: { key: string; type: ColumnType }[] = [
   { key: "unconstraineddelegation", type: "bool" },
   { key: "dontreqpreauth", type: "bool" },
   { key: "hasspn", type: "bool" },
+  { key: "tier1", type: "bool" },
+  { key: "tier2", type: "bool" },
+  { key: "weakpassword", type: "bool" },
+  { key: "emptypassword", type: "bool" },
+  { key: "lmhash", type: "bool" },
+  { key: "reversiblepassword", type: "bool" },
 ];
 
 export class BuildError extends Error {}

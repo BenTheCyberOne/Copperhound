@@ -6,10 +6,10 @@ import type { RetentionReport, RetentionSettings, ServerSettings, SettingsRespon
 import { NumberField } from "../../components/NumberField";
 import { useApp } from "../../state/AppContext";
 
-const NONE: RetentionSettings = { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0 };
+const NONE: RetentionSettings = { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0, keep_graphs: 3 };
 
-const FIELDS: { key: keyof RetentionSettings; label: string; help: string }[] = [
-  { key: "history_days", label: "Posture history", help: "Snapshots and the finding details behind trends. The latest is always kept." },
+const FIELDS: { key: Exclude<keyof RetentionSettings, "keep_graphs">; label: string; help: string }[] = [
+  { key: "history_days", label: "Posture history", help: "Snapshots, the finding details behind trends, and past graphs. The latest is always kept." },
   { key: "archive_days", label: "Archived uploads", help: "Older collections the watch folder replaced." },
   { key: "uploads_days", label: "Uploads", help: "Collector files not updated for this long. Their data leaves the graph at once." },
   { key: "audit_days", label: "Audit log and alerts", help: "Audit entries, fired alerts and the SIEM export queue." },
@@ -18,6 +18,7 @@ const FIELDS: { key: keyof RetentionSettings; label: string; help: string }[] = 
 function summary(r: RetentionReport): string {
   const parts: [number, string, string][] = [
     [r.snapshots.length, "snapshot", "snapshots"],
+    [r.graphs?.length ?? 0, "past graph", "past graphs"],
     [r.archives.length, "archive", "archives"],
     [r.uploads.length, "upload", "uploads"],
     [r.audit_entries, "audit entry", "audit entries"],
@@ -75,6 +76,16 @@ export function RetentionPanel({ data, onSaved }: { data: SettingsResponse; onSa
           <span className="muted small-text">{f.help}</span>
         </div>
       ))}
+      <div>
+        <div className="form-grid">
+          <label htmlFor="ret-keep_graphs">Past graphs kept</label>
+          <NumberField id="ret-keep_graphs" min={0} max={100} value={form.keep_graphs ?? 3} onCommit={(v) => setForm((x) => ({ ...x, keep_graphs: Math.round(v) }))} />
+        </div>
+        <span className="muted small-text">
+          A count, not days. Earlier graphs you can run queries against and compare with. Each takes as much disk as the
+          current graph; 0 keeps none.
+        </span>
+      </div>
       {preview && <p className="small-text">Next run removes {summary(preview)}.</p>}
       {error && (
         <p className="error" role="alert">

@@ -17,6 +17,8 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   encryption types behind the post-quantum readiness section and the weak-crypto findings, and the Tier 1 /
   Tier 2 placement behind the tiering findings.
 - If a TLS-inspecting proxy breaks connections after the upgrade, set `COPPERHOUND_TLS_PQ=off`.
+- Rebuilds now keep the last 3 graphs for past-snapshot queries, each as large as the current one. Set
+  **Data retention → Past graphs kept** lower (0 keeps none) if disk is tight.
 
 ### Added
 
@@ -30,6 +32,10 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   (open findings, partly checked, no open findings, not checked). On the Posture page with a trend, in
   the full report, recorded in each posture snapshot, and at `GET /api/v1/compliance`. A finding counts
   against a control only when everything it reports falls within that control.
+- **Past snapshots**: rebuilds keep earlier graphs (last 3 by default, `retention.keep_graphs`), and a CHQL
+  query can run against one (**Graph** picker in Queries) or be compared with now: rows, objects and
+  relationships added or removed since. Results open in the table by name and object id. `POST /query` takes
+  `snapshot`; `POST /query/compare` and `GET /history/graphs` are new.
 - **Password audit**: upload a DSInternals `Test-PasswordQuality` report (text or JSON), or run
   `scripts/Export-CopperHoundPasswords.ps1`, which adds account SIDs. Accounts get `weakpassword`,
   `emptypassword`, `lmhash` and `reversiblepassword`; accounts with the same password get `SharedPassword`
@@ -42,7 +48,7 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   workstations. Counts per tier on the Posture page and at `GET /api/v1/tiers`. Needs one rebuild.
 - **Phones and tablets**: below 900px the views move to a bar along the bottom, Explore stacks its panels and
   multi-column pages go to one column; no more sideways scrolling below 1024px.
-- **OpenAPI**: `GET /api/v1/openapi.json` (public) and [docs/openapi.json](docs/openapi.json) describe all 173
+- **OpenAPI**: `GET /api/v1/openapi.json` (public) and [docs/openapi.json](docs/openapi.json) describe all 175
   operations with their minimum role. Tests keep the description in step with the router, and check real
   responses against the schemas.
 - **Docs**: [Requirements](docs/REQUIREMENTS.md) (measured sizing, ports, collector permissions) and

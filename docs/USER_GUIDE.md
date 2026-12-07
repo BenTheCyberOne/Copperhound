@@ -161,6 +161,12 @@ returning paths draw on the canvas; others return a table you can export as CSV.
 library has 173 prebuilt queries, searchable and filterable by tag. Save your own with
 **Save…** (they are stored on the server). Reference: [CHQL.md](CHQL.md).
 
+**Earlier snapshots.** Each rebuild keeps the previous graphs (the last 3 by default;
+**Admin → Server → Data retention**). Pick one under **Graph** to run a query on it, then
+**Compare with now** to see which rows, objects or relationships were added or removed
+since, say which accounts gained a path to Tier Zero last week. These results open in the
+table, by name.
+
 ## Object filter
 
 ![Object filter](screenshots/filter.png)

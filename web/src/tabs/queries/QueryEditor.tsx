@@ -4,7 +4,8 @@ import { hopsOf, PathHops } from "../../components/PathHops";
 import { useCatalog } from "../../state/CatalogContext";
 import { useSession } from "../../state/SessionContext";
 import { SYNTAX_SUMMARY, tokenize } from "./chqlHighlight";
-import type { QueryFailure, useQueryRunner } from "./useQueryRunner";
+import type { HistoryGraph } from "../../api/types";
+import { graphLabel, type QueryFailure, type useQueryRunner } from "./useQueryRunner";
 
 const MAX_LISTED_PATHS = 10;
 
@@ -94,9 +95,16 @@ interface Props {
   runner: ReturnType<typeof useQueryRunner>;
   onRun: () => void;
   onSave: () => void;
+  /** Kept past graphs (GET /history/graphs, the current one left out). */
+  history: HistoryGraph[];
+  /** "" for the current graph. */
+  pastId: string;
+  setPastId: (id: string) => void;
+  /** Set when a past graph is chosen. */
+  onCompare?: () => void;
 }
 
-export function QueryEditor({ text, setText, limit, setLimit, runner, onRun, onSave }: Props) {
+export function QueryEditor({ text, setText, limit, setLimit, runner, onRun, onSave, history, pastId, setPastId, onCompare }: Props) {
   const saveGate = useSession().gate("analyst");
   const editor = useRef<HTMLTextAreaElement>(null);
   const overlay = useRef<HTMLPreElement>(null);
@@ -210,11 +218,34 @@ export function QueryEditor({ text, setText, limit, setLimit, runner, onRun, onS
         </button>
         <span className="muted small-text">{running ? "Running…" : "Ctrl+Enter"}</span>
         <span className="spacer" />
+        {history.length > 0 && (
+          <label className="inline-field">
+            Graph
+            <select value={pastId} onChange={(e) => setPastId(e.target.value)} aria-label="Graph to query">
+              <option value="">Current</option>
+              {history.map((g) => (
+                <option key={g.snapshot_id} value={g.snapshot_id}>
+                  {graphLabel(g)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="inline-field">
           Limit
           <NumberField min={1} max={health?.limits.max_query_limit ?? 100000} value={limit} onCommit={setLimit} />
         </label>
       </div>
+      {onCompare && (
+        <p className="notice small-text">
+          <span>
+            Runs on an earlier graph. Results open in the table, not on the canvas.{" "}
+            <button type="button" className="link-btn" onClick={onCompare} disabled={running || !text.trim()}>
+              Compare with now
+            </button>
+          </span>
+        </p>
+      )}
       {failure && <FailureView failure={failure} query={text} />}
       {summary && <p className="muted">{summary}</p>}
       {result && pathCount > 0 && (

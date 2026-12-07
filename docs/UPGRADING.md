@@ -72,3 +72,7 @@ log; **Rebuild graph** writes a fresh one.
   Existing certificates, SSO, notifications and schedules keep working as
   they are. If a TLS-inspecting proxy breaks connections, set
   `COPPERHOUND_TLS_PQ=off`.
+- Rebuilds now keep the last 3 graphs, so you can query and compare earlier
+  snapshots. Each takes as much disk as the current graph. Check free space on
+  the data volume, or lower **Admin → Server → Data retention → Past graphs
+  kept** (0 keeps none).

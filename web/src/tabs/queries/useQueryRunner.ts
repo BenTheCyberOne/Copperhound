@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { ApiError, api, errorMessage } from "../../api/client";
-import type { GraphResult } from "../../api/types";
+import type { CompareNode, GraphResult, HistoryGraph, QueryCompare } from "../../api/types";
 import { readLocal, writeLocal } from "../../hooks/localStore";
 import { useSettings } from "../../settings/SettingsContext";
 import { useApp } from "../../state/AppContext";
@@ -24,6 +24,61 @@ function loadRecent(): RecentQuery[] {
   return raw.filter(
     (r): r is RecentQuery => !!r && typeof r === "object" && typeof (r as RecentQuery).query === "string",
   );
+}
+
+/** "12 Nov 2026, 09:15" for a kept graph. */
+export function graphLabel(g: HistoryGraph): string {
+  if (!g.created_at) return g.snapshot_id;
+  return new Date(g.created_at).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+/** A past graph to run against: its snapshot id and how to name it. */
+export interface PastGraph {
+  id: string;
+  label: string;
+}
+
+/**
+ * Past-graph results go to the table only: their node ids belong to that graph,
+ * so the canvas (and clicks that fetch details) would show the wrong objects.
+ */
+function pastTable(res: GraphResult): { columns: string[]; rows: unknown[][] } {
+  if (res.columns && res.rows) return { columns: res.columns, rows: res.rows };
+  if (res.edges.length > 0) {
+    const name = new Map(res.nodes.map((n) => [n.id, n.name]));
+    return { columns: ["source", "relationship", "target"], rows: res.edges.map((e) => [name.get(e.src) ?? e.src, e.kind, name.get(e.dst) ?? e.dst]) };
+  }
+  return { columns: ["name", "kind", "objectid"], rows: res.nodes.map((n) => [n.name, n.kind, n.objectid]) };
+}
+
+const nodeCells = (n: CompareNode) => [n.name, n.kind, n.objectid];
+
+/** A comparison as one table with a leading "change" column. */
+export function compareTable(c: QueryCompare): { columns: string[]; rows: unknown[][] } {
+  if (c.columns && c.rows) {
+    return {
+      columns: ["change", ...c.columns],
+      rows: [...c.rows.added.map((r) => ["added", ...r]), ...c.rows.removed.map((r) => ["removed", ...r])],
+    };
+  }
+  if (c.edges.before + c.edges.after > 0) {
+    const cells = (e: QueryCompare["edges"]["added"][number]) => [e.src.name, e.kind, e.dst.name];
+    return {
+      columns: ["change", "source", "relationship", "target"],
+      rows: [...c.edges.added.map((e) => ["added", ...cells(e)]), ...c.edges.removed.map((e) => ["removed", ...cells(e)])],
+    };
+  }
+  return {
+    columns: ["change", "name", "kind", "objectid"],
+    rows: [...c.nodes.added.map((n) => ["added", ...nodeCells(n)]), ...c.nodes.removed.map((n) => ["removed", ...nodeCells(n)])],
+  };
+}
+
+/** Counts behind {@link compareTable}. */
+function compareCounts(c: QueryCompare): { added: number; removed: number; before: number; after: number; listed: number; what: string } {
+  const side = c.columns && c.rows ? c.rows : c.edges.before + c.edges.after > 0 ? c.edges : c.nodes;
+  const what = c.columns && c.rows ? "rows" : c.edges.before + c.edges.after > 0 ? "relationships" : "objects";
+  return { added: side.added_count, removed: side.removed_count, before: side.before, after: side.after, listed: side.added.length + side.removed.length, what };
 }
 
 /** Client-chosen id for DELETE /query/{id}; crypto.randomUUID needs a secure context, so avoid it. */
@@ -54,7 +109,7 @@ export function useQueryRunner() {
   }, []);
 
   const run = useCallback(
-    async (query: string, opts: { title?: string; limit: number }) => {
+    async (query: string, opts: { title?: string; limit: number; past?: PastGraph | null }) => {
       const q = query.trim();
       if (!q || currentId.current) return;
       const queryId = newQueryId();
@@ -70,10 +125,18 @@ export function useQueryRunner() {
             query: q,
             limit: opts.limit,
             query_id: queryId,
+            ...(opts.past ? { snapshot: opts.past.id } : {}),
             ...(settings.queryTimeoutMs > 0 ? { timeout_ms: settings.queryTimeoutMs } : {}),
           }),
         );
         const parts: string[] = [];
+        if (opts.past) {
+          const t = pastTable(res);
+          setTable({ title: `${opts.title ?? q} · ${opts.past.label}`, columns: t.columns, rows: t.rows, truncated: res.truncated });
+          parts.push(`${t.rows.length} ${res.columns ? "rows" : res.edges.length > 0 ? "relationships" : "objects"} in ${opts.past.label}`);
+          setSummary(`${parts.join(" · ")} · ${res.elapsed_ms.toFixed(1)} ms${res.truncated ? " · truncated" : ""}`);
+          return;
+        }
         if (res.columns && res.rows) {
           setTable({ title: opts.title ?? q, columns: res.columns, rows: res.rows, truncated: res.truncated });
           parts.push(`${res.rows.length} rows`);
@@ -105,9 +168,47 @@ export function useQueryRunner() {
     [loadResult, remember, setTable, settings.queryTimeoutMs, track],
   );
 
+  const compare = useCallback(
+    async (query: string, past: PastGraph) => {
+      const q = query.trim();
+      if (!q || currentId.current) return;
+      currentId.current = "compare";
+      setRunning(true);
+      setFailure(null);
+      setSummary(null);
+      setResult(null);
+      remember(q);
+      try {
+        const c = await track(
+          api.compareQuery({ query: q, snapshot: past.id, ...(settings.queryTimeoutMs > 0 ? { timeout_ms: settings.queryTimeoutMs } : {}) }),
+        );
+        const t = compareTable(c);
+        const n = compareCounts(c);
+        setTable({ title: `${q} · ${past.label} → now`, columns: t.columns, rows: t.rows, truncated: c.truncated || n.listed < n.added + n.removed });
+        setSummary(
+          `Since ${past.label}: ${n.added} ${n.what} added, ${n.removed} removed (${n.before} then, ${n.after} now)` +
+            (c.truncated ? " · incomplete: a side hit the row limit" : ""),
+        );
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 400) {
+          setFailure({ kind: e.code === "semantic" ? "semantic" : "syntax", message: e.message, position: e.position });
+        } else if (e instanceof ApiError && (e.code === "timeout" || e.status === 408)) {
+          setFailure({ kind: "timeout", message: e.message });
+        } else {
+          setFailure({ kind: "other", message: errorMessage(e) });
+        }
+      } finally {
+        currentId.current = null;
+        setRunning(false);
+      }
+    },
+    [remember, setTable, settings.queryTimeoutMs, track],
+  );
+
   const cancel = useCallback(async () => {
     const id = currentId.current;
-    if (!id) return;
+    // A comparison has no query id to cancel; it ends with its timeout.
+    if (!id || id === "compare") return;
     try {
       await api.cancelQuery(id);
     } catch (e) {
@@ -115,5 +216,5 @@ export function useQueryRunner() {
     }
   }, []);
 
-  return { run, cancel, running, failure, clearFailure: () => setFailure(null), summary, result, recent, clearRecent };
+  return { run, compare, cancel, running, failure, clearFailure: () => setFailure(null), summary, result, recent, clearRecent };
 }

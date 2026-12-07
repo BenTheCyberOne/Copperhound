@@ -86,6 +86,50 @@ export interface GraphResult {
   elapsed_ms: number;
   /** /path, /query, /subgraph (v1.1). */
   generation?: number;
+  /** POST /query on a past graph: its snapshot id (node ids are that graph's). */
+  snapshot?: string;
+}
+
+/** GET /history/graphs entry; counts are absent for accounts limited to environments. */
+export interface HistoryGraph {
+  snapshot_id: string;
+  created_at: string | null;
+  active: boolean;
+  nodes?: number;
+  edges?: number;
+  findings?: number | null;
+  hygiene?: number | null;
+}
+
+export interface HistoryGraphs {
+  keep: number;
+  graphs: HistoryGraph[];
+}
+
+export interface CompareSide<T> {
+  before: number;
+  after: number;
+  added_count: number;
+  removed_count: number;
+  added: T[];
+  removed: T[];
+}
+
+export interface CompareNode {
+  objectid: string;
+  name: string;
+  kind: string;
+}
+
+/** POST /query/compare. */
+export interface QueryCompare {
+  from: string;
+  to: string;
+  truncated: boolean;
+  columns?: string[];
+  rows?: CompareSide<unknown[]>;
+  nodes: CompareSide<CompareNode>;
+  edges: CompareSide<{ src: CompareNode; kind: string; dst: CompareNode }>;
 }
 
 export interface Limits {
@@ -250,6 +294,8 @@ export interface QueryRequest {
   timeout_ms?: number;
   /** Client-chosen id (<= 64 chars) usable with DELETE /query/{id}. */
   query_id?: string;
+  /** Run against a kept past graph (GET /history/graphs). */
+  snapshot?: string;
 }
 
 export interface CancelResponse {
@@ -1276,10 +1322,13 @@ export interface RetentionSettings {
   archive_days: number;
   uploads_days: number;
   audit_days: number;
+  /** Past graphs kept for past-snapshot queries (a count; server default 3). */
+  keep_graphs?: number;
 }
 
 export interface RetentionReport {
   snapshots: string[];
+  graphs?: string[];
   archives: string[];
   uploads: string[];
   audit_entries: number;

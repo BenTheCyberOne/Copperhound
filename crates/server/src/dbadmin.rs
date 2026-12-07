@@ -53,6 +53,7 @@ fn unload_graph(st: &AppState) -> usize {
     drop(old); // unmap before deleting
     *st.analysis.write() = Analysis::Idle;
     st.zone_cache.lock().clear();
+    st.past.clear();
     let mut n = 0;
     if let Ok(rd) = std::fs::read_dir(st.graphs_dir()) {
         for e in rd.flatten() {

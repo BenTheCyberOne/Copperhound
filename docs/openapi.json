@@ -515,6 +515,10 @@
             "maxLength": 64,
             "type": "string"
           },
+          "snapshot": {
+            "description": "Run against a kept past graph (GET /history/graphs)",
+            "type": "string"
+          },
           "timeout_ms": {
             "type": "integer"
           }
@@ -3178,6 +3182,51 @@
         ]
       }
     },
+    "/api/v1/history/graphs": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#past-snapshots"
+        },
+        "operationId": "getHistoryGraphs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Kept graphs (current and past snapshots) that queries can run against",
+        "tags": [
+          "Queries"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
     "/api/v1/ingest": {
       "post": {
         "externalDocs": {
@@ -5297,6 +5346,60 @@
           }
         },
         "summary": "Run a CHQL (Cypher dialect) query",
+        "tags": [
+          "Queries"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
+    "/api/v1/query/compare": {
+      "post": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#past-snapshots"
+        },
+        "operationId": "postQueryCompare",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Compare a query's results between a past graph and the current one",
         "tags": [
           "Queries"
         ],

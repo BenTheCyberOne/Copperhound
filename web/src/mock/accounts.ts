@@ -241,7 +241,7 @@ let settings: ServerSettings = {
   analysis: { unified_tier0: true },
   ingest: { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0, esc15_unpatched_cas: false },
   agent: { retention_days: 30, stale_days: 90 },
-  retention: { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0 },
+  retention: { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0, keep_graphs: 3 },
 };
 
 let scim: ScimConfig = { enabled: false, token_set: false, token_created: null, default_role: "viewer", allow_admin: false, users: 0, endpoint: "/scim/v2" };
@@ -434,7 +434,7 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
         esc15_unpatched_cas: ingest?.esc15_unpatched_cas ?? false,
       },
       agent: { retention_days: keep, stale_days: stale },
-      retention: { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0, ...(b as Partial<ServerSettings>).retention },
+      retention: { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0, keep_graphs: 3, ...(b as Partial<ServerSettings>).retention },
     };
     if (w.enabled) watchStatus.last_scan = now();
     return ok(settingsResponse());

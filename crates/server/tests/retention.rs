@@ -55,6 +55,14 @@ async fn retention_preview_and_run() {
     for id in ["g-old", "g-mid", "g-new"] {
         std::fs::write(data.join("snapshots").join(format!("{id}.json")), r#"{"findings":{}}"#).unwrap();
     }
+    // Past graphs (named by write time in ms): five kept graphs, the oldest
+    // two beyond keep_graphs (3), the oldest also beyond history_days.
+    let gid = |days: u64| format!("g-{:015}", ago(days).duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
+    let graph_ids: Vec<String> = [400, 200, 10, 5, 3].iter().map(|&d| gid(d)).collect();
+    for id in &graph_ids {
+        std::fs::create_dir_all(data.join("graphs").join(id)).unwrap();
+        std::fs::write(data.join("graphs").join(id).join("meta.json"), "{}").unwrap();
+    }
     // Archives named by import time; one with an unparseable name falls back to mtime (now).
     let recent_archive = ts(10).replace(':', "-");
     for d in ["2020-01-02T03-04-05Z", &recent_archive, "manual-copy"] {
@@ -94,7 +102,12 @@ async fn retention_preview_and_run() {
     // Nothing is removed by default.
     let (s, v) = call(&app, "GET", "/api/v1/retention", a, Value::Null).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["would_remove"], json!({"snapshots": [], "archives": [], "uploads": [], "audit_entries": 0, "alert_entries": 0, "siem_events": 0}));
+    let mut expected_graphs = vec![graph_ids[0].clone(), graph_ids[1].clone()];
+    expected_graphs.sort();
+    assert_eq!(names(&v["would_remove"]["graphs"]), expected_graphs, "beyond the 3 kept by default");
+    let mut nothing = v["would_remove"].clone();
+    nothing["graphs"] = json!([]);
+    assert_eq!(nothing, json!({"snapshots": [], "graphs": [], "archives": [], "uploads": [], "audit_entries": 0, "alert_entries": 0, "siem_events": 0}));
 
     // Limits.
     let (_, cur) = call(&app, "GET", "/api/v1/settings", a, Value::Null).await;
@@ -131,6 +144,10 @@ async fn retention_preview_and_run() {
     let (s, v) = call(&app, "POST", "/api/v1/retention/run", a, Value::Null).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(names(&v["removed"]["uploads"]), ["stale.json"]);
+    assert_eq!(names(&v["removed"]["graphs"]), expected_graphs);
+    for (i, id) in graph_ids.iter().enumerate() {
+        assert_eq!(data.join("graphs").join(id).exists(), i >= 2, "{id}");
+    }
     let history: Value = serde_json::from_slice(&std::fs::read(data.join("posture.json")).unwrap()).unwrap();
     let ids: Vec<&str> = history.as_array().unwrap().iter().map(|s| s["snapshot_id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["g-mid", "g-new"]);

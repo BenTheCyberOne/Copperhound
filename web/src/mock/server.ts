@@ -390,7 +390,8 @@ function runQuery(body: Partial<QueryRequest>): Promise<ApiResponse> {
     };
     const work = window.setTimeout(() => {
       try {
-        finish(ok({ ...runChql(text, Math.min(body.limit ?? 1000, LIMITS.max_query_limit)), generation: state.generation }));
+        const res = { ...runChql(text, Math.min(body.limit ?? 1000, LIMITS.max_query_limit)), generation: state.generation } as GraphResult;
+        finish(ok(body.snapshot ? pastResult(res, body.snapshot) : res));
       } catch (e) {
         if (e instanceof ChqlError) finish(fail(400, e.message, e.position, e.code));
         else finish(fail(500, String(e)));
@@ -403,6 +404,74 @@ function runQuery(body: Partial<QueryRequest>): Promise<ApiResponse> {
     if (body.query_id) {
       runningQueries.set(body.query_id, () => finish(fail(409, "query was cancelled", undefined, "cancelled")));
     }
+  });
+}
+
+// --- past graphs (GET /history/graphs, POST /query with snapshot, /query/compare) ----------
+
+const DAY = 86_400_000;
+/** Two fabricated past graphs: a week and a month old. */
+function mockHistory() {
+  const now = Date.now();
+  const id = (ms: number) => `g-${String(ms).padStart(15, "0")}`;
+  return {
+    keep: 3,
+    graphs: [
+      { snapshot_id: id(now), created_at: new Date(now).toISOString(), active: true, nodes: 2410, edges: 18233, findings: 61, hygiene: 48 },
+      { snapshot_id: id(now - 7 * DAY), created_at: new Date(now - 7 * DAY).toISOString(), active: false, nodes: 2388, edges: 17901, findings: 66, hygiene: 44 },
+      { snapshot_id: id(now - 30 * DAY), created_at: new Date(now - 30 * DAY).toISOString(), active: false, nodes: 2301, edges: 17320, findings: 74, hygiene: 39 },
+    ],
+  };
+}
+
+/** Deterministic "was it there then": about one in six items is newer than the snapshot. */
+function inPast(key: string, snapshot: string): boolean {
+  let h = 2166136261;
+  for (const c of key + snapshot) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return (h >>> 0) % 6 !== 0;
+}
+
+function pastResult(res: GraphResult, snapshot: string): GraphResult {
+  const nodes = res.nodes.filter((n) => inPast(n.objectid, snapshot));
+  const keep = new Set(nodes.map((n) => n.id));
+  return {
+    ...res,
+    nodes,
+    edges: res.edges.filter((e) => keep.has(e.src) && keep.has(e.dst)),
+    rows: res.rows?.filter((r) => inPast(JSON.stringify(r), snapshot)),
+    paths: [],
+    path_hops: undefined,
+    generation: undefined,
+    snapshot,
+  };
+}
+
+function compareMock(text: string, snapshot: string): ApiResponse {
+  let now: GraphResult;
+  try {
+    now = runChql(text, LIMITS.max_query_limit) as GraphResult;
+  } catch (e) {
+    if (e instanceof ChqlError) return fail(400, e.message, e.position, e.code);
+    throw e;
+  }
+  const then = pastResult(now, snapshot);
+  const side = <T,>(b: T[], a: T[], key: (x: T) => string) => {
+    const bk = new Set(b.map(key));
+    const ak = new Set(a.map(key));
+    const added = a.filter((x) => !bk.has(key(x)));
+    const removed = b.filter((x) => !ak.has(key(x)));
+    return { before: b.length, after: a.length, added_count: added.length, removed_count: removed.length, added, removed };
+  };
+  const node = (n: GraphResult["nodes"][number]) => ({ objectid: n.objectid, name: n.name, kind: n.kind });
+  const byId = new Map(now.nodes.map((n) => [n.id, node(n)]));
+  const edge = (e: GraphResult["edges"][number]) => ({ src: byId.get(e.src)!, kind: e.kind, dst: byId.get(e.dst)! });
+  return ok({
+    from: snapshot,
+    to: mockHistory().graphs[0]!.snapshot_id,
+    truncated: now.truncated,
+    ...(now.columns && now.rows ? { columns: now.columns, rows: side(then.rows ?? [], now.rows, (r) => JSON.stringify(r)) } : {}),
+    nodes: side(then.nodes.map(node), now.nodes.map(node), (n) => n.objectid),
+    edges: side(then.edges.map(edge), now.edges.map(edge), (e) => `${e.src.objectid}|${e.kind}|${e.dst.objectid}`),
   });
 }
 
@@ -1184,6 +1253,14 @@ export const mockBackend: Backend = {
   async request(req) {
     if (req.method === "POST" && req.path === "/query" && authenticate(req.token)) {
       return copy(await runQuery((req.body ?? {}) as Partial<QueryRequest>));
+    }
+    if (req.method === "POST" && req.path === "/query/compare" && authenticate(req.token)) {
+      await delay(500);
+      const b = (req.body ?? {}) as { query?: string; snapshot?: string };
+      return copy(compareMock(b.query ?? "", b.snapshot ?? ""));
+    }
+    if (req.method === "GET" && req.path === "/history/graphs" && authenticate(req.token)) {
+      return copy(ok(mockHistory()));
     }
     // Channel tests take a while (retries on a real server); admin-only.
     const test = /^\/notify\/channels\/([^/]+)\/test$/.exec(req.path);

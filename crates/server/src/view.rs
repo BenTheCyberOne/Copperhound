@@ -111,9 +111,12 @@ pub fn view_for(st: &AppState, full: &Loaded, envs: &Arc<[String]>) -> Result<Ar
 
 /// Objects of `envs`, plus unattributed objects adjacent to them.
 pub fn keep_mask(full: &Loaded, envs: &[String]) -> Vec<bool> {
-    let e = crate::env::of_loaded(full);
+    keep_mask_with(&full.graph, &crate::env::of_loaded(full), envs)
+}
+
+/// [`keep_mask`] with the graph's environment attribution given.
+pub fn keep_mask_with(g: &ch_store::Graph, e: &crate::env::Envs, envs: &[String]) -> Vec<bool> {
     let allowed: Vec<bool> = e.list.iter().map(|x| envs.iter().any(|w| w.eq_ignore_ascii_case(&x.id))).collect();
-    let g = &full.graph;
     let n = g.node_count();
     let mut keep: Vec<bool> = (0..n as u32).map(|i| e.env_of(i) != crate::env::NONE && allowed[e.env_of(i) as usize]).collect();
     let near = |i: u32, keep: &[bool]| {
@@ -171,6 +174,7 @@ pub fn scoped_may(method: &axum::http::Method, path: &str) -> bool {
         "/quality",
         "/tiers",
         "/compliance",
+        "/history/graphs",
         "/kind-styles",
         "/environments",
         "/node-kinds",
@@ -181,6 +185,7 @@ pub fn scoped_may(method: &axum::http::Method, path: &str) -> bool {
         "/subgraph",
         "/path",
         "/query",
+        "/query/compare",
         "/simulate",
         "/remediation-plan",
         "/zones/membership",
@@ -308,6 +313,8 @@ mod tests {
             (Method::GET, "/pqc", false),
             (Method::GET, "/tiers", true),
             (Method::GET, "/compliance", true),
+            (Method::GET, "/history/graphs", true),
+            (Method::POST, "/query/compare", true),
             (Method::GET, "/findings/{id}/history", false),
             (Method::PUT, "/findings/{id}/acceptance", false),
             (Method::POST, "/zones", false),

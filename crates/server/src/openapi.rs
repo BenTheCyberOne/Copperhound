@@ -157,6 +157,8 @@ const OPS: &[Op] = &[
     // ---- CHQL
     op("POST", "/api/v1/query", "Queries", "Run a CHQL (Cypher dialect) query", "chql-queries", &[], Ref("QueryRequest"), Ref("GraphResult")),
     op("DELETE", "/api/v1/query/{id}", "Queries", "Cancel a running query by its client-chosen id", "chql-queries", &[], Empty, Any),
+    op("POST", "/api/v1/query/compare", "Queries", "Compare a query's results between a past graph and the current one", "past-snapshots", &[], Json, Json),
+    op("GET", "/api/v1/history/graphs", "Queries", "Kept graphs (current and past snapshots) that queries can run against", "past-snapshots", &[], Empty, Json),
     op("GET", "/api/v1/queries", "Queries", "Prebuilt queries", "prebuilt-queries", &[], Empty, JsonList),
     op("GET", "/api/v1/saved-queries", "Queries", "Saved custom queries", "saved-custom-queries", &[], Empty, List("SavedQuery")),
     op("POST", "/api/v1/saved-queries", "Queries", "Save a query", "saved-custom-queries", &[], Json, Ref("SavedQuery")),
@@ -395,7 +397,8 @@ fn schemas() -> Value {
     m.insert("QueryRequest".into(), json!({"type": "object", "required": ["query"], "properties": {
             "query": {"type": "string", "description": "CHQL; see docs/CHQL.md"},
             "limit": {"type": "integer"}, "timeout_ms": {"type": "integer"},
-            "query_id": {"type": "string", "maxLength": 64}}}));
+            "query_id": {"type": "string", "maxLength": 64},
+            "snapshot": {"type": "string", "description": "Run against a kept past graph (GET /history/graphs)"}}}));
     m.insert("PathRequest".into(), json!({"type": "object", "required": ["from"], "properties": {
             "from": {"type": ["integer", "string"]}, "to": {"type": ["integer", "string", "null"]},
             "to_tier0": {"type": "boolean"}, "to_zone": nullable("string"),

@@ -29,13 +29,22 @@ use std::time::{Duration, SystemTime};
 
 pub const MAX_DAYS: u32 = 36_500;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RetentionSettings {
     pub history_days: u32,
     pub archive_days: u32,
     pub uploads_days: u32,
     pub audit_days: u32,
+    /// Past graphs kept for past-snapshot queries (a count, not days); 0
+    /// keeps none. See [`crate::history`].
+    pub keep_graphs: u32,
+}
+
+impl Default for RetentionSettings {
+    fn default() -> Self {
+        Self { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0, keep_graphs: crate::history::DEFAULT_KEEP }
+    }
 }
 
 impl RetentionSettings {
@@ -45,6 +54,9 @@ impl RetentionSettings {
                 return Err(format!("retention.{k} must be 0-{MAX_DAYS}"));
             }
         }
+        if self.keep_graphs > crate::history::MAX_KEEP {
+            return Err(format!("retention.keep_graphs must be 0-{}", crate::history::MAX_KEEP));
+        }
         Ok(())
     }
 }
@@ -53,6 +65,8 @@ impl RetentionSettings {
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub struct Report {
     pub snapshots: Vec<String>,
+    /// Past graphs (beyond `keep_graphs`, or older than `history_days`).
+    pub graphs: Vec<String>,
     pub archives: Vec<String>,
     pub uploads: Vec<String>,
     pub audit_entries: u64,
@@ -143,6 +157,12 @@ pub fn pass(st: &AppState, r: &RetentionSettings, now: SystemTime, apply: bool) 
             }
         }
     }
+    // Past graphs.
+    for id in crate::history::expired(st, r.keep_graphs, r.history_days, now) {
+        if !apply || crate::history::remove(st, &id) {
+            rep.graphs.push(id);
+        }
+    }
     // Archived uploads: one directory per import.
     if let Some(before) = cutoff(now, r.archive_days) {
         if let Ok(rd) = std::fs::read_dir(st.data_dir.join("archive")) {
@@ -188,8 +208,9 @@ pub fn run(st: &Arc<AppState>, who: &str) -> anyhow::Result<Report> {
     let rep = pass(st, &r, SystemTime::now(), true)?;
     if !rep.is_empty() {
         tracing::info!(
-            "retention: {} snapshots, {} archives, {} uploads, {} audit, {} alert and {} SIEM entries removed",
+            "retention: {} snapshots, {} graphs, {} archives, {} uploads, {} audit, {} alert and {} SIEM entries removed",
             rep.snapshots.len(),
+            rep.graphs.len(),
             rep.archives.len(),
             rep.uploads.len(),
             rep.audit_entries,
@@ -206,8 +227,9 @@ pub fn run(st: &Arc<AppState>, who: &str) -> anyhow::Result<Report> {
             status: 200,
             ip: None,
             detail: Some(format!(
-                "{} snapshots, {} archives, {} uploads, {} audit, {} alert and {} SIEM entries",
+                "{} snapshots, {} graphs, {} archives, {} uploads, {} audit, {} alert and {} SIEM entries",
                 rep.snapshots.len(),
+                rep.graphs.len(),
                 rep.archives.len(),
                 rep.uploads.len(),
                 rep.audit_entries,

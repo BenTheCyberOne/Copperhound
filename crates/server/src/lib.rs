@@ -43,6 +43,7 @@ pub mod tickets;
 pub mod tls;
 pub mod users;
 pub mod view;
+pub mod history;
 pub mod watch;
 pub mod zonereview;
 
@@ -96,6 +97,8 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/tier0", get(api::tier0))
         .route("/query", post(api::query))
         .route("/query/{id}", delete(api::cancel_query))
+        .route("/query/compare", post(history::compare))
+        .route("/history/graphs", get(history::graphs))
         .route("/queries", get(api::queries))
         .route("/saved-queries", get(api::list_saved).post(api::create_saved))
         .route("/saved-queries/{id}", axum::routing::put(api::update_saved).delete(api::delete_saved))

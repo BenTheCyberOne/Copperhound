@@ -4,6 +4,8 @@
 
 import type {
   Alert,
+  HistoryGraphs,
+  QueryCompare,
   NetworkConfig,
   NetworkExposure,
   NetworkStatus,
@@ -539,6 +541,9 @@ export const api = {
   tier0: (top = 25) => call<Tier0Report>("GET", "/tier0", { query: { top } }),
 
   query: (req: QueryRequest) => call<GraphResult>("POST", "/query", { body: req }),
+  historyGraphs: () => call<HistoryGraphs>("GET", "/history/graphs"),
+  compareQuery: (req: { query: string; snapshot: string; to?: string; timeout_ms?: number }) =>
+    call<QueryCompare>("POST", "/query/compare", { body: req }),
 
   cancelQuery: (queryId: string) => call<CancelResponse>("DELETE", `/query/${encodeURIComponent(queryId)}`),
 

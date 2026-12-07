@@ -185,6 +185,8 @@ pub struct AppState {
     pub extensions_lock: Mutex<()>,
     /// Environment views by environment set ([`crate::view`]).
     pub views: crate::view::Views,
+    /// Opened past graphs ([`crate::history`]).
+    pub past: crate::history::PastCache,
     /// Bumped when the loaded graph's flags change, retiring every view.
     pub view_epoch: AtomicU64,
     pub view_seq: std::sync::atomic::AtomicU32,
@@ -336,6 +338,7 @@ impl AppState {
             ingest_rerun: std::sync::atomic::AtomicBool::new(false),
             extensions_lock: Mutex::new(()),
             views: Default::default(),
+            past: Default::default(),
             view_epoch: AtomicU64::new(0),
             view_seq: std::sync::atomic::AtomicU32::new(0),
         });
@@ -352,7 +355,9 @@ impl AppState {
         Ok((st, generated))
     }
 
-    /// Apply marks and make `g` the active graph; older graph dirs are removed.
+    /// Apply marks and make `g` the active graph. The previous graph is kept
+    /// for past-snapshot queries up to `retention.keep_graphs`
+    /// ([`crate::history::prune`]).
     pub fn install(&self, mut g: Graph, dir: PathBuf) {
         // Remember ingest's own Tier Zero decisions for nodes the operator touched.
         let marks = self.marks.lock().clone();
@@ -367,13 +372,8 @@ impl AppState {
         *self.ingest_tier0.write() = base;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let old = self.graph.write().replace(Loaded::new(g, dir.clone(), generation));
-        if let Some(old) = old {
-            let old_dir = old.dir.clone();
-            drop(old); // unmap before deleting
-            if old_dir != dir {
-                let _ = std::fs::remove_dir_all(&old_dir);
-            }
-        }
+        drop(old); // unmap before pruning
+        crate::history::prune(self);
         tracing::info!("graph loaded from {}", dir.display());
     }
 }

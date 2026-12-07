@@ -1132,6 +1132,7 @@ pub async fn delete_snapshot(State(st): St, Path(id): Path<String>) -> Result<Js
     }
     store_json(&st.posture_path(), &history)?;
     let _ = std::fs::remove_file(st.snapshot_items_path(&id));
+    crate::history::remove(&st, &id);
     Ok(Json(json!({})))
 }
 

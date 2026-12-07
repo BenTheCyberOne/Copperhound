@@ -1495,6 +1495,92 @@ async fn password_audit_api() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// Past graphs: kept on rebuild, queried by snapshot id, compared with the
+/// current graph, and pruned by `keep_graphs` and snapshot deletion.
+#[tokio::test(flavor = "multi_thread")]
+async fn past_snapshot_queries() {
+    let data = std::env::temp_dir().join(format!("ch-server-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let up = data.join("uploads");
+    std::fs::create_dir_all(&up).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    let d = "S-1-5-21-6-6-8";
+    let users = |names: &[(u32, &str)]| {
+        let data: Vec<Value> = names
+            .iter()
+            .map(|(rid, n)| json!({"ObjectIdentifier": format!("{d}-{rid}"), "Properties": {"name": format!("{n}@CORP.LOCAL"), "enabled": true}}))
+            .collect();
+        json!({"data": data, "meta": {"type": "users", "count": names.len(), "version": 6}}).to_string()
+    };
+    std::fs::write(up.join("users.json"), users(&[(1101, "ALICE"), (1102, "BOB")])).unwrap();
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let t = t.as_str();
+    ingest_and_wait(&app, t).await;
+    wait_findings(&app, t).await;
+    let (_, h) = call(&app, get("/api/v1/history/graphs", t)).await;
+    assert_eq!(h["keep"], 3, "{h}");
+    let first = h["graphs"][0]["snapshot_id"].as_str().unwrap().to_string();
+
+    std::fs::write(up.join("users.json"), users(&[(1101, "ALICE"), (1103, "CAROL")])).unwrap();
+    ingest_and_wait(&app, t).await;
+    wait_findings(&app, t).await;
+    let (_, h) = call(&app, get("/api/v1/history/graphs", t)).await;
+    let g = h["graphs"].as_array().unwrap();
+    assert_eq!(g.len(), 2, "{h}");
+    assert_eq!((g[0]["active"].clone(), g[1]["active"].clone()), (json!(true), json!(false)));
+    assert_eq!(g[1]["snapshot_id"], first.as_str());
+    assert_eq!(g[1]["nodes"], 2, "{h}");
+    assert!(g[1]["created_at"].as_str().unwrap().ends_with('Z'));
+    let current = g[0]["snapshot_id"].as_str().unwrap().to_string();
+
+    // The same query, then and now.
+    let q = "MATCH (u:User) RETURN u.name ORDER BY u.name";
+    let (s, v) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": q, "snapshot": first}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"], json!([["ALICE@CORP.LOCAL"], ["BOB@CORP.LOCAL"]]));
+    assert_eq!(v["snapshot"], first.as_str());
+    let (_, v) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": q, "snapshot": current}))).await;
+    assert_eq!(v["rows"], json!([["ALICE@CORP.LOCAL"], ["CAROL@CORP.LOCAL"]]), "the current graph by its id");
+    let (s, _) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": q, "snapshot": "../graphs"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": q, "snapshot": "g-1"}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, v) = call(&app, json_req("POST", "/api/v1/query/compare", Some(t), json!({"query": q, "snapshot": first}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["from"].as_str(), v["to"].as_str(), v["truncated"].as_bool()), (Some(first.as_str()), Some(current.as_str()), Some(false)));
+    assert_eq!(v["rows"]["added"], json!([["CAROL@CORP.LOCAL"]]), "{v}");
+    assert_eq!(v["rows"]["removed"], json!([["BOB@CORP.LOCAL"]]));
+    assert_eq!((v["rows"]["before"].as_u64(), v["rows"]["after"].as_u64()), (Some(2), Some(2)));
+    let (_, v) = call(&app, json_req("POST", "/api/v1/query/compare", Some(t), json!({"query": "MATCH (u:User) RETURN u", "snapshot": first}))).await;
+    assert_eq!(v["nodes"]["added"][0]["objectid"], format!("{d}-1103"), "{v}");
+    assert_eq!(v["nodes"]["removed"][0]["name"], "BOB@CORP.LOCAL");
+    assert_eq!((v["nodes"]["added_count"].as_u64(), v["nodes"]["removed_count"].as_u64()), (Some(1), Some(1)));
+    assert!(v.get("rows").is_none());
+
+    // Deleting a posture snapshot removes its graph.
+    let (s, v) = call(&app, json_req("DELETE", &format!("/api/v1/posture/{first}"), Some(t), json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!data.join("graphs").join(&first).exists());
+    let (s, _) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": q, "snapshot": first}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // keep_graphs bounds how many are kept; 0 keeps none.
+    let (s, v) = call(&app, json_req("PUT", "/api/v1/settings", Some(t), json!({"retention": {"keep_graphs": 0}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/settings", Some(t), json!({"retention": {"keep_graphs": 101}}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    ingest_and_wait(&app, t).await;
+    let (_, h) = call(&app, get("/api/v1/history/graphs", t)).await;
+    assert_eq!(h["graphs"].as_array().unwrap().len(), 1, "{h}");
+    let dirs = std::fs::read_dir(data.join("graphs")).unwrap().count();
+    assert_eq!(dirs, 1);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// `session_max_age_days` on /path, /tier0 and /tier0/cheapest ignores old sessions.
 #[tokio::test(flavor = "multi_thread")]
 async fn session_age_per_request() {

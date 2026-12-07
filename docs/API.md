@@ -10,7 +10,7 @@ The web UI (served from `/`) is built on this API, and scripts can use it too. P
 2. [Graph and data](#2-graph-and-data)
    - [Health and statistics](#health-and-statistics) · [Upload, ingest and jobs](#upload-ingest-and-jobs) · [Collection-aware merging and sources](#collection-aware-merging-and-sources) · [Environments](#environments-scope-by-domain--tenant) · [Nodes](#nodes) · [Search](#search) · [Property filters](#property-filters) · [Node and edge kinds](#node-and-edge-kinds) · [Edge composition](#edge-composition)
 3. [Paths and queries](#3-paths-and-queries)
-   - [Shortest paths](#shortest-paths) · [CHQL queries](#chql-queries) · [CHQL language summary](#chql-language-summary) · [Prebuilt queries](#prebuilt-queries) · [Saved queries](#saved-custom-queries)
+   - [Shortest paths](#shortest-paths) · [CHQL queries](#chql-queries) · [Past snapshots](#past-snapshots) · [CHQL language summary](#chql-language-summary) · [Prebuilt queries](#prebuilt-queries) · [Saved queries](#saved-custom-queries)
 4. [Risk analysis](#4-risk-analysis)
    - [Background analysis](#background-analysis) · [Tier Zero exposure and choke points](#tier-zero-exposure-and-choke-points) · [Findings](#findings) · [Finding history](#finding-history) · [Risk acceptance](#risk-acceptance) · [Zones](#zones-privilege-zones) · [Zone review](#zone-review) · [What-if simulation](#what-if-simulation) · [Remediation planner](#remediation-planner) · [Remediation hand-off](#remediation-hand-off-commands-and-tickets) · [Posture](#posture) · [Data quality](#data-quality)
 5. [Reports, notifications, schedules and alerts](#5-reports-notifications-schedules-and-alerts)
@@ -124,7 +124,7 @@ Roles are resolved on every request, so changes apply immediately. Roles are ord
 | Role | Can |
 |---|---|
 | `uploader` | upload-only (collector service accounts): `POST /upload`, `POST /ingest`, `GET /uploads`, `GET /jobs`, `GET /jobs/{id}`, the `/api/v2/file-upload…` endpoints, `/logout` and own account (`/me…`, incl. API tokens); nothing else, not even reads of the graph. The web UI shows only an upload page. Anything else → `403 {"error":"upload-only accounts may only upload files and start an ingest"}`. |
-| `viewer` | every `GET` except the admin-only ones below (and `GET /alerts`, analyst), plus read-only analysis that takes a request body: `POST /query`, `DELETE /query/{id}`, `/path`, `/subgraph`, `/nodes/resolve`, `/nodes/filter`, `/simulate`, `/remediation-plan`, `/zones/membership`, `/report`, `/remediation/commands`; own account (`/me…`) and `/logout` |
+| `viewer` | every `GET` except the admin-only ones below (and `GET /alerts`, analyst), plus read-only analysis that takes a request body: `POST /query`, `POST /query/compare`, `DELETE /query/{id}`, `/path`, `/subgraph`, `/nodes/resolve`, `/nodes/filter`, `/simulate`, `/remediation-plan`, `/zones/membership`, `/report`, `/remediation/commands`; own account (`/me…`) and `/logout` |
 | `analyst` | viewer + every other change not listed under admin: marks, saved queries, zones and zone review, uploads (`POST /upload`, `DELETE /uploads/{name}`), ingest, risk acceptance, creating tickets (`POST /tickets`), alert history (`GET /alerts`) |
 | `admin` | analyst + `/users…`, `/audit`, `/settings…` (including `/settings/sso` and `/settings/saml`), `/database/…`, `/collectors…`, `/collect/…`, `/backup`, `/restore`, `/notify/…`, `/schedules…`, `/alerts/rules`, `DELETE /posture/{id}`, changing or testing `/tickets/targets`, `PUT /kind-styles`, `POST /api/v2/custom-nodes`, changing `/extensions` and `PUT /api/v2/extensions` |
 
@@ -225,6 +225,8 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET | `/tier0/cheapest` | viewer | [Path costs](#path-costs) |
 | POST | `/query` | viewer | [CHQL queries](#chql-queries) |
 | DELETE | `/query/{query_id}` | viewer | [CHQL queries](#chql-queries) |
+| POST | `/query/compare` | viewer | [Past snapshots](#past-snapshots) |
+| GET | `/history/graphs` | viewer | [Past snapshots](#past-snapshots) |
 | GET | `/queries` | viewer | [Prebuilt queries](#prebuilt-queries) |
 | GET, POST | `/saved-queries` | viewer, analyst | [Saved queries](#saved-custom-queries) |
 | PUT, DELETE | `/saved-queries/{id}` | analyst | [Saved queries](#saved-custom-queries) |
@@ -602,6 +604,28 @@ connect the same pair).
 - Errors: `400` (syntax / semantic, with `position`), `408` (timeout), `409` (cancelled); bodies as in
   [Errors and status codes](#errors-and-status-codes).
 - GraphResults that contain paths include `"path_hops"`: one hops list per entry of `paths`.
+- `"snapshot": "<snapshot_id>"` runs the query against a kept past graph (see
+  [Past snapshots](#past-snapshots)); the result then carries `snapshot` instead of `generation`.
+
+### Past snapshots
+
+Each ingest writes a new graph; its directory name is the posture snapshot id. The server keeps the newest
+`retention.keep_graphs` earlier graphs (default 3, 0 keeps none) so queries can run against them. Older ones,
+ones older than `retention.history_days`, and the graph of a deleted posture snapshot are removed. A past graph
+gets the current Tier Zero marks and edge overrides, so comparisons show changes in the data, not in settings.
+Accounts limited to environments see the same environments of it.
+
+- `GET /history/graphs` → `{"keep": 3, "graphs": [{"snapshot_id", "created_at", "active", "nodes", "edges",
+  "findings", "hygiene"}]}`, newest first, the current graph included. Accounts limited to environments get
+  `snapshot_id`, `created_at` and `active` only.
+- `POST /query` with `"snapshot"`: see [CHQL queries](#chql-queries). `404` when that graph is not kept.
+- `POST /query/compare` `{"query", "snapshot": "<earlier>", "to"?: "<later, default current>", "timeout_ms"?}` →
+  `{"from", "to", "truncated", "columns"?, "rows"?: {"before", "after", "added_count", "removed_count", "added",
+  "removed"}, "nodes": {…same…}, "edges": {…same…}}`. Table rows are compared as values (nodes appear by
+  name, so a renamed object counts as removed and added); returned nodes by object id, relationships by
+  (source object id, kind, target object id). `added` / `removed` list at most 5,000 each; the counts are
+  exact. Both sides run up to the server's row maximum; `truncated: true` means one hit it and the
+  comparison is incomplete.
 
 ### CHQL language summary
 
@@ -1261,7 +1285,7 @@ cannot be limited (`400`); changing an account's role to one of those clears the
 A limited account works on a view of the graph: the objects of its environments, plus objects that belong to
 no domain or tenant but are directly connected to them, and the relationships between those. Node ids are
 the view's own; `generation` is the graph's. Every open route answers from the view: `/stats`, `/search`,
-`/nodes…`, `/columns`, `/subgraph`, `/path`, `/query`, `/tier0`, `/tier0/cheapest`, `/edges/…`, `/edge-kinds`,
+`/nodes…`, `/columns`, `/subgraph`, `/path`, `/query` (also on past graphs, and `/query/compare`), `/history/graphs`, `/tier0`, `/tier0/cheapest`, `/edges/…`, `/edge-kinds`,
 `/node-kinds`, `/environments`, `/quality`, `/findings…` (computed for the view on first request: `202`
 until ready), `/simulate`, `/remediation-plan`, `/remediation/commands`, `/zones` (members, exposure,
 membership; hand-added objects outside the view are left out), `/network`, `/network/exposure` and `/report`
@@ -1292,7 +1316,8 @@ an ingest or a change of marks; each limited account's findings are then compute
 - `agent.retention_days` (1–3650, default 30) and `agent.stale_days` (0–3650, default 90): see
   [Agent](#agent-sessions-and-local-groups).
 - `retention`: `{"history_days","archive_days","uploads_days","audit_days"}`, each 0–36500, 0 (default) keeps
-  forever. See [Retention](#retention-admin).
+  forever, and `keep_graphs` (0–100, default 3): past graphs kept for [past snapshots](#past-snapshots). See
+  [Retention](#retention-admin).
 - **Watch folder.** When enabled, the server polls the folder (default `<data>/watch`; see
   [`COPPERHOUND_WATCH_DIR`](#9-environment-variables)) every 10 s. A collector file (any upload extension) is imported once its size and
   mtime are unchanged for `settle_seconds` and every file in the drop has settled. Files are **moved** into
@@ -1307,7 +1332,8 @@ A pass runs at start-up and daily with `settings.retention`:
 
 | Setting | Removes |
 |---|---|
-| `history_days` | posture snapshots older than this (the newest is always kept) |
+| `history_days` | posture snapshots older than this (the newest is always kept), and past graphs older than this |
+| `keep_graphs` | past graphs beyond the newest this many (a count; default 3) |
 | `archive_days` | watch-folder archives (`<data>/archive/<stamp>`) older than this |
 | `uploads_days` | uploads not modified for this long; the graph is rebuilt without them |
 | `audit_days` | audit log and fired-alert entries older than this |
@@ -1315,7 +1341,7 @@ A pass runs at start-up and daily with `settings.retention`:
 - `GET /retention` → `{"settings": {...}, "would_remove": Report}`: what a pass would remove now.
 - `POST /retention/run` → `{"removed": Report}`; recorded in the audit log as `retention`.
 
-`Report` = `{"snapshots": [id], "archives": [name], "uploads": [name], "audit_entries": n, "alert_entries": n}`.
+`Report` = `{"snapshots": [id], "graphs": [id], "archives": [name], "uploads": [name], "audit_entries": n, "alert_entries": n}`.
 
 ### Built-in LDAP collector (admin)
 

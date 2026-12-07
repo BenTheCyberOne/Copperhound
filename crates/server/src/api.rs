@@ -248,7 +248,7 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Role {
     }
     // Read-only analysis that happens to take a request body.
     const ANALYSIS: &[&str] = &[
-        "/query", "/query/{id}", "/path", "/subgraph", "/nodes/resolve", "/nodes/filter", "/simulate", "/remediation-plan",
+        "/query", "/query/{id}", "/query/compare", "/path", "/subgraph", "/nodes/resolve", "/nodes/filter", "/simulate", "/remediation-plan",
         "/zones/membership", "/report", "/remediation/commands",
     ];
     if ANALYSIS.contains(&p) {
@@ -958,6 +958,19 @@ pub struct QueryReq {
     limit: Option<usize>,
     timeout_ms: Option<u64>,
     query_id: Option<String>,
+    /// Run against a kept past graph (a snapshot id) instead of the current one.
+    #[serde(default)]
+    snapshot: Option<String>,
+}
+
+/// A CHQL error as an API error (408 timeout, 409 cancelled, else 400).
+pub(crate) fn query_error(e: ch_query::QueryError) -> ApiError {
+    let status = match e.code {
+        "timeout" => StatusCode::REQUEST_TIMEOUT,
+        "cancelled" => StatusCode::CONFLICT,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    ApiError(status, json!({ "error": e.message, "position": e.position, "code": e.code }))
 }
 
 /// Ordered hops for each path, picking the result edge for each consecutive pair.
@@ -1009,16 +1022,11 @@ pub async fn query(State(st): St, axum::Extension(who): axum::Extension<crate::a
     let guard = RunningGuard(st.clone(), r.query_id.clone());
     // cheapestPath / stealthiestPath / cost() use the admin's path-cost overrides.
     let opts = ch_query::ExecOptions { costs: Some(std::sync::Arc::new(crate::costs::overrides(&st))), ..Default::default() };
-    let res = with_graph_gen(st, who, move |g, generation| {
+    let active = st.graph.read_recursive().as_ref().map(|l| l.snapshot_id());
+    let past = r.snapshot.clone().filter(|s| Some(s) != active.as_ref());
+    let run = move |g: &Graph, generation: Option<u64>| -> ApiResult {
         let t = Instant::now();
-        let res = ch_query::run_opts(g, &r.query, r.limit.unwrap_or(1000), ch_query::MAX_LIMIT, &cancel, &opts).map_err(|e| {
-            let status = match e.code {
-                "timeout" => StatusCode::REQUEST_TIMEOUT,
-                "cancelled" => StatusCode::CONFLICT,
-                _ => StatusCode::BAD_REQUEST,
-            };
-            ApiError(status, json!({ "error": e.message, "position": e.position, "code": e.code }))
-        })?;
+        let res = ch_query::run_opts(g, &r.query, r.limit.unwrap_or(1000), ch_query::MAX_LIMIT, &cancel, &opts).map_err(query_error)?;
         let mut v = graph_result(g, &res.nodes, &res.edges, &res.paths, res.truncated, Instant::now());
         let o = v.as_object_mut().expect("object");
         if !res.columns.is_empty() {
@@ -1029,10 +1037,21 @@ pub async fn query(State(st): St, axum::Extension(who): axum::Extension<crate::a
             o.insert("path_hops".into(), path_hops(g, &res.paths, &res.edges));
         }
         o.insert("elapsed_ms".into(), json!(t.elapsed().as_secs_f64() * 1e3));
-        o.insert("generation".into(), json!(generation));
+        match generation {
+            Some(gen) => o.insert("generation".into(), json!(gen)),
+            None => o.insert("snapshot".into(), json!(r.snapshot)),
+        };
         Ok(Json(v))
-    })
-    .await;
+    };
+    let res = match past {
+        None => with_graph_gen(st, who, move |g, generation| run(g, Some(generation))).await,
+        Some(id) => tokio::task::spawn_blocking(move || {
+            let l = crate::history::loaded(&st, &id, &who)?;
+            run(&l.graph, None)
+        })
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+    };
     drop(guard);
     res
 }

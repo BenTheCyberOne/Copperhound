@@ -249,7 +249,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET, POST | `/tickets` | viewer, analyst | [Hand-off](#remediation-hand-off-commands-and-tickets) |
 | GET, PUT | `/tickets/targets` | viewer, admin | [Hand-off](#remediation-hand-off-commands-and-tickets) |
 | POST | `/tickets/targets/{id}/test` | admin | [Hand-off](#remediation-hand-off-commands-and-tickets) |
-| GET | `/posture`, `/posture/diff`, `/pqc`, `/tiers` | viewer | [Posture](#posture) |
+| GET | `/posture`, `/posture/diff`, `/pqc`, `/tiers`, `/compliance` | viewer | [Posture](#posture) |
 | DELETE | `/posture/{snapshot_id}` | admin | [Posture](#posture) |
 | GET | `/quality` | viewer | [Data quality](#data-quality) |
 | GET | `/report` | viewer | [Reports](#reports) |
@@ -896,6 +896,15 @@ names also resolve), up to 200 per call.
   where `ItemLabel = {"key": "...", "label": "ALICE@CORP -[AdminTo]-> WS1.CORP"}` (up to 200 per side). Only
   findings with changes are listed.
 - `DELETE /posture/{snapshot_id}` (admin) removes a history entry.
+- `GET /compliance[?env=<id>]` → hygiene score and framework control status (`202` while analysis is
+  computing, as for `/findings`):
+  `{"snapshot_id","environment","hygiene": 0-100|null,"weights":{"critical":10,"high":5,"medium":2,"low":1},"frameworks":[{"id":"cis"|"nist"|"anssi","name","url","score": 0-100|null,"passed","partial","failed","not_checked","controls":[{"id","title","level"?,"status","findings":[{"id","title","severity","count","accepted","not_checked"}]}]}]}`.
+  A control's `status` is `fail` (a finding has open, not accepted, items), `partial` (no open items, but some
+  of its findings couldn't be checked with the loaded data), `pass` (no open items, all checked) or
+  `not_checked`. `score` is (`pass` + `partial`) / (`pass` + `partial` + `fail`). `hygiene` is the
+  severity-weighted share of checked findings with no open items. `level` is ANSSI's (1 most urgent).
+  Posture snapshots carry the same numbers in `scores` (`hygiene`, `cis`, `nist`, `anssi`); snapshots
+  from before 1.0 have none.
 - `GET /tiers` → enabled computers and users per tier (`409` before a graph is loaded; scoped to the
   caller's environments):
   `{"tiered": bool, "computers": {"tier0","tier1","tier2","untiered"}, "accounts": {"tier0","tier1","tier2","tier1_and_tier2"}}`.

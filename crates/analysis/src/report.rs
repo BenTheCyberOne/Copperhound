@@ -268,6 +268,12 @@ code{font:12px ui-monospace,Consolas,monospace}
 @media print{main{padding:0;max-width:none}h2{break-after:avoid}.finding,.kpis,table{break-inside:avoid}a{color:inherit;text-decoration:none}}
 "#;
 
+/// Hygiene and framework section blocks for `r`.
+fn compliance(r: &ReportInput) -> Vec<Block> {
+    let accepted: Vec<&str> = r.accepted.iter().map(|a| a.id.as_str()).collect();
+    crate::frameworks::section(r.graph, r.findings, &accepted, r.posture)
+}
+
 pub fn render_html(r: &ReportInput) -> String {
     let g = r.graph;
     let sm = summary(r);
@@ -528,6 +534,9 @@ pub fn render_html(r: &ReportInput) -> String {
         let _ = write!(h, "<h2>{sec}. Post-quantum readiness</h2>");
         h.push_str(&crate::doc::blocks_html(&pq));
     }
+    sec += 1;
+    let _ = write!(h, "<h2>{sec}. Hygiene and frameworks</h2>");
+    h.push_str(&crate::doc::blocks_html(&compliance(r)));
 
     // Details
     let _ = write!(h, "<h2>{}. Finding details</h2>", sec + 1);
@@ -677,6 +686,8 @@ pub fn render_markdown(r: &ReportInput) -> String {
         let _ = writeln!(m, "\n## Post-quantum readiness\n");
         m.push_str(&crate::doc::blocks_md(&pq));
     }
+    let _ = writeln!(m, "\n## Hygiene and frameworks\n");
+    m.push_str(&crate::doc::blocks_md(&compliance(r)));
     let _ = writeln!(m, "\n## Finding details");
     for f in r.findings {
         let _ = writeln!(m, "\n### [{}] {}\n\n{}\n\n**Impact.** {}\n\n**Remediation.** {}\n", sev_str(f.def.severity).to_uppercase(), f.def.title, f.def.description, f.def.impact, f.def.remediation);
@@ -1014,6 +1025,9 @@ pub fn full_doc(r: &ReportInput) -> Doc {
         b.push(Block::Heading(format!("{sec}. Post-quantum readiness")));
         b.extend(pq);
     }
+    sec += 1;
+    b.push(Block::Heading(format!("{sec}. Hygiene and frameworks")));
+    b.extend(compliance(r));
     b.push(Block::Heading(format!("{}. Finding details", sec + 1)));
     for f in r.findings {
         let mut items = item_lines(g, f, r.items_per_finding);

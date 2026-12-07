@@ -50,6 +50,7 @@ fn snapshot(id: &str, at: &str, exposure: f64, exposed: u64, sev: &[(&str, u64)]
         exposure_percent: exposure,
         findings: sev.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
         finding_counts: counts.iter().map(|(k, v)| (k.to_string(), *v)).collect::<BTreeMap<_, _>>(),
+        scores: BTreeMap::new(),
     }
 }
 

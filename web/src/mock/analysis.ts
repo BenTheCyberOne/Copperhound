@@ -699,6 +699,13 @@ function snapshotOf(id: string, createdAt: string, items: Record<string, ItemLab
     exposure_percent: Math.round((exposed / total) * 1000) / 10,
     findings,
     finding_counts,
+    scores: (() => {
+      const a = assessMock(finding_counts, new Set());
+      const out: Record<string, number> = {};
+      if (a.hygiene !== null) out.hygiene = a.hygiene;
+      for (const f of a.frameworks) if (f.score !== null) out[f.id] = f.score;
+      return out;
+    })(),
     items,
   };
 }
@@ -771,4 +778,95 @@ export function postureDiff(from: string, to: string): PostureDiff | null {
     });
   }
   return out;
+}
+
+// --- compliance ----------------------------------------------------------------------
+
+type MockControl = { id: string; title: string; level?: number; findings: string[] };
+const MOCK_FRAMEWORKS: { id: string; name: string; url: string; controls: MockControl[] }[] = [
+  {
+    id: "cis",
+    name: "CIS Controls v8",
+    url: "https://www.cisecurity.org/controls/v8",
+    controls: [
+      { id: "3.3", title: "Configure Data Access Control Lists", findings: ["acl-write-users", "generic-all-privileged"] },
+      { id: "5.2", title: "Use Unique Passwords", findings: ["kerberoastable", "asrep-roastable", "pwd-never-expires"] },
+      { id: "5.3", title: "Disable Dormant Accounts", findings: ["stale-enabled-users"] },
+      { id: "5.4", title: "Restrict Administrator Privileges to Dedicated Administrator Accounts", findings: ["dcsync-non-tier0", "hybrid-synced-privileged"] },
+      { id: "6.5", title: "Require MFA for Administrative Access", findings: [] },
+      { id: "6.8", title: "Define and Maintain Role-Based Access Control", findings: ["dcsync-non-tier0", "adcs-esc1", "az-sp-global-admin", "rdp-broad"] },
+      { id: "12.8", title: "Establish and Maintain Dedicated Computing Resources for All Administrative Work", findings: ["privileged-sessions"] },
+    ],
+  },
+  {
+    id: "nist",
+    name: "NIST SP 800-53 Rev. 5",
+    url: "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+    controls: [
+      { id: "AC-2(3)", title: "Disable Accounts", findings: ["stale-enabled-users"] },
+      { id: "AC-3", title: "Access Enforcement", findings: ["acl-write-users", "generic-all-privileged"] },
+      { id: "AC-6", title: "Least Privilege", findings: ["dcsync-non-tier0", "adcs-esc1", "az-sp-global-admin", "rdp-broad"] },
+      { id: "AC-6(5)", title: "Privileged Accounts", findings: ["privileged-sessions", "hybrid-synced-privileged"] },
+      { id: "IA-2(1)", title: "Multi-factor Authentication to Privileged Accounts", findings: [] },
+      { id: "IA-5", title: "Authenticator Management", findings: ["az-app-secret"] },
+      { id: "IA-5(1)", title: "Password-based Authentication", findings: ["kerberoastable", "asrep-roastable", "pwd-never-expires"] },
+    ],
+  },
+  {
+    id: "anssi",
+    name: "ANSSI Active Directory checkpoints",
+    url: "https://cert.cyber.gouv.fr/uploads/ad_checklist.html",
+    controls: [
+      { id: "vuln_permissions_naming_context", level: 1, title: "Dangerous ACLs expose a naming context root (attack path)", findings: ["dcsync-non-tier0"] },
+      { id: "vuln_delegation_t4d", level: 1, title: "Unconstrained authentication delegation", findings: ["unconstrained-delegation"] },
+      { id: "vuln_kerberos_properties_preauth", level: 2, title: "Kerberos preauthentication disabled", findings: ["asrep-roastable"] },
+      { id: "vuln_user_accounts_dormant", level: 1, title: "Dormant accounts", findings: ["stale-enabled-users"] },
+    ],
+  },
+];
+const WEIGHT: Record<Severity, number> = { critical: 10, high: 5, medium: 2, low: 1 };
+
+function assessMock(counts: Record<string, number>, accepted: Set<string>) {
+  const open = (id: string) => (counts[id] ?? 0) > 0 && !accepted.has(id);
+  const rank = { fail: 0, partial: 1, pass: 2, not_checked: 3 } as const;
+  const frameworks = MOCK_FRAMEWORKS.map((fw) => {
+    const controls = fw.controls
+      .map((c) => {
+        const findings = c.findings.flatMap((id) => {
+          const d = FINDINGS.find((f) => f.id === id);
+          return d ? [{ id, title: d.title, severity: d.severity as Severity, count: counts[id] ?? 0, accepted: accepted.has(id), not_checked: false }] : [];
+        });
+        const status: "fail" | "pass" | "not_checked" = findings.length === 0 ? "not_checked" : findings.some((f) => open(f.id)) ? "fail" : "pass";
+        return { id: c.id, title: c.title, ...(c.level ? { level: c.level } : {}), status, findings };
+      })
+      .sort((a, b) => rank[a.status] - rank[b.status]);
+    const n = (s: string) => controls.filter((c) => c.status === s).length;
+    const assessed = n("pass") + n("fail");
+    return {
+      id: fw.id,
+      name: fw.name,
+      url: fw.url,
+      score: assessed ? Math.round((100 * n("pass")) / assessed) : null,
+      passed: n("pass"),
+      partial: 0,
+      failed: n("fail"),
+      not_checked: n("not_checked"),
+      controls,
+    };
+  });
+  let clean = 0;
+  let total = 0;
+  for (const d of FINDINGS) {
+    const w = WEIGHT[d.severity as Severity];
+    total += w;
+    if (!open(d.id)) clean += w;
+  }
+  return { hygiene: total ? Math.round((100 * clean) / total) : null, frameworks };
+}
+
+export function complianceResponse() {
+  const counts: Record<string, number> = {};
+  for (const d of FINDINGS) counts[d.id] = d.detect().length;
+  const active = new Set([...acceptances.keys()]);
+  return { snapshot_id: state.snapshotId, ...assessMock(counts, active) };
 }

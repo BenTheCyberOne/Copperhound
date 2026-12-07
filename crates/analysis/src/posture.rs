@@ -20,6 +20,10 @@ pub struct Snapshot {
     pub findings: BTreeMap<String, u64>,
     /// Item count per finding id.
     pub finding_counts: BTreeMap<String, u64>,
+    /// Hygiene and framework scores (`hygiene`, `cis`, `nist`, `anssi`; see
+    /// [`crate::frameworks::scores`]). Empty in snapshots from before 1.0.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scores: BTreeMap<String, u8>,
 }
 
 /// Finding items per snapshot, for diffs: finding id → (key → label).

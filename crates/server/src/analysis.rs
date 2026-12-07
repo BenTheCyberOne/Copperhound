@@ -17,7 +17,7 @@ use ch_model::flags;
 use ch_store::Graph;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -118,10 +118,51 @@ fn record(st: &AppState, g: &Graph, snapshot_id: &str, tier0: &[u32], findings: 
         exposure_percent: if rep.total_principals == 0 { 0.0 } else { 100.0 * rep.exposed_principals as f64 / rep.total_principals as f64 },
         findings: severity_counts(findings),
         finding_counts: findings.iter().map(|f| (f.def.id.to_string(), f.items.len() as u64)).collect(),
+        scores: {
+            let (counts, accepted, not_checked) = score_inputs(st, g, findings);
+            ch_analysis::frameworks::scores(&ch_analysis::frameworks::Inputs { counts: &counts, accepted: &accepted, not_checked: &not_checked })
+        },
     });
     store_json(&st.snapshot_items_path(snapshot_id), &snapshot_items(g, findings))?;
     store_json(&st.posture_path(), &history)?;
     Ok(true)
+}
+
+/// Item counts, accepted findings and not-checked findings for the scores.
+fn score_inputs(st: &AppState, g: &Graph, findings: &[FindingResult]) -> (BTreeMap<String, u64>, HashSet<String>, HashSet<String>) {
+    let counts = findings.iter().map(|f| (f.def.id.to_string(), f.items.len() as u64)).collect();
+    let accepted = crate::risk::active(st).into_keys().collect();
+    let not_checked = ch_analysis::coverage::gaps(g).iter().flat_map(|gap| gap.findings.iter().map(|f| f.id.to_string())).collect();
+    (counts, accepted, not_checked)
+}
+
+/// `GET /compliance`: hygiene score and CIS / NIST / ANSSI control status,
+/// optionally for one environment (`?env=`).
+pub async fn compliance(State(st): St, Extension(who): Extension<Principal>, Query(q): Query<EnvQ>) -> Response {
+    let a = match ready(&st, &who) {
+        Err(r) => return r,
+        Ok(a) => a,
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        let (list, env) = scoped_findings(&st, &who, &a, q.env.as_deref())?;
+        let l = crate::view::loaded(&st, &who)?;
+        let (counts, accepted, not_checked) = score_inputs(&st, &l.graph, &list);
+        let i = ch_analysis::frameworks::Inputs { counts: &counts, accepted: &accepted, not_checked: &not_checked };
+        let frameworks: Vec<_> = ch_analysis::frameworks::FRAMEWORKS.iter().map(|fw| ch_analysis::frameworks::assess(fw, &i)).collect();
+        Ok::<_, ApiError>(Json(json!({
+            "snapshot_id": a.snapshot_id,
+            "environment": env,
+            "hygiene": ch_analysis::frameworks::hygiene(&i),
+            "weights": {"critical": 10, "high": 5, "medium": 2, "low": 1},
+            "frameworks": frameworks,
+        })))
+    })
+    .await;
+    match res {
+        Ok(Ok(j)) => j.into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 /// Finished analysis for the currently loaded graph, if any.

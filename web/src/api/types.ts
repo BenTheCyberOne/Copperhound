@@ -1039,6 +1039,45 @@ export interface PlanResponse {
 
 export type PqStatus = "too_weak" | "past_disallowed" | "past_deprecated" | "expires" | "post_quantum" | "unknown";
 
+export type ControlStatus = "fail" | "partial" | "pass" | "not_checked";
+
+export interface ControlFinding {
+  id: string;
+  title: string;
+  severity: Severity;
+  count: number;
+  accepted: boolean;
+  not_checked: boolean;
+}
+
+export interface ControlResult {
+  id: string;
+  title: string;
+  /** ANSSI level, 1 most urgent. */
+  level?: number;
+  status: ControlStatus;
+  findings: ControlFinding[];
+}
+
+export interface FrameworkResult {
+  id: string;
+  name: string;
+  url: string;
+  score: number | null;
+  passed: number;
+  partial: number;
+  failed: number;
+  not_checked: number;
+  controls: ControlResult[];
+}
+
+/** `GET /compliance`: hygiene score and framework control status. */
+export interface ComplianceReport {
+  snapshot_id: string;
+  hygiene: number | null;
+  frameworks: FrameworkResult[];
+}
+
 /** `GET /tiers`: computers and enabled accounts per tier. */
 export interface TiersReport {
   /** False until computers have operating systems (and a graph built with tiers). */
@@ -1081,6 +1120,8 @@ export interface Snapshot {
   exposure_percent: number;
   findings: SeverityCounts;
   finding_counts: Record<string, number>;
+  /** Hygiene and framework scores (`hygiene`, `cis`, `nist`, `anssi`); absent before 1.0. */
+  scores?: Record<string, number>;
 }
 
 export interface ItemLabel {

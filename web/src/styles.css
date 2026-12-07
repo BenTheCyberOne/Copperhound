@@ -225,6 +225,9 @@ input[type="number"] {
 .warn-text {
   color: var(--warn);
 }
+.danger-text {
+  color: var(--danger);
+}
 .spacer {
   flex: 1;
 }
@@ -3777,4 +3780,16 @@ body.col-resizing {
   font-size: 13px;
   font-weight: 600;
   color: var(--muted);
+}
+
+.compliance-table td {
+  vertical-align: top;
+}
+.compliance-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.compliance-findings li {
+  padding: 1px 0;
 }

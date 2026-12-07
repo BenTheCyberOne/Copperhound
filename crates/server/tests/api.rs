@@ -956,6 +956,31 @@ async fn risk_acceptance() {
     let first = &f["findings"][0];
     let (id, sev) = (first["id"].as_str().unwrap().to_string(), first["severity"].as_str().unwrap().to_string());
     let open_before = f["summary"][&sev].as_u64().unwrap();
+
+    // Compliance: controls citing `id` fail while it is open; the posture
+    // snapshot carries the same scores.
+    let control_status = |c: &Value, fw: &str, finding: &str| -> Vec<String> {
+        let fw = c["frameworks"].as_array().unwrap().iter().find(|x| x["id"] == fw).unwrap();
+        fw["controls"].as_array().unwrap().iter()
+            .filter(|ctl| ctl["findings"].as_array().unwrap().iter().any(|x| x["id"] == finding))
+            .map(|ctl| ctl["status"].as_str().unwrap().to_string()).collect()
+    };
+    let (s, c) = call(&app, get("/api/v1/compliance", t)).await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    let h = c["hygiene"].as_u64().unwrap();
+    assert!(h < 100, "{c}");
+    let st_nist = control_status(&c, "nist", &id);
+    assert!(!st_nist.is_empty() && st_nist.iter().all(|s| s == "fail"), "{st_nist:?}");
+    for fw in c["frameworks"].as_array().unwrap() {
+        let n = |k: &str| fw[k].as_u64().unwrap();
+        assert_eq!(n("passed") + n("partial") + n("failed") + n("not_checked"), fw["controls"].as_array().unwrap().len() as u64, "{fw}");
+    }
+    let (_, posture) = call(&app, get("/api/v1/posture", t)).await;
+    let snap = posture.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(snap["scores"]["hygiene"], c["hygiene"], "{snap}");
+    assert_eq!(snap["scores"]["nist"], c["frameworks"][1]["score"], "{snap}");
+    let (s, ce) = call(&app, get(&format!("/api/v1/compliance?env={dom}"), t)).await;
+    assert_eq!((s, ce["environment"]["id"].as_str()), (StatusCode::OK, Some(dom.as_str())), "{ce}");
     assert_eq!(first["accepted"], Value::Null);
 
     let (s, _) = call(&app, json_req("PUT", &format!("/api/v1/findings/{id}/acceptance"), Some(t), json!({"reason": ""}))).await;
@@ -968,12 +993,26 @@ async fn risk_acceptance() {
     let f = wait_findings(&app, t).await;
     let fi = f["findings"].as_array().unwrap().iter().find(|x| x["id"] == id.as_str()).unwrap();
     assert_eq!(fi["accepted"]["reason"], "compensating control");
+    // Accepted: no longer counts against the controls or the hygiene score.
+    let (_, c2) = call(&app, get("/api/v1/compliance", t)).await;
+    for ctl in c2["frameworks"][1]["controls"].as_array().unwrap() {
+        let fs = ctl["findings"].as_array().unwrap();
+        if ctl["status"] == "fail" && fs.iter().any(|x| x["id"] == id.as_str()) {
+            assert!(fs.iter().any(|x| x["id"] != id.as_str() && x["count"].as_u64() > Some(0) && x["accepted"] == false), "{ctl}");
+        }
+    }
+    assert!(c2["hygiene"].as_u64().unwrap() > h, "{} -> {}", h, c2["hygiene"]);
+    let f_ctl = c2["frameworks"][1]["controls"].as_array().unwrap().iter()
+        .flat_map(|ctl| ctl["findings"].as_array().unwrap().iter())
+        .find(|x| x["id"] == id.as_str()).unwrap().clone();
+    assert_eq!(f_ctl["accepted"], true, "{f_ctl}");
     assert_eq!(f["summary"][&sev].as_u64().unwrap(), open_before - 1);
     assert_eq!(f["summary_all"][&sev].as_u64().unwrap(), open_before);
     assert_eq!(f["accepted_count"], 1);
     let resp = app.clone().oneshot(get("/api/v1/report?format=md", t)).await.unwrap();
     let md = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(md.contains("### Accepted risks") && md.contains("compensating control"), "{}", &md[..md.len().min(400)]);
+    assert!(md.contains("## Hygiene and frameworks") && md.contains("### NIST SP 800-53 Rev. 5"), "report has the framework section");
     let (_, v) = call(&app, get("/api/v1/findings/accepted", t)).await;
     assert_eq!(v[0]["id"], id.as_str());
     assert_eq!(v[0]["active"], true);

@@ -2187,6 +2187,61 @@
         "x-min-role": "viewer"
       }
     },
+    "/api/v1/compliance": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#compliance"
+        },
+        "operationId": "getCompliance",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "env",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Hygiene score and CIS Controls v8 / NIST SP 800-53 / ANSSI control status",
+        "tags": [
+          "Posture"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
     "/api/v1/database/clear": {
       "post": {
         "externalDocs": {

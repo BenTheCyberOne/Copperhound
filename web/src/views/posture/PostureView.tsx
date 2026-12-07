@@ -11,6 +11,7 @@ import { useSession } from "../../state/SessionContext";
 import { SEVERITY_LABEL } from "../findings/findingParts";
 import { PostureDiffView } from "./PostureDiffView";
 import { PqcCard } from "./PqcCard";
+import { ComplianceCard } from "./ComplianceCard";
 import { TiersCard } from "./TiersCard";
 import { pctText } from "../../util/format";
 
@@ -47,6 +48,8 @@ export function PostureView({ route }: { route: Route }) {
   };
 
   const labels = snaps.map((s) => shortDate(s.created_at));
+  // Snapshots from before 1.0 carry no scores.
+  const scored = snaps.filter((s) => s.scores?.hygiene !== undefined);
 
   return (
     <div className="view-page">
@@ -87,6 +90,17 @@ export function PostureView({ route }: { route: Route }) {
                 series={[{ key: "exposed", label: "Exposed principals", color: "var(--accent-strong)", values: snaps.map((s) => s.exposed_principals) }]}
               />
             </section>
+            {scored.length >= 2 && (
+              <section className="card span-2">
+                <TimeChart
+                  title="Hygiene score"
+                  mode="line"
+                  yMax={100}
+                  xLabels={scored.map((s) => shortDate(s.created_at))}
+                  series={[{ key: "hygiene", label: "Hygiene", color: "var(--accent-strong)", values: scored.map((s) => s.scores!.hygiene!) }]}
+                />
+              </section>
+            )}
             <section className="card span-2">
               <TimeChart
                 title="Findings by severity"
@@ -169,6 +183,7 @@ export function PostureView({ route }: { route: Route }) {
           {from && to && <PostureDiffView from={from} to={to} />}
         </>
       )}
+      <ComplianceCard />
       <TiersCard />
       <PqcCard />
     </div>

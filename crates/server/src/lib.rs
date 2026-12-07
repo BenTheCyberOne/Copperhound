@@ -119,6 +119,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/posture/diff", get(analysis::posture_diff))
         .route("/pqc", get(analysis::pqc))
         .route("/tiers", get(analysis::tiers))
+        .route("/compliance", get(analysis::compliance))
         .route("/posture/{id}", delete(analysis::delete_snapshot))
         .route("/edge-kinds", get(api::edge_kinds))
         .route("/edges/composition", get(api::edge_composition))

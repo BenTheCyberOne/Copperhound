@@ -229,6 +229,14 @@ Every ingest records a **posture snapshot**: exposure, findings by severity and 
 counts. **Posture** charts them. Tick two snapshots to see exactly which finding items
 appeared or were resolved.
 
+**Hygiene and frameworks** (on Posture and in the full report) scores the findings two ways.
+The hygiene score is the share of findings with nothing open, weighted by severity. Each
+finding is also mapped to CIS Controls v8, NIST SP 800-53 and ANSSI's AD checkpoints, so you
+can see which controls have open findings. A finding only counts against a control when
+everything it reports falls within that control, and "no open findings" isn't the same as
+meeting the control: these cover what the graph can show. Accepted risks don't count, and
+findings your data can't check leave their controls "partly checked" or "not checked".
+
 **Tiers** (on Posture) splits computers and admin accounts across the tier model. Servers are
 Tier 1 and workstations Tier 2, going by operating system; an account takes the tier of the
 computers it's a local admin of. Accounts in both tiers, Tier 2 control over Tier 1 and server

@@ -56,6 +56,7 @@ import {
   findingsResponse,
   installSnapshot,
   listZones,
+  complianceResponse,
   posture,
   postureDiff,
   remediationPlan,
@@ -546,6 +547,7 @@ function routeV12(
   }
   if (method === "GET" && p === "/posture") return ok(posture());
   if (method === "GET" && p === "/pqc") return ok(pqcReport());
+  if (method === "GET" && p === "/compliance") return ok(complianceResponse());
   if (method === "GET" && p === "/tiers")
     return ok({
       tiered: true,

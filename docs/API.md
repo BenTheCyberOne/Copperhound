@@ -12,7 +12,7 @@ The web UI (served from `/`) is built on this API, and scripts can use it too. P
 3. [Paths and queries](#3-paths-and-queries)
    - [Shortest paths](#shortest-paths) · [CHQL queries](#chql-queries) · [Past snapshots](#past-snapshots) · [CHQL language summary](#chql-language-summary) · [Prebuilt queries](#prebuilt-queries) · [Saved queries](#saved-custom-queries)
 4. [Risk analysis](#4-risk-analysis)
-   - [Background analysis](#background-analysis) · [Tier Zero exposure and choke points](#tier-zero-exposure-and-choke-points) · [Findings](#findings) · [Finding history](#finding-history) · [Risk acceptance](#risk-acceptance) · [Identity risk scores](#identity-risk-scores) · [Zones](#zones-privilege-zones) · [Zone review](#zone-review) · [What-if simulation](#what-if-simulation) · [Remediation planner](#remediation-planner) · [Remediation hand-off](#remediation-hand-off-commands-and-tickets) · [Posture](#posture) · [Data quality](#data-quality)
+   - [Background analysis](#background-analysis) · [Tier Zero exposure and choke points](#tier-zero-exposure-and-choke-points) · [Findings](#findings) · [Finding history](#finding-history) · [Risk acceptance](#risk-acceptance) · [Identity risk scores](#identity-risk-scores) · [Detection coverage](#detection-coverage) · [Zones](#zones-privilege-zones) · [Zone review](#zone-review) · [What-if simulation](#what-if-simulation) · [Remediation planner](#remediation-planner) · [Remediation hand-off](#remediation-hand-off-commands-and-tickets) · [Posture](#posture) · [Data quality](#data-quality)
 5. [Reports, notifications, schedules and alerts](#5-reports-notifications-schedules-and-alerts)
    - [Reports](#reports) · [Notification channels](#notification-channels-admin) · [Scheduled reports](#scheduled-reports-admin) · [Change alerts](#change-alerts)
 6. [Administration](#6-administration)
@@ -239,6 +239,8 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | PUT, DELETE | `/findings/{id}/acceptance` | analyst | [Risk acceptance](#risk-acceptance) |
 | GET | `/findings/accepted` | viewer | [Risk acceptance](#risk-acceptance) |
 | GET | `/identities`, `/nodes/{id}/risk` | viewer | [Identity risk scores](#identity-risk-scores) |
+| GET | `/detection`, `/detection/export` | viewer | [Detection coverage](#detection-coverage) |
+| PUT, DELETE | `/detection/coverage` | analyst | [Detection coverage](#detection-coverage) |
 | GET, POST | `/zones` | viewer, analyst | [Zones](#zones-privilege-zones) |
 | PUT, DELETE | `/zones/{id}` | analyst | [Zones](#zones-privilege-zones) |
 | PUT | `/zones/{id}/weight` | analyst | [Zones](#zones-privilege-zones) |
@@ -806,6 +808,34 @@ An identity is a node (`id`, `objectid`, `name`, `kind`, `tier0`, `owned`, `enab
 "points", "counted", "severity"?}]`. `id` is `tier0`, `path`, `tier1`, `tier2`, `owned` or a finding id.
 `counted` is what the factor adds to the score: only the largest privilege factor counts, and exposure
 stops at 50; the `counted` values add up to `score`.
+
+### Detection coverage
+
+Every edge kind that takes an action to use maps to the MITRE ATT&CK techniques used to abuse it and to
+where that shows up (event IDs, audit logs); listed in `crates/model/src/detect.rs`.
+Membership and containment steps are *passive*: nothing to detect. You list the techniques your detections
+cover; an edge kind is **detected** when all its techniques are covered (an attacker picks whichever is
+not), **partly** when some are. A covered parent technique (`T1003`) covers its sub-techniques. A **silent
+path** to Tier Zero has no detected step.
+
+- `PUT /detection/coverage` (analyst) `{"text": "…"}` (an ATT&CK Navigator layer as JSON text, or any
+  text with technique ids such as `T1003.006`) or `{"techniques": ["T1003.006", …]}`, optional
+  `"source"` (defaults to the layer's name) → `{"coverage": {"techniques": n, "list", "source",
+  "updated_at", "updated_by"}}`. In a layer, techniques with `"enabled": false` or a score of 0 or less
+  are left out. Stored in `<data>/detections.json`.
+- `DELETE /detection/coverage` (analyst) → `{"coverage": null}`.
+- `GET /detection` → `{"coverage", "techniques_covered", "tier0_nodes", "exposed_principals",
+  "silent_principals", "total_principals", "kinds": [{"kind", "state", "on_paths", "techniques": [{"id",
+  "covered"}], "signals"}], "silent_choke_points": [{"src", "dst", "kind", "flow"}], "elapsed_ms"}`.
+  `state` is `detected`, `partly`, `undetected` or `unknown` (no detection data, e.g. custom kinds);
+  `on_paths` counts edges from outside Tier Zero whose target can reach Tier Zero.
+  `silent_choke_points` are the undetected edges that the most silent paths cross (up to 15): detecting
+  or removing them silences the fewest attacks.
+- `GET /detection/export?format=csv|json|navigator` → a download. `csv` (default) and `json`: a
+  purple-team test plan, one case per edge kind on paths to Tier Zero, least detected first, with up to
+  three example edges closest to Tier Zero, the procedure, the expected signals and empty *Executed*,
+  *Detected* and *Notes* columns. `navigator`: an ATT&CK Navigator layer (enterprise) of the techniques on
+  those paths, scored by edge count, each marked covered or not.
 
 ### Zones (privilege zones)
 
@@ -1514,7 +1544,7 @@ conduits allow.
 
 - `GET /backup[?uploads=1&tls=1]` → zip (`manifest.json` + files): `users.json`, `sso.json`, `saml.json`,
   `settings.json`, `notify.json`, `alert_rules.json`, `schedules.json`, `zones.json`, `saved_queries.json`,
-  `marks.json`, `accepted_risks.json`, `collectors.json`, `posture.json`, `snapshots/*`, `alert_state.json`,
+  `marks.json`, `accepted_risks.json`, `detections.json`, `collectors.json`, `posture.json`, `snapshots/*`, `alert_state.json`,
   `kind_styles.json`, `extensions.json`, `siem.json` (SIEM destinations with their tokens), `audit.jsonl`,
   `alerts.jsonl` and the other configuration files; with `uploads=1` the collector uploads, with `tls=1` `tls/cert.pem` /
   `tls/key.pem`. Graphs are not included (rebuilt from the uploads). The archive holds password, token and

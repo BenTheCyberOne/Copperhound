@@ -49,6 +49,9 @@ import type {
   PqcReport,
   TiersReport,
   IdentityList,
+  DetectionCoverage,
+  DetectionExportFormat,
+  DetectionReport,
   IdentityRisk,
   ComplianceReport,
   Snapshot,
@@ -649,6 +652,25 @@ export const api = {
       query: { kind: q.kind || undefined, band: q.band || undefined, q: q.q || undefined, env: q.env || undefined, offset: q.offset, limit: q.limit },
     }),
   nodeRisk: (id: NodeId) => call<IdentityRisk>("GET", `/nodes/${id}/risk`),
+  detection: () => call<DetectionReport>("GET", "/detection"),
+  setDetectionCoverage: (body: { text: string; source?: string }) => call<{ coverage: DetectionCoverage }>("PUT", "/detection/coverage", { body }),
+  clearDetectionCoverage: () => call<{ coverage: null }>("DELETE", "/detection/coverage"),
+
+  /** Purple-team test plan (CSV / JSON) or ATT&CK Navigator layer as a file. */
+  async detectionExport(format: DetectionExportFormat): Promise<{ blob: Blob; filename: string }> {
+    const backend = await backendPromise;
+    let res: FileResponse;
+    try {
+      res = await backend.fetchFile({ method: "GET", path: "/detection/export", query: { format }, token });
+    } catch {
+      throw new ApiError(0, "Cannot reach the CopperHound server");
+    }
+    if (res.status !== 200 || !res.blob) {
+      unwrap<never>({ status: res.status, body: res.body }, "/detection/export");
+      throw new ApiError(res.status, `HTTP ${res.status}`);
+    }
+    return { blob: res.blob, filename: res.filename ?? `copperhound-detection.${format === "csv" ? "csv" : "json"}` };
+  },
   compliance: () => call<ComplianceReport>("GET", "/compliance"),
   postureDiff: (from: string, to: string) => call<PostureDiff>("GET", "/posture/diff", { query: { from, to } }),
   deleteSnapshot: (id: string) => call<object>("DELETE", `/posture/${encodeURIComponent(id)}`),

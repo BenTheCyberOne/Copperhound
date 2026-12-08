@@ -15,6 +15,7 @@ pub mod agent;
 pub mod collectors;
 pub mod compat;
 pub mod dbadmin;
+pub mod detection;
 pub mod env;
 pub mod extensions;
 pub mod ha;
@@ -96,6 +97,9 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/nodes/{id}/marks", post(api::mark))
         .route("/nodes/{id}/risk", get(identity::one))
         .route("/identities", get(identity::list))
+        .route("/detection", get(detection::get))
+        .route("/detection/coverage", axum::routing::put(detection::put).delete(detection::delete))
+        .route("/detection/export", get(detection::export))
         .route("/path", post(api::path))
         .route("/tier0", get(api::tier0))
         .route("/query", post(api::query))

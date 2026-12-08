@@ -2,6 +2,7 @@
 // Only loaded via dynamic import when import.meta.env.VITE_MOCK === "1".
 
 import type { ApiRequest, ApiResponse, Backend } from "../api/client";
+import { clearCoverage, detectionExport, detectionReport, setCoverage } from "./detection";
 import {
   ADCS_KINDS,
   AD_KINDS,
@@ -591,6 +592,16 @@ function routeV12(
       points: counts.map((count, i) => ({ snapshot_id: `snap-${i}`, created_at: day(3 - i), count })),
       latest_change: { from: "snap-2", to: "snap-3", from_at: day(1), to_at: day(0), added: 1, removed: 3, added_sample: ["NEWUSER@CORP.LOCAL"], removed_sample: ["OLDUSER@CORP.LOCAL"] },
     });
+  }
+  if (method === "GET" && p === "/detection") return ok(detectionReport());
+  if (p === "/detection/coverage" && method === "DELETE") {
+    clearCoverage();
+    return ok({ coverage: null });
+  }
+  if (p === "/detection/coverage" && method === "PUT") {
+    const r = (body ?? {}) as { text?: string; source?: string };
+    const c = setCoverage(r.text ?? "", r.source, "admin");
+    return typeof c === "string" ? fail(400, c) : ok({ coverage: c });
   }
   if ((m = /^\/findings\/([^/]+)\/acceptance$/.exec(p))) {
     const id = decodeURIComponent(m[1]!);
@@ -1311,6 +1322,11 @@ export const mockBackend: Backend = {
     const progress = computingProgress();
     if (progress !== null) return { status: 202, body: { status: "computing", progress }, blob: null, filename: null };
     const q = req.query ?? {};
+    if (req.path === "/detection/export") {
+      const f = detectionExport(String(q.format ?? "csv"));
+      if (!f) return { status: 400, body: { error: "format must be csv, json or navigator" }, blob: null, filename: null };
+      return { status: 200, body: null, blob: new Blob([f.text], { type: `${f.type};charset=utf-8` }), filename: f.filename };
+    }
     const format = String(q.format ?? "html");
     if (format !== "html" && format !== "pdf" && format !== "md" && format !== "csv") {
       return { status: 400, body: { error: "format must be html, pdf, md or csv" }, blob: null, filename: null };

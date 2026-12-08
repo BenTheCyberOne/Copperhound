@@ -791,12 +791,17 @@ mod generated {
     pub fn markdown() -> String {
         let mut out = String::new();
         for cat in CATEGORIES {
-            let _ = write!(out, "\n### {cat}\n\n| Edge | Traversable | Meaning | Abuse | Remediation |\n|---|---|---|---|---|\n");
+            let _ = write!(out, "\n### {cat}\n\n| Edge | Traversable | Meaning | Abuse | ATT&CK | Remediation |\n|---|---|---|---|---|---|\n");
             for (name, trav) in BUILTIN_EDGE_KINDS.iter().filter(|(n, _)| edge_category(n) == *cat) {
                 let h = edge_help(name).expect("covered by every_builtin_kind_has_help");
+                let attack = match crate::detect::edge_detection(name) {
+                    Some(d) => d.techniques.join(", "),
+                    None if *trav => "passive".to_string(),
+                    None => String::new(),
+                };
                 let _ = writeln!(
                     out,
-                    "| `{name}` | {} | {} | {} | {} |",
+                    "| `{name}` | {} | {} | {} | {attack} | {} |",
                     if *trav { "yes" } else { "**no**" },
                     cell(h.description),
                     cell(h.abuse),
@@ -843,6 +848,24 @@ mod generated {
         out
     }
 
+    /// web/src/mock/edgeDetect.ts
+    pub fn detect_typescript() -> String {
+        let mut out = String::from(
+            "// ATT&CK techniques and signals per active edge kind (passive kinds are absent).\n\
+             // GENERATED from ch_model::detect (crates/model/src/detect.rs); do not edit.\n\
+             // Regenerate with `CH_BLESS=1 cargo test -p ch-model`.\n\n\
+             export const EDGE_DETECT: Record<string, { techniques: string[]; signals: string[] }> = {\n",
+        );
+        for (name, _) in BUILTIN_EDGE_KINDS {
+            if let Some(d) = crate::detect::edge_detection(name) {
+                let list = |v: &[&str]| v.iter().map(|x| ts_str(x)).collect::<Vec<_>>().join(", ");
+                let _ = write!(out, "  {name}: {{\n    techniques: [{}],\n    signals: [{}],\n  }},\n", list(d.techniques), list(d.signals));
+            }
+        }
+        out.push_str("};\n");
+        out
+    }
+
     pub fn repo_file(rel: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel)
     }
@@ -879,6 +902,13 @@ mod tests {
             std::fs::write(repo_file("web/src/mock/edgeHelp.ts"), &ts).unwrap();
         } else {
             assert!(read("web/src/mock/edgeHelp.ts") == ts, "web/src/mock/edgeHelp.ts is stale: run `CH_BLESS=1 cargo test -p ch-model`");
+        }
+
+        let ts = detect_typescript();
+        if bless {
+            std::fs::write(repo_file("web/src/mock/edgeDetect.ts"), &ts).unwrap();
+        } else {
+            assert!(read("web/src/mock/edgeDetect.ts") == ts, "web/src/mock/edgeDetect.ts is stale: run `CH_BLESS=1 cargo test -p ch-model`");
         }
     }
 

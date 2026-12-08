@@ -1124,6 +1124,41 @@ export interface ComplianceReport {
   frameworks: FrameworkResult[];
 }
 
+/** How well detections cover an edge kind (`GET /detection`). */
+export type DetectionState = "detected" | "partly" | "undetected" | "unknown";
+
+export interface DetectionCoverage {
+  techniques: number;
+  list: string[];
+  source: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface DetectionKind {
+  kind: string;
+  state: DetectionState;
+  /** Edges from outside Tier Zero whose target can reach Tier Zero. */
+  on_paths: number;
+  techniques: { id: string; covered: boolean }[];
+  signals: string[];
+}
+
+export interface DetectionReport {
+  coverage: DetectionCoverage | null;
+  techniques_covered: number;
+  tier0_nodes: number;
+  exposed_principals: number;
+  /** Principals with a path to Tier Zero that crosses no detected step. */
+  silent_principals: number;
+  total_principals: number;
+  kinds: DetectionKind[];
+  silent_choke_points: { src: Node; dst: Node; kind: string; flow: number }[];
+  elapsed_ms: number;
+}
+
+export type DetectionExportFormat = "csv" | "json" | "navigator";
+
 /** A factor of an identity risk score. `counted` is what it adds to the score. */
 export interface IdentityFactor {
   part: "privilege" | "exposure";

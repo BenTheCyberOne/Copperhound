@@ -22,6 +22,12 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
 
 ### Added
 
+- **Detection coverage and purple-team export**: every attack edge kind now maps to the ATT&CK techniques used
+  to abuse it and where that shows up (event IDs, audit logs); docs/EDGES.md gains an ATT&CK column. Upload an
+  ATT&CK Navigator layer or a list of techniques your detections cover, and the new Detection page shows how
+  many principals have a silent path to Tier Zero, which steps are detected, and which undetected edges the
+  most silent paths cross. Export a purple-team test plan (CSV or JSON) or a Navigator layer of the techniques
+  on attack paths. API: `GET /detection`, `PUT`/`DELETE /detection/coverage`, `GET /detection/export`.
 - **Identity risk scores**: a new Identities page ranks enabled accounts and computers from 0 to 100,
   privilege (Tier Zero, steps to Tier Zero, Tier 1 / Tier 2 admin) plus the open findings each one is in,
   with every point listed. Also in the details panel, the report ("Riskiest identities") and the API

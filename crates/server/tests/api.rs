@@ -1823,3 +1823,65 @@ async fn identity_risk_api() {
     }
     let _ = std::fs::remove_dir_all(&data);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detection_coverage_api() {
+    let data = std::env::temp_dir().join(format!("ch-server-detection-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(data.join("uploads")).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    ch_synth::generate(&ch_synth::SynthConfig { users: 400, computers: 80, groups: 40, seed: 3 }, &data.join("uploads")).unwrap();
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let t = t.as_str();
+    ingest_and_wait(&app, t).await;
+
+    let (s, v) = call(&app, get("/api/v1/detection", t)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["coverage"], Value::Null);
+    let exposed = v["exposed_principals"].as_u64().unwrap();
+    assert!(exposed > 0);
+    assert_eq!(v["silent_principals"].as_u64().unwrap(), exposed, "nothing is detected yet");
+    let kinds = v["kinds"].as_array().unwrap();
+    assert!(!kinds.is_empty() && kinds.iter().all(|k| k["state"] == "undetected" || k["state"] == "unknown"), "{kinds:?}");
+
+    // Cover every technique on the paths: no silent path is left (passive steps alone never reach Tier Zero here).
+    let mut techs: Vec<String> = kinds.iter().flat_map(|k| k["techniques"].as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap().to_string())).collect();
+    techs.sort();
+    techs.dedup();
+    let layer = json!({"name": "SOC rules", "domain": "enterprise-attack", "techniques": techs.iter().map(|id| json!({"techniqueID": id, "score": 1})).collect::<Vec<_>>()});
+    let (s, v) = call(&app, json_req("PUT", "/api/v1/detection/coverage", Some(t), json!({"text": layer.to_string()}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["coverage"]["techniques"].as_u64(), v["coverage"]["source"].as_str()), (Some(techs.len() as u64), Some("SOC rules")));
+    let (_, v) = call(&app, get("/api/v1/detection", t)).await;
+    assert!(v["kinds"].as_array().unwrap().iter().all(|k| k["state"] == "detected" || k["state"] == "unknown"), "{}", v["kinds"]);
+    assert!(v["silent_principals"].as_u64().unwrap() < exposed, "{v}");
+
+    // Only one technique: most paths are silent again.
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/detection/coverage", Some(t), json!({"techniques": ["T1003.006"]}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/detection/coverage", Some(t), json!({"text": "no ids here"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Exports.
+    let resp = app.clone().oneshot(get("/api/v1/detection/export?format=csv", t)).await.unwrap();
+    assert_eq!(resp.headers()["content-type"], "text/csv; charset=utf-8");
+    assert!(resp.headers()["content-disposition"].to_str().unwrap().starts_with("attachment; filename=\"copperhound-test-plan-"));
+    let csv = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(csv.starts_with("ID,Edge kind,ATT&CK techniques,Coverage,") && csv.contains("\r\nCH-001,"), "{}", &csv[..csv.len().min(300)]);
+    let resp = app.clone().oneshot(get("/api/v1/detection/export?format=navigator", t)).await.unwrap();
+    let layer: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(layer["domain"], "enterprise-attack");
+    assert!(layer["techniques"].as_array().unwrap().iter().any(|x| x["techniqueID"] == "T1003.006" && x["metadata"][0]["value"] == "covered"), "{layer}");
+    let resp = app.clone().oneshot(get("/api/v1/detection/export?format=json", t)).await.unwrap();
+    let plan: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(plan["cases"][0]["id"], "CH-001");
+    let (s, _) = call(&app, get("/api/v1/detection/export?format=xml", t)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, v) = call(&app, Request::builder().method("DELETE").uri("/api/v1/detection/coverage").header(header::AUTHORIZATION, format!("Bearer {t}")).body(Body::empty()).unwrap()).await;
+    assert_eq!((s, &v["coverage"]), (StatusCode::OK, &Value::Null));
+    let _ = std::fs::remove_dir_all(&data);
+}

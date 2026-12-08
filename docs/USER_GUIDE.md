@@ -16,6 +16,7 @@ All screenshots use **fabricated data**: "Hollowbrook" (`HOLLOWBROOK.LOCAL`, ten
 - [Object filter](#object-filter)
 - [Findings](#findings)
 - [Identities](#identities)
+- [Detection](#detection)
 - [Remediation: simulate and plan](#remediation-simulate-and-plan)
 - [Zones](#zones)
 - [Posture and alerts](#posture-and-alerts)
@@ -206,6 +207,22 @@ open findings it appears in, more for severe ones. Open a row to see every point
 Start with the critical and high ones: they are privileged *and* exposed. Accepting
 a finding as a risk removes its points. The same score shows in an object's details
 panel, and the report lists the ten riskiest identities.
+
+## Detection
+
+**Detection** shows which attack paths to Tier Zero your SOC would notice.
+
+1. Export what your detections cover as an ATT&CK Navigator layer (most SIEM and
+   detection-engineering tools can), or list the technique ids, like `T1003.006`.
+2. Upload or paste it under **Your detections** (analysts and admins).
+3. Read the result. A step on a path counts as detected only when every technique
+   used to abuse it is covered. A **silent path** has no detected step at all.
+   **Where silent paths meet** lists the edges worth detecting or removing first.
+
+Then hand the **test plan** to your red team: one case per kind of step, least
+detected first, with real examples from your data, what to do, and which events
+should fire. It has empty *Executed*, *Detected* and *Notes* columns to fill in. The
+**Navigator layer** shows the same techniques on the ATT&CK matrix.
 
 ## Remediation: simulate and plan
 

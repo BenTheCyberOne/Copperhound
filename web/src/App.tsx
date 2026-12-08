@@ -24,6 +24,7 @@ import { AlertsView } from "./views/AlertsView";
 import { FilterView } from "./views/filter/FilterView";
 import { ReportsView } from "./views/ReportsView";
 import { DataView } from "./views/DataView";
+import { DetectionView } from "./views/DetectionView";
 import { UploadOnlyView } from "./views/UploadOnlyView";
 import { FindingsView } from "./views/findings/FindingsView";
 import { IdentitiesView } from "./views/identities/IdentitiesView";
@@ -76,6 +77,7 @@ function Workspace({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOu
             {route.view === "filter" && <FilterView />}
             {route.view === "findings" && <FindingsView findingId={route.id} />}
             {route.view === "identities" && <IdentitiesView />}
+            {route.view === "detection" && <DetectionView />}
             {route.view === "remediation" && <RemediationView />}
             {route.view === "posture" && <PostureView route={route} />}
             {route.view === "zones" && <ZonesView zoneId={route.id} />}

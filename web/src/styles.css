@@ -3874,3 +3874,36 @@ body.col-resizing {
     display: none;
   }
 }
+
+/* detection coverage */
+.coverage-paste {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 8px;
+}
+.coverage-paste textarea {
+  width: 100%;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.technique-list {
+  margin: 4px 0;
+  word-break: break-word;
+}
+.technique-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.technique-chips a.tag {
+  text-decoration: none;
+}
+.signals {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--text-muted);
+}
+.detection-table td:first-child {
+  min-width: 200px;
+}

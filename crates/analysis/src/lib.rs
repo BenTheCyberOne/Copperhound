@@ -11,6 +11,7 @@
 
 pub mod coverage;
 pub mod crypto;
+pub mod detection;
 pub mod doc;
 pub mod findings;
 pub mod frameworks;

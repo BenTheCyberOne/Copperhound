@@ -2298,6 +2298,204 @@
         "x-min-role": "admin"
       }
     },
+    "/api/v1/detection": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#detection-coverage"
+        },
+        "operationId": "getDetection",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Detection coverage of attack paths to Tier Zero: silent paths, edge kinds and their ATT&CK techniques",
+        "tags": [
+          "Findings"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
+    "/api/v1/detection/coverage": {
+      "delete": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#detection-coverage"
+        },
+        "operationId": "deleteDetectionCoverage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Clear the detection coverage",
+        "tags": [
+          "Findings"
+        ],
+        "x-min-role": "analyst"
+      },
+      "put": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#detection-coverage"
+        },
+        "operationId": "putDetectionCoverage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set the ATT&CK techniques your detections cover (Navigator layer or technique ids)",
+        "tags": [
+          "Findings"
+        ],
+        "x-min-role": "analyst"
+      }
+    },
+    "/api/v1/detection/export": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#detection-coverage"
+        },
+        "operationId": "getDetectionExport",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Purple-team test plan (CSV or JSON) or ATT&CK Navigator layer of the attack paths",
+        "tags": [
+          "Findings"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
     "/api/v1/edge-kinds": {
       "get": {
         "externalDocs": {

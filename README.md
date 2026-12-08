@@ -65,6 +65,9 @@ Computed in the background after every ingest:
   impact, remediation guidance and MITRE ATT&CK techniques. Every edge finding
   is **measured**: "fixing this removes N principals' paths to Tier Zero",
   computed by re-running the exposure analysis without its edges.
+- **Detection coverage** — map attack paths to ATT&CK techniques and the events
+  they leave, compare them with what your SOC detects (an ATT&CK Navigator layer),
+  find silent paths to Tier Zero, and export a purple-team test plan.
 - **Identity risk scores** — every enabled account and computer scored 0–100:
   privilege (Tier Zero, steps to Tier Zero, admin rights) plus the open findings
   it appears in, with each point explained.

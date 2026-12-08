@@ -44,6 +44,7 @@ const ROOT_FILES: &[&str] = &[
     "saved_queries.json",
     "marks.json",
     "accepted_risks.json",
+    "detections.json",
     "collectors.json",
     "posture.json",
     "alert_state.json",

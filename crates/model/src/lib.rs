@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+pub mod detect;
 mod fix;
 mod help;
 mod help_sccm;

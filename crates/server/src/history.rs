@@ -63,20 +63,32 @@ fn active_id(st: &AppState) -> Option<String> {
     st.graph.read_recursive().as_ref().map(|l| l.snapshot_id())
 }
 
-/// Past graph directories (not the active one), newest first.
+/// Graph number of a directory name (`g-<ms>`).
+fn stamp(id: &str) -> Option<u64> {
+    valid_id(id).then(|| id[2..].parse().ok()).flatten()
+}
+
+/// Past graph directories, newest first: older than the active graph (a
+/// newer one is an ingest not installed yet), or all of them when no graph
+/// is active.
 fn past_dirs(st: &AppState) -> Vec<String> {
-    let active = active_id(st);
-    let mut ids: Vec<String> = std::fs::read_dir(st.graphs_dir())
+    let active = active_id(st).as_deref().and_then(stamp).unwrap_or(u64::MAX);
+    let mut ids: Vec<(u64, String)> = std::fs::read_dir(st.graphs_dir())
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().join("meta.json").exists())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| valid_id(n) && Some(n) != active.as_ref())
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            stamp(&n).filter(|&t| t < active).map(|t| (t, n))
+        })
         .collect();
     ids.sort_by(|a, b| b.cmp(a));
-    ids
+    ids.into_iter().map(|x| x.1).collect()
 }
+
+/// Prefix of a graph directory being deleted ([`remove`]).
+const TRASH: &str = "trash-";
 
 /// Past graphs to remove: beyond the newest `keep`, or older than
 /// `history_days` (0: no age limit).
@@ -90,19 +102,39 @@ pub fn expired(st: &AppState, keep: u32, history_days: u32, now: SystemTime) -> 
         .collect()
 }
 
-/// Remove one past graph (never the active one). False when it is in use
-/// and could not be deleted yet; the next prune retries.
+/// Remove one past graph (never the active one). The directory is renamed
+/// first: on Windows that fails while a query still maps the graph, which
+/// leaves it whole (the next prune retries) instead of half-deleted. A
+/// renamed directory that can't be deleted yet is swept by later prunes.
 pub fn remove(st: &AppState, id: &str) -> bool {
     if !valid_id(id) || active_id(st).as_deref() == Some(id) {
         return false;
     }
     st.past.forget(id);
     let dir = st.graphs_dir().join(id);
-    !dir.exists() || std::fs::remove_dir_all(&dir).is_ok()
+    if !dir.exists() {
+        return true;
+    }
+    let trash = st.graphs_dir().join(format!("{TRASH}{id}"));
+    if std::fs::rename(&dir, &trash).is_err() {
+        return false;
+    }
+    let _ = std::fs::remove_dir_all(&trash);
+    true
+}
+
+/// Delete renamed graph directories left over from earlier removals.
+pub fn sweep(st: &AppState) {
+    for e in std::fs::read_dir(st.graphs_dir()).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(TRASH) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// Apply `retention.keep_graphs` and `history_days`; returns what was removed.
 pub fn prune(st: &AppState) -> Vec<String> {
+    sweep(st);
     let r = st.settings.lock().retention.clone();
     expired(st, r.keep_graphs, r.history_days, SystemTime::now()).into_iter().filter(|id| remove(st, id)).collect()
 }

@@ -241,6 +241,26 @@ fn sids_and_newest_audit() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// An audit without domain information covers the domains its names use,
+/// matched or not: a newer one that only lists a departed account still
+/// clears an older finding.
+#[test]
+fn newest_audit_without_domains() {
+    let d = dir("nodomains");
+    fixture(&d, 0);
+    let audit = |weak: &str| json!({"ClearTextPassword": [], "LMHash": [], "EmptyPassword": [], "WeakPassword": [weak], "DuplicatePasswordGroups": []});
+    fs::write(d.join("a-new.json"), audit("CORP\\gone").to_string()).unwrap();
+    fs::write(d.join("b-old.json"), audit("CORP\\bob").to_string()).unwrap();
+    let t = std::time::SystemTime::now();
+    fs::File::options().write(true).open(d.join("b-old.json")).unwrap().set_modified(t - std::time::Duration::from_secs(86_400 * 30)).unwrap();
+    fs::File::options().write(true).open(d.join("a-new.json")).unwrap().set_modified(t).unwrap();
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    let p = b.post.passwords.as_ref().unwrap();
+    assert_eq!((p.audits, p.unmatched, p.superseded), (2, 1, 1), "{p:?}");
+    assert!(run(&b.graph, "MATCH (n) WHERE n.weakpassword RETURN n").is_empty(), "BOB was fixed since");
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// Large groups: a hub outside Tier Zero, plus direct edges for Tier Zero.
 #[test]
 fn large_shared_group() {

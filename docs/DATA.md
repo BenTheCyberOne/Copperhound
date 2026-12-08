@@ -250,7 +250,10 @@ or keeps the password.
 
 `GPOChanges` edges are not removed by a newer collection of the same OU (they
 don't belong to an endpoint's record); they go when the older file is removed.
-When a GPO is in several SYSVOL exports, the last one by file name wins.
+SYSVOL files are matched to GPOs of the export's own domain (the script records it;
+the Default Domain Policy has the same folder name in every domain). An export without
+a domain only matches folder names that a single domain uses. When a GPO is in several
+SYSVOL exports, the last one by file name wins.
 
 ## Password audit
 
@@ -294,7 +297,9 @@ Rules:
   each Tier Zero member and every other member.
 - When several audits cover the same domain, the newest decides for that
   domain (`CopperHound.Collected`, else the file time), so a password changed
-  since an older audit no longer shows.
+  since an older audit no longer shows. A plain-text report only covers the
+  domains its account names use; one that lists no accounts at all can't say
+  which domain it audited, so use the script's JSON (it records the domains).
 - Seven findings use the audit: weak or empty passwords (privileged and other
   accounts), computer default passwords, Tier Zero accounts sharing a password,
   other shared passwords, reversible encryption and LM hashes. Without an

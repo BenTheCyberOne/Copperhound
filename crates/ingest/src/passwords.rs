@@ -391,6 +391,10 @@ pub fn resolve(g: &Graph, audits: &[Audit], times: &[Option<i64>]) -> Resolved {
                         names.insert(n.clone(), i);
                     }
                     None => {
+                        // Still an account of that domain: the audit covers it.
+                        if let Some(d) = n.split_once('\\').and_then(|(nb, _)| domain_of_name(a, nb)) {
+                            covers.insert(d);
+                        }
                         unmatched.insert(n.as_str());
                     }
                 }

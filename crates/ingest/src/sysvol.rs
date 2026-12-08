@@ -87,6 +87,10 @@ pub struct GpoContent {
 #[derive(Debug, Default, Clone)]
 pub struct Export {
     pub source: u32,
+    /// The exported domain (`meta.domain`, DNS name, upper case). The default
+    /// GPOs have the same folder name in every domain, so files are matched
+    /// to GPOs of this domain only.
+    pub domain: Option<String>,
     pub gpos: AHashMap<String, GpoContent>,
     pub errors: Vec<String>,
 }
@@ -119,7 +123,14 @@ pub fn parse(bytes: &[u8]) -> Result<Export, String> {
     if !ty.eq_ignore_ascii_case(META_TYPE) {
         return Err(format!("meta.type must be '{META_TYPE}'"));
     }
-    let mut out = Export::default();
+    let domain = f
+        .meta
+        .as_ref()
+        .and_then(|m| m.get("domain"))
+        .and_then(|d| d.as_str())
+        .map(|d| d.trim().trim_end_matches('.').to_ascii_uppercase())
+        .filter(|d| !d.is_empty());
+    let mut out = Export { domain, ..Export::default() };
     for e in &f.data {
         let gpo = e.gpo.trim().to_ascii_uppercase();
         let path = e.path.replace('\\', "/").to_ascii_lowercase();
@@ -281,8 +292,10 @@ fn affected(g: &Graph, gpo: u32) -> Vec<u32> {
     out
 }
 
-/// Match the exports to GPO nodes and derive edges. A GPO in several exports
-/// takes the content of the last one (sources are in canonical order).
+/// Match the exports to GPO nodes (by domain and folder) and derive edges. A
+/// GPO in several exports takes the content of the last one (sources are in
+/// canonical order). An export without a domain only matches folder names
+/// that a single domain uses.
 pub fn apply(g: &Graph, exports: &[Export]) -> Applied {
     let mut r = Applied::default();
     let mut by_folder: AHashMap<String, Vec<u32>> = AHashMap::new();
@@ -291,32 +304,46 @@ pub fn apply(g: &Graph, exports: &[Export]) -> Applied {
             by_folder.entry(f).or_default().push(i);
         }
     }
-    let mut content: AHashMap<&str, &GpoContent> = AHashMap::new();
+    let gpo_domain = |i: u32| match g.node_value(i, "domain") {
+        ch_store::filter::Val::Str(d) => Some(d.trim().trim_end_matches('.').to_ascii_uppercase()),
+        _ => None,
+    };
+    // (domain, folder) -> content; a later export replaces an earlier one.
+    let mut content: AHashMap<(Option<&str>, &str), &GpoContent> = AHashMap::new();
     for e in exports {
         for (k, c) in &e.gpos {
-            content.insert(k.as_str(), c);
+            content.insert((e.domain.as_deref(), k.as_str()), c);
         }
     }
-    let mut keys: Vec<&&str> = content.keys().collect();
+    let mut keys: Vec<&(Option<&str>, &str)> = content.keys().collect();
     keys.sort();
     let mut edges: AHashSet<(u32, u32, u16)> = AHashSet::new();
     for key in keys {
-        let c = content[*key];
-        let Some(gpos) = by_folder.get(*key) else {
+        let c = content[key];
+        let (dom, folder) = *key;
+        let all = by_folder.get(folder).map(Vec::as_slice).unwrap_or_default();
+        let gpos: Vec<u32> = match dom {
+            Some(d) => all.iter().copied().filter(|&i| gpo_domain(i).as_deref() == Some(d)).collect(),
+            // No domain in the export: only a folder name used in one domain.
+            None => {
+                let mut ds: Vec<Option<String>> = all.iter().map(|&i| gpo_domain(i)).collect();
+                ds.sort();
+                ds.dedup();
+                if ds.len() == 1 { all.to_vec() } else { Vec::new() }
+            }
+        };
+        if gpos.is_empty() {
             r.gpos_unmatched += 1;
             continue;
-        };
+        }
         r.gpos_matched += 1;
         r.items_skipped += c.skipped;
         r.members_unresolved += c.unresolved;
-        for &gpo in gpos {
+        for gpo in gpos {
             if c.cpassword {
                 r.gpp_password.push(gpo);
             }
-            let domain = match g.node_value(gpo, "domain") {
-                ch_store::filter::Val::Str(d) => Some(d.to_ascii_uppercase()),
-                _ => None,
-            };
+            let domain = gpo_domain(gpo);
             let computers = affected(g, gpo);
             for (sid, kind) in &c.members {
                 let Some(m) = member(g, sid, domain.as_deref()) else {

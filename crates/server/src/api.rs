@@ -1448,6 +1448,7 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let dir: PathBuf = st.graphs_dir().join(format!("g-{stamp:015}"));
+        let writing = st.graph_write.lock();
         built.graph.write(&dir)?;
         let nodes = built.graph.node_count();
         let edges = built.graph.edge_count();
@@ -1455,6 +1456,7 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
         progress("loading", 96);
         let g = Graph::open(&dir)?;
         st.install(g, dir);
+        drop(writing);
         crate::state::warm_columns(&st);
         crate::analysis::start_analysis(&st, true);
         Ok(json!({

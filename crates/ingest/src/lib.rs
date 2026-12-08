@@ -833,7 +833,7 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         .collect();
     sized.sort_by_key(|s| std::cmp::Reverse(s.0));
     report.files = sized.len() + ldap_inputs.len() + csv_files.len() + pw_files.len() + sv_files.len();
-    report.bytes = sized.iter().map(|s| s.0).sum::<u64>() + ldap_inputs.iter().map(|i| i.len()).sum::<u64>();
+    report.bytes += sized.iter().map(|s| s.0).sum::<u64>() + ldap_inputs.iter().map(|i| i.len()).sum::<u64>();
 
     let t = Instant::now();
     let mut shared = Shared::new(opts.keep_props);

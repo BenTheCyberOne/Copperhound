@@ -192,6 +192,9 @@ pub struct AppState {
     pub view_seq: std::sync::atomic::AtomicU32,
     /// Identity risk scores ([`crate::identity`]).
     pub identity_cache: crate::identity::Cache,
+    /// Held from writing a new graph directory until it is installed, so a
+    /// retention run doesn't take it for a past graph.
+    pub graph_write: Mutex<()>,
 }
 
 /// Zone members keyed by (graph generation, zone id).
@@ -344,6 +347,7 @@ impl AppState {
             view_epoch: AtomicU64::new(0),
             view_seq: std::sync::atomic::AtomicU32::new(0),
             identity_cache: Default::default(),
+            graph_write: Mutex::new(()),
         });
         if let Some(dir) = latest_graph_dir(&st.graphs_dir()) {
             match Graph::open(&dir) {
@@ -406,11 +410,16 @@ pub fn warm_columns(st: &Arc<AppState>) {
 }
 
 fn latest_graph_dir(graphs: &Path) -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(graphs)
+    // Graph directories only (`g-<ms>`), not ones being deleted.
+    let mut dirs: Vec<(u64, PathBuf)> = std::fs::read_dir(graphs)
         .ok()?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.join("meta.json").exists())
+        .filter_map(|p| {
+            let n = p.file_name()?.to_str()?.to_string();
+            crate::history::valid_id(&n).then(|| n[2..].parse::<u64>().ok()).flatten().map(|t| (t, p))
+        })
         .collect();
     dirs.sort();
-    dirs.pop()
+    dirs.pop().map(|d| d.1)
 }

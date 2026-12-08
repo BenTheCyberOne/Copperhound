@@ -984,8 +984,6 @@ pub async fn posture(State(st): St) -> Json<Value> {
     Json(serde_json::to_value(history).unwrap_or(Value::Null))
 }
 
-/// `GET /pqc` — post-quantum readiness of the certification authorities
-/// (forest-wide; not available to environment-scoped users).
 /// `GET /tiers`: computers and enabled accounts per tier of the AD tier model
 /// (Tier Zero flag plus the Tier 1 / Tier 2 flags ingest sets).
 pub async fn tiers(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> Result<Json<Value>, ApiError> {
@@ -1026,6 +1024,8 @@ pub async fn tiers(State(st): St, axum::Extension(who): axum::Extension<crate::a
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
+/// `GET /pqc` — post-quantum readiness of the certification authorities
+/// (forest-wide; not available to environment-scoped users).
 pub async fn pqc(State(st): St) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let guard = st.graph.read_recursive();

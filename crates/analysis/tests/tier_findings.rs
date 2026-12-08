@@ -71,6 +71,9 @@ fn fixture(d: &Path, with_os: bool) {
             group(513, "DOMAIN USERS", vec![]),
             group(1301, "SERVER ADMINS", vec![1201, 1203, 1204]),
             group(1302, "WORKSTATION ADMINS", vec![1202, 1203, 1204]),
+            // Domain Users nested in an admin group: still not a Tier 2 role for everyone.
+            json!({"ObjectIdentifier": sid(1303), "Aces": [], "Properties": {"name": "WS HELPERS@TIER.LOCAL", "domainsid": D},
+                   "Members": [principal(513, "Group")]}),
         ]),
     );
     let os = |s: &str| if with_os { json!(s) } else { Value::Null };
@@ -95,7 +98,7 @@ fn fixture(d: &Path, with_os: bool) {
             // Sessions of a server admin, a cross-tier admin and a Domain Admin.
             computer(1102, "WS01", os("Windows 11 Enterprise"), vec![(1302, "Group"), (512, "Group")], vec![1201, 1203, 1205], json!([]), false),
             // Domain Users are local admins: a broad grant, not a Tier 2 role for everyone.
-            computer(1103, "WS02", os("Windows 10 Pro"), vec![(513, "Group")], vec![1206], json!([]), false),
+            computer(1103, "WS02", os("Windows 10 Pro"), vec![(513, "Group"), (1303, "Group")], vec![1206], json!([]), false),
             computer(1105, "NOOS", Value::Null, vec![(1301, "Group")], vec![], json!([]), false),
         ]),
     );
@@ -130,7 +133,7 @@ fn tiers_and_tiering_findings() {
     // Tier Zero only; Domain Users' grant doesn't make PLAIN Tier 2.
     assert_eq!(run(g, "MATCH (u:User) WHERE u.tier1 RETURN u"), ["BOTH@TIER.LOCAL", "OLDBOTH@TIER.LOCAL", "SRVADMIN@TIER.LOCAL"]);
     assert_eq!(run(g, "MATCH (u:User) WHERE u.tier2 RETURN u"), ["BOTH@TIER.LOCAL", "OLDBOTH@TIER.LOCAL", "WSADMIN@TIER.LOCAL"]);
-    assert_eq!(run(g, "MATCH (n:Group) WHERE n.tier1 OR n.tier2 RETURN n"), ["SERVER ADMINS@TIER.LOCAL", "WORKSTATION ADMINS@TIER.LOCAL"]);
+    assert_eq!(run(g, "MATCH (n:Group) WHERE n.tier1 OR n.tier2 RETURN n"), ["SERVER ADMINS@TIER.LOCAL", "WORKSTATION ADMINS@TIER.LOCAL", "WS HELPERS@TIER.LOCAL"]);
     assert_eq!(run(g, "MATCH (n) WHERE n.tier0 AND (n.tier1 OR n.tier2) RETURN n"), Vec::<String>::new());
     // RETURN reads the flags like WHERE does.
     let r = ch_query::run(g, "MATCH (c:Computer {name: 'SRV01.TIER.LOCAL'}) RETURN c.tier0, c.tier1, c.tier2", 10).unwrap();

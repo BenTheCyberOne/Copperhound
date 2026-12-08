@@ -44,6 +44,9 @@ fn names(v: &Value) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+// Holds the ingest's graph lock across a request on purpose; retention only
+// try-locks it.
+#[allow(clippy::await_holding_lock)]
 async fn retention_preview_and_run() {
     let data = std::env::temp_dir().join(format!("ch-server-retention-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
@@ -63,6 +66,9 @@ async fn retention_preview_and_run() {
         std::fs::create_dir_all(data.join("graphs").join(id)).unwrap();
         std::fs::write(data.join("graphs").join(id).join("meta.json"), "{}").unwrap();
     }
+    // A graph directory renamed for deletion but still in use then: swept.
+    std::fs::create_dir_all(data.join("graphs").join("trash-g-000000000000001")).unwrap();
+    std::fs::write(data.join("graphs").join("trash-g-000000000000001").join("meta.json"), "{}").unwrap();
     // Archives named by import time; one with an unparseable name falls back to mtime (now).
     let recent_archive = ts(10).replace(':', "-");
     for d in ["2020-01-02T03-04-05Z", &recent_archive, "manual-copy"] {
@@ -94,10 +100,18 @@ async fn retention_preview_and_run() {
 
     std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
     let (st, _) = AppState::new(data.clone(), None).unwrap();
-    let app = ch_server::router(st);
+    let app = ch_server::router(st.clone());
     let (_, v) = call(&app, "POST", "/api/v1/login", "", json!({"username": "admin", "password": "test-password"})).await;
     let a = v["token"].as_str().unwrap().to_string();
     let a = a.as_str();
+
+    // While an ingest writes and installs a graph, graphs are left alone.
+    {
+        let _writing = st.graph_write.lock();
+        let (s, v) = call(&app, "GET", "/api/v1/retention", a, Value::Null).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["would_remove"]["graphs"], json!([]));
+    }
 
     // Nothing is removed by default.
     let (s, v) = call(&app, "GET", "/api/v1/retention", a, Value::Null).await;
@@ -148,6 +162,7 @@ async fn retention_preview_and_run() {
     for (i, id) in graph_ids.iter().enumerate() {
         assert_eq!(data.join("graphs").join(id).exists(), i >= 2, "{id}");
     }
+    assert!(!data.join("graphs").join("trash-g-000000000000001").exists(), "leftover removals are swept");
     let history: Value = serde_json::from_slice(&std::fs::read(data.join("posture.json")).unwrap()).unwrap();
     let ids: Vec<&str> = history.as_array().unwrap().iter().map(|s| s["snapshot_id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["g-mid", "g-new"]);

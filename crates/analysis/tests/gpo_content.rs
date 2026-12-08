@@ -82,6 +82,11 @@ fn fixture(d: &Path) {
 }
 
 fn sysvol(d: &Path) {
+    sysvol_for(d, Some("corp.local"));
+}
+
+/// The export, with `meta.domain` set or left out.
+fn sysvol_for(d: &Path, domain: Option<&str>) {
     let groups = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <Groups clsid="{{3125E937-EB16-4b4c-9934-544FC6D24D26}}">
@@ -97,11 +102,14 @@ fn sysvol(d: &Path) {
         sid(1101)
     );
     let inf = "[Unicode]\r\nUnicode=yes\r\n[Group Membership]\r\n*S-1-5-32-544__Members = *S-1-5-11\r\n";
-    let body = json!({"meta": {"type": "copperhound-sysvol", "version": 1, "collected": "2026-11-20T00:00:00Z"}, "data": [
+    let mut body = json!({"meta": {"type": "copperhound-sysvol", "version": 1, "collected": "2026-11-20T00:00:00Z"}, "data": [
         {"gpo": WS_FOLDER, "path": "Machine/Preferences/Groups/Groups.xml", "content": groups},
         {"gpo": WS_FOLDER, "path": "Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf", "content": inf},
         {"gpo": "{99999999-0000-0000-0000-000000000000}", "path": "Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf", "content": "[Group Membership]\r\n"},
     ]});
+    if let Some(dom) = domain {
+        body["meta"]["domain"] = json!(dom);
+    }
     fs::write(d.join("sysvol.json"), body.to_string()).unwrap();
 }
 
@@ -186,5 +194,37 @@ fn gpo_changes_stay_until_their_file_goes() {
     fs::remove_file(d.join("20261101000000_ous.json")).unwrap();
     let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
     assert!(run(&b.graph, "MATCH (p)-[r:AdminTo]->(c) RETURN r").is_empty());
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The default GPOs use the same folder name in every domain: an export
+/// applies to its own domain's GPO only, and one without a domain to none of
+/// them.
+#[test]
+fn sysvol_matches_by_domain() {
+    let other = |d: &Path| {
+        write(d, "g_other.json", "gpos", json!([{"ObjectIdentifier": "0000CCCC-0000-4000-8000-000000000001",
+            "Properties": {"name": "WORKSTATION SETTINGS@OTHER.LOCAL", "domain": "OTHER.LOCAL", "domainsid": "S-1-5-21-5-5-5",
+                "gpcpath": format!("//OTHER.LOCAL/SYSVOL/OTHER.LOCAL/POLICIES/{WS_FOLDER}")}, "Aces": []}]));
+    };
+    let d = dir("domains");
+    fixture(&d);
+    other(&d);
+    sysvol(&d);
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    assert_eq!(hits(&b.graph, "gpp-passwords"), ["WORKSTATION SETTINGS"], "not OTHER.LOCAL's GPO");
+    assert_eq!(b.post.sysvol.as_ref().unwrap().gpos_matched, 1);
+    let total: u64 = fs::read_dir(&d).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum();
+    assert_eq!(b.ingest.bytes, total, "every input file counts, the SYSVOL export included");
+    let _ = fs::remove_dir_all(&d);
+
+    let d = dir("nodomain");
+    fixture(&d);
+    other(&d);
+    sysvol_for(&d, None);
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    assert!(hits(&b.graph, "gpp-passwords").is_empty());
+    let s = b.post.sysvol.as_ref().unwrap();
+    assert_eq!((s.gpos_matched, s.gpos_unmatched, s.local_group_edges), (0, 2, 0), "{s:?}");
     let _ = fs::remove_dir_all(&d);
 }

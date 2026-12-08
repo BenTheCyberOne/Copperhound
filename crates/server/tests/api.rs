@@ -1561,6 +1561,19 @@ async fn past_snapshot_queries() {
     assert_eq!((v["nodes"]["added_count"].as_u64(), v["nodes"]["removed_count"].as_u64()), (Some(1), Some(1)));
     assert!(v.get("rows").is_none());
 
+    // A past graph opened earlier picks up marks made since: marking ALICE
+    // (in both graphs) Tier Zero is not a difference between them.
+    let tq = "MATCH (u:User) WHERE u.tier0 RETURN u.name";
+    let (_, v) = call(&app, json_req("POST", "/api/v1/query/compare", Some(t), json!({"query": tq, "snapshot": first}))).await;
+    assert_eq!((v["rows"]["before"].as_u64(), v["rows"]["after"].as_u64()), (Some(0), Some(0)), "{v}");
+    let (_, v) = call(&app, json_req("POST", "/api/v1/nodes/resolve", Some(t), json!({"objectids": [format!("{d}-1101")]}))).await;
+    let alice = v[0]["id"].as_u64().unwrap_or_else(|| panic!("{v}"));
+    let (s, v) = call(&app, json_req("POST", &format!("/api/v1/nodes/{alice}/marks"), Some(t), json!({"tier0": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = call(&app, json_req("POST", "/api/v1/query/compare", Some(t), json!({"query": tq, "snapshot": first}))).await;
+    assert_eq!(v["rows"]["added"], json!([]), "{v}");
+    assert_eq!((v["rows"]["before"].as_u64(), v["rows"]["after"].as_u64()), (Some(1), Some(1)), "{v}");
+
     // Deleting a posture snapshot removes its graph.
     let (s, v) = call(&app, json_req("DELETE", &format!("/api/v1/posture/{first}"), Some(t), json!({}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");

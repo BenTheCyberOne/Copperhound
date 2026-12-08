@@ -157,10 +157,15 @@ pub fn pass(st: &AppState, r: &RetentionSettings, now: SystemTime, apply: bool) 
             }
         }
     }
-    // Past graphs.
-    for id in crate::history::expired(st, r.keep_graphs, r.history_days, now) {
-        if !apply || crate::history::remove(st, &id) {
-            rep.graphs.push(id);
+    // Past graphs; left for the next run while an ingest installs a graph.
+    if let Some(_writing) = st.graph_write.try_lock() {
+        if apply {
+            crate::history::sweep(st);
+        }
+        for id in crate::history::expired(st, r.keep_graphs, r.history_days, now) {
+            if !apply || crate::history::remove(st, &id) {
+                rep.graphs.push(id);
+            }
         }
     }
     // Archived uploads: one directory per import.

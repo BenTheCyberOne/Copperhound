@@ -11,7 +11,7 @@
 //!   don't pass their tier on to their members; their rights are a finding
 //!   already.
 
-use super::{is_broad_group, Members};
+use super::is_broad_group;
 use ch_model::{ek, flags, NodeKind};
 use ch_store::{Graph, Val};
 
@@ -58,14 +58,23 @@ pub fn tiers(g: &Graph) -> Vec<(u32, u32)> {
             }
         }
     }
-    // Members of admin groups hold the same rights.
-    let members = Members::new(g);
+    // Members of admin groups hold the same rights, but not through a broad
+    // group nested in one (every user is a member of Domain Users).
     let groups: Vec<u32> = (0..n as u32).filter(|&i| admin[i as usize] != 0 && g.kind(i) == NodeKind::Group).collect();
     for grp in groups {
         let t = admin[grp as usize];
-        for &m in members.members(grp).iter() {
-            if principal(m) {
-                admin[m as usize] |= t;
+        let mut seen: ahash::AHashSet<u32> = ahash::AHashSet::new();
+        let mut stack = vec![grp];
+        while let Some(x) = stack.pop() {
+            let (ss, ks) = g.in_edges(x);
+            for (&m, &k) in ss.iter().zip(ks) {
+                if k != ek::MEMBER_OF || m == grp || is_broad_group(g.oid(m)) || !seen.insert(m) {
+                    continue;
+                }
+                if principal(m) {
+                    admin[m as usize] |= t;
+                }
+                stack.push(m);
             }
         }
     }

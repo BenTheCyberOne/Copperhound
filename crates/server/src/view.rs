@@ -135,6 +135,8 @@ pub fn keep_mask_with(g: &ch_store::Graph, e: &crate::env::Envs, envs: &[String]
 pub fn invalidate(st: &AppState) {
     st.view_epoch.fetch_add(1, Ordering::SeqCst);
     st.views.lock().clear();
+    // Past graphs carry the operator's marks as of when they were opened.
+    st.past.clear();
 }
 
 /// Routes a scoped account may use (matched route templates, without the

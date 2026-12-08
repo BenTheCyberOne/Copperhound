@@ -394,7 +394,7 @@ impl Graph {
     /// flags and properties, the edges and sessions between kept nodes, and
     /// the same edge kind table (edge kind ids stay valid). Node ids are
     /// renumbered in order; the second value maps new ids to old ones.
-    /// Ingest provenance is not carried over.
+    /// Of the ingest provenance only the input formats are carried over.
     pub fn subgraph(&self, keep: &[bool]) -> Result<(Graph, Vec<u32>)> {
         let n = self.node_count();
         ensure!(keep.len() == n, "keep length mismatch");
@@ -443,7 +443,24 @@ impl Graph {
             node_kinds: self.meta.node_kinds.clone(),
             sessions,
         };
-        let (g, _) = Graph::build(parts)?;
+        let (mut g, _) = Graph::build(parts)?;
+        // Which input formats were collected holds for the part too (a clean
+        // password audit leaves no trace in the graph otherwise). File names
+        // and counts are the whole graph's and stay out.
+        let formats: std::collections::BTreeSet<&str> = self
+            .meta
+            .ingest
+            .as_ref()
+            .and_then(|m| m.get("sources"))
+            .and_then(|s| s.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.get("format").and_then(|f| f.as_str()))
+            .collect();
+        if !formats.is_empty() {
+            let sources: Vec<serde_json::Value> = formats.into_iter().map(|f| serde_json::json!({"format": f})).collect();
+            g.meta.ingest = Some(serde_json::json!({"sources": sources}));
+        }
         Ok((g, old))
     }
 
@@ -1105,6 +1122,13 @@ mod tests {
         assert_eq!(s.edge_kind_name(2), g.edge_kind_name(2));
         assert_eq!(s.sessions().len(), 1);
         assert_eq!((s.sessions()[0].computer, s.sessions()[0].user, s.sessions()[0].last_seen), (1, 0, 9));
+        let mut g = g;
+        g.set_ingest_meta(serde_json::json!({"merge_policy": "newest", "sources": [
+            {"format": "sharphound", "file": "a.json", "objects": 3},
+            {"format": "password-audit", "file": "p.txt", "objects": 9},
+            {"format": "sharphound", "file": "b.json", "objects": 1}]}));
+        let (s, _) = g.subgraph(&[true, false, true]).unwrap();
+        assert_eq!(s.meta().ingest, Some(serde_json::json!({"sources": [{"format": "password-audit"}, {"format": "sharphound"}]})));
         let (e, old) = g.subgraph(&[false; 3]).unwrap();
         assert_eq!((e.node_count(), old.len()), (0, 0));
         assert!(g.subgraph(&[true]).is_err());

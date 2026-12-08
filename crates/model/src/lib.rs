@@ -153,6 +153,9 @@ pub mod flags {
     pub const LM_HASH: u32 = 1 << 12;
     /// Password audit: the password is stored with reversible encryption.
     pub const REVERSIBLE_PASSWORD: u32 = 1 << 13;
+    /// A GPO whose Preferences store a password (`cpassword`, readable by
+    /// every authenticated user). See `ch_ingest::sysvol`.
+    pub const GPP_PASSWORD: u32 = 1 << 14;
 }
 
 /// Ids of the built-in edge kinds. Must match [`BUILTIN_EDGE_KINDS`] order.

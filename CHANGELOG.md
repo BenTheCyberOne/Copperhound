@@ -32,6 +32,11 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   (open findings, partly checked, no open findings, not checked). On the Posture page with a trend, in
   the full report, recorded in each posture snapshot, and at `GET /api/v1/compliance`. A finding counts
   against a control only when everything it reports falls within that control.
+- **Group Policy content**: SharpHound's `GPOChanges` (local groups set by GPOs) now become `AdminTo`,
+  `CanRDP`, `ExecuteDCOM` and `CanPSRemote` edges to the computers under the linked OU. For other collectors,
+  `scripts/Export-CopperHoundSysvol.ps1` exports SYSVOL's Restricted Groups and Preferences local groups,
+  read the same way. It also flags GPOs whose Preferences store a password (`gpppassword`) for the new
+  `gpp-passwords` finding.
 - **Past snapshots**: rebuilds keep earlier graphs (last 3 by default, `retention.keep_graphs`), and a CHQL
   query can run against one (**Graph** picker in Queries) or be compared with now: rows, objects and
   relationships added or removed since. Results open in the table by name and object id. `POST /query` takes

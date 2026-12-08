@@ -312,7 +312,8 @@ export function DataView() {
               Sysinternals AD Explorer snapshots (<code>.dat</code>), OpenGraph JSON for custom node and edge kinds from any other
               system, and logon data for sessions (<code>Export-CopperHoundLogons.ps1</code> output, Defender XDR{" "}
               <code>DeviceLogonEvents</code> as JSON or CSV), and DSInternals <code>Test-PasswordQuality</code> reports (text or
-              JSON) for weak and shared passwords.
+              JSON) for weak and shared passwords, and <code>Export-CopperHoundSysvol.ps1</code> output for Group Policy local
+              groups and stored passwords.
             </p>
             {maxBytes !== null && <p className="muted small-text">Up to {humanSize(maxBytes)} per file</p>}
             <button type="button" onClick={() => fileInput.current?.click()} {...modify}>

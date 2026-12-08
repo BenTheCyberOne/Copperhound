@@ -144,6 +144,7 @@ const MAP: &[Mapping] = &[
     ("tier2-controls-tier1", &["6.8"], &["AC-5", "AC-6"], &[]),
     ("tier-cross-admin", &["5.4", "12.8"], &["AC-5", "AC-6(5)"], &[]),
     ("tier1-logon-tier2", &["12.8"], &["AC-5", "AC-6(5)"], &[]),
+    ("gpp-passwords", &["3.3", "5.2"], &["IA-5(1)"], &[]),
     ("weak-password-privileged", &["5.2"], &["IA-5(1)"], &[]),
     ("weak-passwords", &["5.2"], &["IA-5(1)"], &[]),
     ("computer-default-password", &["5.2"], &["IA-5", "IA-5(1)"], &[]),

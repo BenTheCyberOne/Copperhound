@@ -77,6 +77,24 @@ pub struct Link {
     pub guid: Option<String>,
 }
 
+/// OU / domain `GPOChanges` (SharpHound `GPOLocalGroup`): local group
+/// members set by the GPOs linked directly to the container, and the
+/// computers under it.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct GpoChanges {
+    #[serde(rename = "LocalAdmins")]
+    pub local_admins: Vec<Ref>,
+    #[serde(rename = "RemoteDesktopUsers")]
+    pub rdp_users: Vec<Ref>,
+    #[serde(rename = "DcomUsers")]
+    pub dcom_users: Vec<Ref>,
+    #[serde(rename = "PSRemoteUsers")]
+    pub psremote_users: Vec<Ref>,
+    #[serde(rename = "AffectedComputers")]
+    pub affected: Vec<Ref>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Trust {
@@ -143,6 +161,8 @@ pub struct Record {
     pub contained_by: Option<Ref>,
     #[serde(rename = "Links")]
     pub links: Option<Vec<Link>>,
+    #[serde(rename = "GPOChanges")]
+    pub gpo_changes: Option<GpoChanges>,
     #[serde(rename = "Trusts")]
     pub trusts: Option<Vec<Trust>>,
     // ---- ADCS (enterprisecas / rootcas / ntauthstores / issuancepolicies)
@@ -635,6 +655,27 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
             .and_then(|g| em.hint(g, Some(NodeKind::Gpo)))
         {
             em.edge(gpo, me, ek::GP_LINK);
+        }
+    }
+    // Unowned: the owning record (the container) is not an endpoint, and
+    // owning them by the computer would let a newer collection of one OU drop
+    // edges a parent OU's GPOs still give. Kept until the older collection's
+    // file is removed.
+    em.unscoped();
+    if let Some(gc) = &r.gpo_changes {
+        let computers: Vec<u32> = gc.affected.iter().filter_map(|c| em.hint_str(&c.id, c.ty.as_deref().or(Some("Computer")))).collect();
+        if !computers.is_empty() {
+            for (list, kind) in [(&gc.local_admins, ek::ADMIN_TO), (&gc.rdp_users, ek::CAN_RDP), (&gc.dcom_users, ek::EXECUTE_DCOM), (&gc.psremote_users, ek::CAN_PSREMOTE)] {
+                for x in list {
+                    if let Some(x) = em.hint_str(&x.id, x.ty.as_deref()) {
+                        for &c in &computers {
+                            if c != x {
+                                em.edge(x, c, kind);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     em.scope(me, cat::TRUSTS, r.trusts.is_some());

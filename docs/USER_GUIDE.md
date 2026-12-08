@@ -66,6 +66,10 @@ time) to see posture history and change alerts at work.
   `DeviceLogonEvents` export (CSV or JSON). Click a `HasSession` edge to see when
   the session was last seen and by which source. **Admin → Server → Session max
   age** drops sessions not seen recently.
+- Group Policy content: the output of `scripts/Export-CopperHoundSysvol.ps1`, which
+  any domain user can run. It adds local admin and remote access rights that GPOs
+  grant, and finds GPOs that store passwords. SharpHound collects the local groups
+  itself. See [Group Policy content](DATA.md#group-policy-content).
 - A password audit: a DSInternals `Test-PasswordQuality` report, or the output of
   `scripts/Export-CopperHoundPasswords.ps1`. It adds weak, empty and shared
   passwords to the accounts and their findings. See [Password audit](DATA.md#password-audit).

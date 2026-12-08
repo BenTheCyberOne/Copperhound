@@ -19,6 +19,7 @@ and how several collections are merged into one graph.
 | Microsoft Defender XDR `DeviceLogonEvents` | advanced hunting export as JSON array or `.csv` | sessions; same section |
 | `copperhound-agent` | `{"meta":{"type":"copperhound-agent"},"data":[…]}` | sessions and local group members; see [Session and local-group agent](#session-and-local-group-agent) |
 | `copperhound-entra` | `{"meta":{"type":"copperhound-entra"},"data":[…]}` | Conditional Access policies and OAuth2 grants; see [Conditional Access and consent](#conditional-access-and-consent) |
+| CopperHound SYSVOL export | `{"meta":{"type":"copperhound-sysvol"},"data":[…]}` from `scripts/Export-CopperHoundSysvol.ps1` | Group Policy local groups and stored passwords; see [Group Policy content](#group-policy-content) |
 | DSInternals `Test-PasswordQuality` | the text report (`.txt`, UTF-8 or UTF-16) or the result as JSON, e.g. from `scripts/Export-CopperHoundPasswords.ps1` | weak, empty and shared passwords; see [Password audit](#password-audit) |
 
 All inputs can be given as files, directories or `.zip` archives (zips may
@@ -217,6 +218,39 @@ policy data.
 When several Entra files are loaded, the newest one decides a policy's
 targets. The collector overwrites its file each run, so deleted policies and
 revoked grants drop out at the next ingest.
+
+## Group Policy content
+
+GPOs can add accounts to every computer's local Administrators, Remote Desktop
+Users, Distributed COM Users or Remote Management Users group. CopperHound draws
+`AdminTo`, `CanRDP`, `ExecuteDCOM` and `CanPSRemote` edges for them from two
+sources:
+
+- **SharpHound** (`GPOLocalGroup`, part of its default collection): the
+  `GPOChanges` of each OU and domain. Nothing to do.
+- **SYSVOL** (for the built-in LDAP collector, LDIF or AD Explorer data, which
+  can't read it): run `scripts/Export-CopperHoundSysvol.ps1` as any domain user
+  and upload its output with the directory data. It reads Restricted Groups
+  (`GptTmpl.inf`) and Group Policy Preferences local groups (`Groups.xml`).
+
+Both follow SharpHound's rule: a GPO's settings apply to every computer under
+the OU or domain it is linked to. Block inheritance, security filtering, WMI
+filters and loopback are not evaluated, so an edge can exist where the GPO
+doesn't actually apply. From SYSVOL, preference items that are disabled,
+delete the group, or use item-level targeting are left out, and members are
+matched by SID (well-known ones like Authenticated Users too). The rebuild
+message and `post.sysvol` in the ingest report count matched GPOs, edges and
+members that matched nothing.
+
+The SYSVOL export also finds **stored passwords**: a `cpassword` in any
+Preferences file (local users, services, scheduled tasks, drive maps, data
+sources). Anyone can decrypt those (MS14-025), so the GPO gets the
+`gpppassword` flag and the `gpp-passwords` finding. CopperHound never decrypts
+or keeps the password.
+
+`GPOChanges` edges are not removed by a newer collection of the same OU (they
+don't belong to an endpoint's record); they go when the older file is removed.
+When a GPO is in several SYSVOL exports, the last one by file name wins.
 
 ## Password audit
 

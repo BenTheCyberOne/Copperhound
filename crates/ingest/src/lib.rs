@@ -37,6 +37,7 @@ pub mod pipeline;
 pub mod postprocess;
 pub mod scan;
 pub mod sharphound;
+pub mod sysvol;
 pub mod azurehound;
 
 pub use merge::SourceInfo;
@@ -181,6 +182,10 @@ pub struct IngestReport {
     /// [`build_graph`] (see [`passwords`]).
     #[serde(skip)]
     pub password_audits: Vec<passwords::Audit>,
+    /// SYSVOL exports (Group Policy content), applied by [`build_graph`]
+    /// (see [`sysvol`]).
+    #[serde(skip)]
+    pub sysvol: Vec<sysvol::Export>,
 }
 
 fn schema_names<S: serde::Serializer>(v: &[opengraph::ExtensionSchema], s: S) -> Result<S::Ok, S::Error> {
@@ -645,9 +650,14 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         let root = if p.is_dir() { p.as_path() } else { p.parent().unwrap_or(Path::new("")) };
         collect_inputs(p, root, &mut jsons, &mut zips, &mut others)?;
     }
-    // Password audits are JSON or text; keep them apart.
+    // Password audits are JSON or text, SYSVOL exports JSON; keep them apart.
     let mut pw: Vec<InFile> = Vec::new();
+    let mut sv: Vec<InFile> = Vec::new();
     jsons.retain(|f| {
+        if sysvol::sniff_file(&f.path) {
+            sv.push(InFile { path: f.path.clone(), rel: f.rel.clone() });
+            return false;
+        }
         let p = passwords::sniff_file(&f.path);
         if p {
             pw.push(InFile { path: f.path.clone(), rel: f.rel.clone() });
@@ -691,6 +701,7 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         jsons.iter().map(|f| (f.path.clone(), add_source(&mut sources, f, "json"))).collect();
     let mut csv_files: Vec<(PathBuf, u32)> = csvs.iter().map(|f| (f.path.clone(), add_source(&mut sources, f, "defender-csv"))).collect();
     let mut pw_files: Vec<(PathBuf, u32)> = pw.iter().map(|f| (f.path.clone(), add_source(&mut sources, f, passwords::FORMAT))).collect();
+    let mut sv_files: Vec<(PathBuf, u32)> = sv.iter().map(|f| (f.path.clone(), add_source(&mut sources, f, sysvol::FORMAT))).collect();
     let mut raw_files: Vec<(PathBuf, scan::InputKind, u32)> = raw
         .iter()
         .map(|(f, k)| {
@@ -718,6 +729,10 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         report.zip_entries = extracted.len();
         for (p, src) in extracted {
             match scan::detect(&p) {
+                Some(scan::InputKind::Json) if sysvol::sniff_file(&p) => {
+                    sources[src as usize].format = sysvol::FORMAT;
+                    sv_files.push((p, src))
+                }
                 Some(scan::InputKind::Json) => json_files.push((p, src)),
                 Some(scan::InputKind::Csv) => {
                     sources[src as usize].format = "defender-csv";
@@ -752,6 +767,23 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         f.1 = remap[f.1 as usize];
     }
     pw_files.sort_by_key(|f| f.1);
+    for f in sv_files.iter_mut() {
+        f.1 = remap[f.1 as usize];
+    }
+    sv_files.sort_by_key(|f| f.1);
+    for (p, src) in &sv_files {
+        match sysvol::read(p) {
+            Ok(mut e) => {
+                e.source = *src;
+                let s = &mut sources[*src as usize];
+                s.records = e.gpos.len() as u64;
+                report.bytes += fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                pw_errors.extend(e.errors.iter().map(|x| format!("{}: {x}", p.display())));
+                report.sysvol.push(e);
+            }
+            Err(e) => pw_errors.push(format!("{}: {e}", p.display())),
+        }
+    }
     // Password audits are small: read them before the temp dir goes away.
     for (p, src) in &pw_files {
         match passwords::read(p) {
@@ -800,7 +832,7 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         .map(|(p, s)| (fs::metadata(&p).map(|m| m.len()).unwrap_or(0), p, s))
         .collect();
     sized.sort_by_key(|s| std::cmp::Reverse(s.0));
-    report.files = sized.len() + ldap_inputs.len() + csv_files.len() + pw_files.len();
+    report.files = sized.len() + ldap_inputs.len() + csv_files.len() + pw_files.len() + sv_files.len();
     report.bytes = sized.iter().map(|s| s.0).sum::<u64>() + ldap_inputs.iter().map(|i| i.len()).sum::<u64>();
 
     let t = Instant::now();

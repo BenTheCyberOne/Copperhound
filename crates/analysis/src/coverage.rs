@@ -62,6 +62,11 @@ pub const SOURCES: &[Source] = &[
         label: "Password audit",
         how: "A DSInternals Test-PasswordQuality report (text or JSON) uploaded with the directory data; see docs/DATA.md.",
     },
+    Source {
+        id: "sysvol",
+        label: "Group Policy content (SYSVOL)",
+        how: "The output of scripts/Export-CopperHoundSysvol.ps1 uploaded with the directory data; see docs/DATA.md.",
+    },
     Source { id: "ntlm", label: "NTLM and SMB signing data", how: "SharpHound CE, which reads them from each computer." },
     Source { id: "entra", label: "Entra ID and Azure", how: "Collect with AzureHound." },
     Source { id: "conditional_access", label: "Conditional Access", how: "Add the tenant under Admin → Collectors → Entra." },
@@ -82,19 +87,21 @@ fn password_flag(p: &str) -> Option<u32> {
     })
 }
 
-/// Whether a password audit was among the graph's inputs (a clean audit sets
-/// no flags and draws no edges).
-pub fn password_audited(g: &Graph) -> bool {
+/// Whether an input of this source format was ingested (a clean password
+/// audit or SYSVOL export sets no flags and may draw no edges).
+pub fn has_source(g: &Graph, format: &str) -> bool {
     g.meta()
         .ingest
         .as_ref()
         .and_then(|m| m.get("sources"))
         .and_then(|s| s.as_array())
-        .is_some_and(|s| s.iter().any(|x| x.get("format").and_then(|f| f.as_str()) == Some(PASSWORD_AUDIT_FORMAT)))
+        .is_some_and(|s| s.iter().any(|x| x.get("format").and_then(|f| f.as_str()) == Some(format)))
 }
 
 /// `ch_ingest::passwords::FORMAT` (ingest is not a dependency of analysis).
 pub const PASSWORD_AUDIT_FORMAT: &str = "password-audit";
+/// `ch_ingest::sysvol::FORMAT`.
+pub const SYSVOL_FORMAT: &str = "sysvol";
 
 const LOCAL_GROUP_EDGES: &[&str] = &["AdminTo", "CanRDP", "CanPSRemote", "ExecuteDCOM"];
 const ADCS_LABELS: &[&str] = &["EnterpriseCA", "CertTemplate", "RootCA", "AIACA", "NTAuthStore", "IssuancePolicy"];
@@ -131,6 +138,7 @@ pub fn source_of(n: &Need) -> &'static str {
             "supportedencryptiontypes" => "kerberos_enc",
             "tier1" | "tier2" => "tiers",
             p if password_flag(p).is_some() => "passwords",
+            "gpppassword" => "sysvol",
             "smbsigning" | "restrictoutboundntlm" | "webclientrunning" | "ldapsigning" | "ldapsepa" => "ntlm",
             "purdue_level" | "ot_role" => "ot",
             "enforcesmfa" | "reportonly" | "strictcontrol" => "conditional_access",
@@ -157,6 +165,7 @@ impl Present<'_> {
             // Tier flags are set by ingest; graphs built before them have none.
             Need::Prop(p) if p == "tier1" || p == "tier2" => self.any_flag(if p == "tier1" { flags::TIER1 } else { flags::TIER2 }),
             Need::Prop(p) if password_flag(p).is_some() => password_flag(p).is_some_and(|f| self.any_flag(f)),
+            Need::Prop(p) if p == "gpppassword" => self.any_flag(flags::GPP_PASSWORD),
             Need::Prop(p) => self.g.columns().may_have(p),
         }
     }
@@ -177,7 +186,8 @@ impl Present<'_> {
             "template_keys" => prop("minimumkeysize"),
             "kerberos_enc" => prop("supportedencryptiontypes"),
             "tiers" => self.any_flag(flags::TIER1 | flags::TIER2),
-            "passwords" => password_audited(self.g),
+            "passwords" => has_source(self.g, PASSWORD_AUDIT_FORMAT),
+            "sysvol" => has_source(self.g, SYSVOL_FORMAT),
             "ntlm" => ["restrictoutboundntlm", "smbsigning", "webclientrunning", "ldapsigning"].iter().any(|p| prop(p)),
             "entra" => label("AZTenant") || label("AZUser"),
             "conditional_access" => label("AZConditionalAccessPolicy"),

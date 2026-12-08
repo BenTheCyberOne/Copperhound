@@ -19,6 +19,9 @@ pub struct PostReport {
     /// account, and accounts left to a newer audit of their domain.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passwords: Option<PasswordReport>,
+    /// SYSVOL exports (Group Policy content).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sysvol: Option<SysvolReport>,
     pub secs: f64,
 }
 
@@ -29,6 +32,16 @@ pub struct PasswordReport {
     pub unmatched: u64,
     pub superseded: u64,
     pub shared_password_edges: u64,
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct SysvolReport {
+    pub gpos_matched: u64,
+    pub gpos_unmatched: u64,
+    pub local_group_edges: u64,
+    pub members_unresolved: u64,
+    pub items_skipped: u64,
+    pub gpp_passwords: u64,
 }
 
 pub struct Built {
@@ -58,11 +71,30 @@ pub fn build_graph(inputs: &[PathBuf], opts: &IngestOptions) -> Result<Built> {
 pub fn build_graph_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: Progress) -> Result<Built> {
     let (parts, ingest_report) = ingest_with_progress(inputs, opts, progress)?;
     progress("building", 62);
-    let (graph, build) = Graph::build(parts)?;
+    let (mut graph, build) = Graph::build(parts)?;
     progress("post-processing", 75);
     let t = Instant::now();
     let mut post = PostReport::default();
     let mut ingest_report = ingest_report;
+    // Group Policy local groups first: the passes, Tier Zero and tiers read
+    // AdminTo.
+    let exports = std::mem::take(&mut ingest_report.sysvol);
+    if !exports.is_empty() {
+        let a = crate::sysvol::apply(&graph, &exports);
+        for &id in &a.gpp_password {
+            graph.set_flag(id, crate::sysvol::FLAG, true);
+        }
+        post.passes.push(("sysvol".into(), a.edges.len() as u64));
+        post.sysvol = Some(SysvolReport {
+            gpos_matched: a.gpos_matched,
+            gpos_unmatched: a.gpos_unmatched,
+            local_group_edges: a.edges.len() as u64,
+            members_unresolved: a.members_unresolved,
+            items_skipped: a.items_skipped,
+            gpp_passwords: a.gpp_password.len() as u64,
+        });
+        graph = graph.with_extra_edges(a.edges)?;
+    }
     let mut extra = Vec::new();
     let pass_opts = crate::postprocess::PassOptions { esc15_unpatched_cas: opts.esc15_unpatched_cas };
     for (name, pass) in crate::postprocess::PASSES {

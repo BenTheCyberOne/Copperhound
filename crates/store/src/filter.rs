@@ -407,6 +407,7 @@ pub fn flag_key(key_lower: &str) -> Option<u32> {
         "emptypassword" => flags::EMPTY_PASSWORD,
         "lmhash" => flags::LM_HASH,
         "reversiblepassword" => flags::REVERSIBLE_PASSWORD,
+        "gpppassword" => flags::GPP_PASSWORD,
         _ => return None,
     })
 }

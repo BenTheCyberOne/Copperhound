@@ -605,6 +605,7 @@ pub async fn node(State(st): St, axum::Extension(who): axum::Extension<crate::au
             (flags::EMPTY_PASSWORD, "emptypassword"),
             (flags::LM_HASH, "lmhash"),
             (flags::REVERSIBLE_PASSWORD, "reversiblepassword"),
+            (flags::GPP_PASSWORD, "gpppassword"),
         ]
         .into_iter()
         .filter(|(b, _)| f & b != 0)
@@ -1465,6 +1466,7 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
             "sources": built.ingest.sources.len(),
             "extension_schemas": schema_notes,
             "passwords": built.post.passwords,
+            "sysvol": built.post.sysvol,
             "seconds": t.elapsed().as_secs_f64(),
         }))
     })();
@@ -1480,6 +1482,10 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
                 if let Some(pw) = rep["passwords"].as_object() {
                     let c = |k: &str| thousands(pw.get(k).and_then(Value::as_u64).unwrap_or(0));
                     j.message += &format!("; password audit: {} accounts matched, {} names not matched", c("accounts"), c("unmatched"));
+                }
+                if let Some(sv) = rep["sysvol"].as_object() {
+                    let c = |k: &str| thousands(sv.get(k).and_then(Value::as_u64).unwrap_or(0));
+                    j.message += &format!("; Group Policy: {} GPOs matched, {} local group edges", c("gpos_matched"), c("local_group_edges"));
                 }
                 j.report = Some(rep);
             }

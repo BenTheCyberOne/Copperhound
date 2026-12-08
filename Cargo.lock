@@ -457,6 +457,7 @@ dependencies = [
  "memmap2",
  "parking_lot",
  "rayon",
+ "roxmltree",
  "serde",
  "serde_json",
  "zip",

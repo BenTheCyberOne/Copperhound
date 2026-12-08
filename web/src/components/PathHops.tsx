@@ -1,23 +1,9 @@
-import type { GraphResult, Hop, Node, NodeId } from "../api/types";
+import type { Hop, Node, NodeId } from "../api/types";
 import { useApp } from "../state/AppContext";
 import { EdgeKindToggle } from "./EdgeHelp";
 import { KindBadge } from "./KindBadge";
 
-/**
- * Hops of path `i` of a result: `hops` (POST /path) or `path_hops` (queries), falling
- * back to matching `paths` against `edges` for servers that predate v1.1.
- */
-export function hopsOf(result: GraphResult, i = 0): Hop[] {
-  if (i === 0 && result.hops) return result.hops;
-  const explicit = result.path_hops?.[i];
-  if (explicit) return explicit;
-  const path = result.paths?.[i] ?? [];
-  return path.slice(1).flatMap((dst, j) => {
-    const src = path[j]!;
-    const e = result.edges.find((x) => x.src === src && x.dst === dst);
-    return e ? [e] : [{ src, dst, kind: "?" }];
-  });
-}
+export { hopsOf } from "../graph/hops";
 
 /** Textual hop list: node → kind → node … */
 export function PathHops({ hops, nodes, costs }: { hops: Hop[]; nodes: Node[]; costs?: number[] }) {

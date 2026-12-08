@@ -182,9 +182,11 @@ other `r.*` are `null`. A variable-length `r` is a list of relationships.
 | Lists | `size`, `head`, `last`, `tail`, `reverse`, `range`, `isEmpty`, `[x IN l WHERE … \| …]`, `l[i]`, `l[a..b]`, `any/all/none/single(x IN l WHERE …)` |
 | Graph | `id`, `elementId`, `labels`, `type`, `nodes`, `relationships`/`rels`, `startNode`, `endNode`, `length`, `keys`, `properties`, `exists(n.prop)`, `exists((a)-->(b))`, `size((a)-->(b))` (match count), `cost(p)` / `cost(p, 'stealth')` (path or relationship-list cost; default profile `effort`) |
 | Numbers | `abs`, `round`, `floor`, `ceil`, `sqrt`, `sign` |
-| Time | `datetime().epochseconds` / `.epochmillis`, `timestamp()`, `now()`, `days_ago(n)` (epoch seconds `n` days ago) |
+| Time | `datetime().epochseconds` / `.epochmillis`, `timestamp()`, `now()`, `days_ago(n)` (epoch seconds `n` days ago), `os_end_of_support(os[, version])` (epoch seconds when Microsoft support for that Windows version and edition ends; `null` for other systems or when the build is unknown) |
 
-`CASE WHEN … THEN … ELSE … END` and `CASE x WHEN v THEN … END` are supported.
+`CASE WHEN … THEN … ELSE … END` and `CASE x WHEN v THEN … END` are supported. `EXISTS { … }`, `COUNT { … }` and
+`COLLECT { … }` subqueries are not: the error suggests `exists((a)-->(b))` or `size((a)-->(b))`. An unknown
+label is a semantic error (`400`), not a syntax error.
 
 ## Results
 

@@ -2,8 +2,9 @@
 //! `n.tier2` in CHQL), next to Tier Zero.
 //!
 //! * **Computers** (enabled, not Tier Zero): a server operating system is
-//!   Tier 1, any other known operating system Tier 2. No operating system,
-//!   no tier.
+//!   Tier 1, and so is Linux / Unix (almost always servers when joined to
+//!   AD); Windows client and macOS are Tier 2. No or an unrecognised
+//!   operating system, no tier.
 //! * **Users and groups** (not Tier Zero): the tiers of the computers they
 //!   are local administrators of (`AdminTo`), directly or through nested
 //!   groups. An account can hold both: that is a tiering violation of its own.
@@ -17,13 +18,18 @@ use ch_store::{Graph, Val};
 
 /// Tier of a computer from its operating system.
 fn computer_tier(os: &str) -> Option<u32> {
-    let os = os.trim();
+    let os = os.trim().to_ascii_lowercase();
+    const UNIX: &[&str] = &[
+        "linux", "ubuntu", "debian", "red hat", "rhel", "centos", "rocky", "alma", "suse", "fedora", "oracle", "amazon", "unix", "bsd", "solaris", "aix",
+    ];
     if os.is_empty() {
         None
-    } else if os.to_ascii_lowercase().contains("server") {
+    } else if os.contains("server") || UNIX.iter().any(|u| os.contains(u)) {
         Some(flags::TIER1)
-    } else {
+    } else if os.contains("windows") || os.contains("mac") {
         Some(flags::TIER2)
+    } else {
+        None
     }
 }
 
@@ -95,7 +101,10 @@ mod tests {
         assert_eq!(computer_tier("Windows Server 2022 Datacenter"), Some(flags::TIER1));
         assert_eq!(computer_tier("WINDOWS SERVER 2016 STANDARD"), Some(flags::TIER1));
         assert_eq!(computer_tier("Windows 11 Enterprise"), Some(flags::TIER2));
-        assert_eq!(computer_tier("Ubuntu 24.04"), Some(flags::TIER2));
+        assert_eq!(computer_tier("Ubuntu 24.04"), Some(flags::TIER1));
+        assert_eq!(computer_tier("Red Hat Enterprise Linux 9.4"), Some(flags::TIER1));
+        assert_eq!(computer_tier("macOS 14.5"), Some(flags::TIER2));
+        assert_eq!(computer_tier("OnTap"), None);
         assert_eq!(computer_tier("  "), None);
     }
 }

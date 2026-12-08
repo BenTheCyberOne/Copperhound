@@ -2,7 +2,7 @@
 // React subscribes through useSyncExternalStore on `version`.
 
 import { MultiDirectedGraph } from "graphology";
-import type { Edge, GraphResult, Node, NodeId } from "../api/types";
+import type { Edge, GraphResult, Hop, Node, NodeId } from "../api/types";
 import { NODE_CAP_DEFAULT } from "../settings/settings";
 import { kindColor } from "./kinds";
 
@@ -41,6 +41,35 @@ function nodeSize(n: Node): number {
 
 type Listener = () => void;
 
+/** Options of a fit request. */
+export interface FitOptions {
+  /** Skip the fit when the user has zoomed or panned since the last one. */
+  soft?: boolean;
+}
+
+/** The most recent path drawn on the canvas, for the hop-list export. */
+export interface CanvasPath {
+  /** One hop list per path. */
+  paths: Hop[][];
+  nodes: Node[];
+}
+
+/**
+ * Stable pseudo-random number in [0, 1) for a string (FNV-1a), so the same
+ * objects always start from the same positions and layouts are repeatable.
+ */
+export function seeded(key: string, salt = 0): number {
+  let h = 0x811c9dc5 ^ salt;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 13;
+  h = Math.imul(h, 0x5bd1e995);
+  h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
+}
+
 export class GraphStore {
   readonly graph: CanvasGraph = new MultiDirectedGraph<NodeAttrs, EdgeAttrs>();
   /** Edges/nodes of the most recent path result, drawn highlighted. */
@@ -53,7 +82,10 @@ export class GraphStore {
   generation: number | null = null;
   private versionNo = 0;
   private listeners = new Set<Listener>();
-  private fitListeners = new Set<Listener>();
+  /** Hops of the last path result (null when the canvas holds none). */
+  path: CanvasPath | null = null;
+  private fitListeners = new Set<(opts: FitOptions) => void>();
+  private layoutListeners = new Set<Listener>();
   private focusListeners = new Set<(key: string) => void>();
 
   subscribe = (l: Listener): (() => void) => {
@@ -67,12 +99,21 @@ export class GraphStore {
     this.listeners.forEach((l) => l());
   }
 
-  onFitRequest(l: Listener): () => void {
+  onFitRequest(l: (opts: FitOptions) => void): () => void {
     this.fitListeners.add(l);
     return () => this.fitListeners.delete(l);
   }
-  requestFit(): void {
-    this.fitListeners.forEach((l) => l());
+  requestFit(opts: FitOptions = {}): void {
+    this.fitListeners.forEach((l) => l(opts));
+  }
+
+  /** A layout started moving nodes (the renderer follows them until the fit at its end). */
+  onLayoutStart(l: Listener): () => void {
+    this.layoutListeners.add(l);
+    return () => this.layoutListeners.delete(l);
+  }
+  layoutStarted(): void {
+    this.layoutListeners.forEach((l) => l());
   }
 
   onFocusRequest(l: (key: string) => void): () => void {
@@ -94,6 +135,7 @@ export class GraphStore {
     if (replace) {
       g.clear();
       this.highlight = { nodes: new Set(), edges: new Set() };
+      this.path = null;
     }
     const added: string[] = [];
     let dropped = 0;
@@ -108,8 +150,8 @@ export class GraphStore {
         dropped++;
         continue;
       }
-      const angle = Math.random() * Math.PI * 2;
-      const r = 20 + Math.random() * 40;
+      const angle = seeded(k) * Math.PI * 2;
+      const r = 20 + seeded(k, 1) * 40;
       g.addNode(k, {
         x: center.x + Math.cos(angle) * r,
         y: center.y + Math.sin(angle) * r,
@@ -140,7 +182,7 @@ export class GraphStore {
       const anchor = this.graph.neighbors(k).find((n) => !fresh.has(n));
       if (!anchor) continue;
       const a = this.graph.getNodeAttributes(anchor);
-      const angle = Math.random() * Math.PI * 2;
+      const angle = seeded(k, 2) * Math.PI * 2;
       this.graph.mergeNodeAttributes(k, { x: a.x + Math.cos(angle) * 15, y: a.y + Math.sin(angle) * 15 });
     }
   }
@@ -188,6 +230,7 @@ export class GraphStore {
     if (!this.graph.hasNode(k)) return;
     this.graph.dropNode(k);
     this.highlight.nodes.delete(k);
+    if (this.path?.nodes.some((n) => n.id === id)) this.path = null;
     this.emit();
   }
 
@@ -201,6 +244,7 @@ export class GraphStore {
   clear(): void {
     this.graph.clear();
     this.highlight = { nodes: new Set(), edges: new Set() };
+    this.path = null;
     this.capDropped = 0;
     this.generation = null;
     this.emit();

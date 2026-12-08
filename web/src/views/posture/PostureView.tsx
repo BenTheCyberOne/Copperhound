@@ -69,8 +69,16 @@ export function PostureView({ route }: { route: Route }) {
       </header>
       <StatusView state={state} what="posture history" />
       {state.data && snaps.length === 0 && <EmptyState title="No snapshots yet">Ingest data to record the first snapshot.</EmptyState>}
+      {snaps.length === 1 && (
+        <p className="notice-card card small-text" role="status">
+          <strong>Trends appear after the next ingest.</strong> There is one snapshot so far: {pctText(snaps[0]!.exposure_percent)} of{" "}
+          {fmt.format(snaps[0]!.total_principals)} principals can reach Tier Zero, with {SEVERITIES.map((sev) => `${snaps[0]!.findings[sev]} ${SEVERITY_LABEL[sev].toLowerCase()}`).join(", ")}{" "}
+          findings.
+        </p>
+      )}
       {snaps.length > 0 && (
         <>
+          {snaps.length >= 2 && (
           <div className="chart-grid">
             <section className="card">
               <TimeChart
@@ -104,7 +112,7 @@ export function PostureView({ route }: { route: Route }) {
             <section className="card span-2">
               <TimeChart
                 title="Findings by severity"
-                mode="stacked"
+                mode="line"
                 xLabels={labels}
                 series={SEVERITIES.map((sev) => ({
                   key: sev,
@@ -115,6 +123,7 @@ export function PostureView({ route }: { route: Route }) {
               />
             </section>
           </div>
+          )}
 
           <section className="card">
             <div className="section-head">

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { Source, SourcesResponse } from "../api/types";
 import { MergeHelp } from "../components/MergeHelp";
 import { when } from "../util/format";
-import { collectedSourceHelp, collectedSourceLabel, MERGE_POLICY_HELP, sourceWarnings } from "../util/sources";
+import { collectedSourceHelp, collectedSourceLabel, MERGE_POLICY_HELP, sourceWarnings, LOGON_FORMATS } from "../util/sources";
 
 const fmt = new Intl.NumberFormat();
 const FILTER_FROM = 8;
@@ -57,8 +57,16 @@ export function SourceRow({ s, all }: { s: Source; all: Source[] }) {
           {s.collected_at_source === "whenchanged" && " (lower bound)"}
         </div>
       </td>
-      <td className="num">{fmt.format(s.objects)}</td>
-      <td className="num">{fmt.format(s.edges)}</td>
+      {LOGON_FORMATS.has(s.format) ? (
+        <td className="num" colSpan={2} title="Logon records become HasSession edges (computer → user) when they match objects of the graph">
+          {fmt.format(s.records)} logon records <div className="muted small-text">→ HasSession edges</div>
+        </td>
+      ) : (
+        <>
+          <td className="num">{fmt.format(s.objects)}</td>
+          <td className="num">{fmt.format(s.edges)}</td>
+        </>
+      )}
       <td className="num">
         <Superseded objects={s.superseded_objects} edges={s.superseded_edges} />
       </td>
@@ -104,7 +112,7 @@ export function SourcesSection({ data }: { data: SourcesResponse | null }) {
         <p className="muted small-text">This server does not report sources.</p>
       ) : data.merge_policy === null ? (
         <p className="muted small-text">
-          The loaded graph was built before source tracking existed (or no graph is loaded). Rebuild the graph to see where each
+          The loaded graph was built by a version without source tracking. Rebuild the graph to see where each
           object came from.
         </p>
       ) : (
@@ -137,7 +145,7 @@ export function SourcesSection({ data }: { data: SourcesResponse | null }) {
             <p className="notice warn">
               <span>
                 {totals.warned} source{totals.warned === 1 ? " has" : "s have"} no reliable collection time. Undated files are merged as a
-                plain union; prefix the file name with <code>YYYYMMDDHHMMSS_</code> (UTC) and rebuild to order them.
+                plain union; prefix the file name with <code>YYYYMMDD_</code> or <code>YYYYMMDDHHMMSS_</code> (UTC) and rebuild to order them.
               </span>
             </p>
           )}

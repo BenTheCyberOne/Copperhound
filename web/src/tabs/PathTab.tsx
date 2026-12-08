@@ -4,8 +4,29 @@ import type { CostProfile, GraphResult, Node } from "../api/types";
 import { CategoryChecklist } from "../components/CategoryChecklist";
 import { NodePicker } from "../components/NodePicker";
 import { hopsOf, PathHops } from "../components/PathHops";
+import { allHops, downloadPathCsv } from "../graph/hops";
 import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
+import { GLOSSARY } from "../util/glossary";
+
+/** Name without its "@DOMAIN" / ".domain" part. */
+const baseName = (n: Node) => {
+  const at = n.name.lastIndexOf("@");
+  const dot = n.name.indexOf(".");
+  return at > 0 ? n.name.slice(0, at) : dot > 0 ? n.name.slice(0, dot) : n.name;
+};
+
+/** Objects among `ends` that share their name with an object of another domain or tenant. */
+async function namesakes(ends: Node[]): Promise<Node[]> {
+  const out: Node[] = [];
+  for (const n of ends) {
+    const base = baseName(n);
+    if (base.length < 2 || base === n.name) continue;
+    const hits = await api.search(base, 20, n.kind).catch(() => []);
+    if (hits.some((h) => h.id !== n.id && baseName(h).toLowerCase() === base.toLowerCase())) out.push(n);
+  }
+  return out;
+}
 
 export function PathTab() {
   const { pathFrom, pathTo, setPathFrom, setPathTo, loadResult, track, pathRequest } = useApp();
@@ -27,7 +48,7 @@ export function PathTab() {
   const useNetwork = network && hasConduits && mode === "hops";
   const [exclude, setExclude] = useState<Set<string>>(new Set());
   const [result, setResult] = useState<GraphResult | null>(null);
-  const [status, setStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const [status, setStatus] = useState<{ text: string; error: boolean; hint?: string } | null>(null);
   const [running, setRunning] = useState(false);
 
   const items = useMemo(
@@ -62,7 +83,17 @@ export function PathTab() {
       const hops = hopsOf(res);
       if (hops.length === 0) {
         setResult(null);
-        setStatus({ text: net ? "No path the network conduits allow." : "No path found.", error: false });
+        const text = net ? "No path the network conduits allow." : "No path found.";
+        setStatus({ text, error: false });
+        // Same-named objects in other domains are the usual reason for a surprising "no path".
+        const same = await namesakes(tier0 || !to ? [from] : [from, to]);
+        const hint =
+          same.length > 0
+            ? `Check you picked the right object: ${same.map((n) => n.name).join(" and ")} share${same.length === 1 ? "s" : ""} ${same.length === 1 ? "its" : "their"} name with objects in other domains.`
+            : exclude.size > 0 || Number(sessionDays) > 0 || net
+              ? "Excluded edge kinds, the session age or the network filter may hide the path; try without them."
+              : "Only attack (traversable) relationships count. Try the other direction, or “Any Tier Zero object” as the target.";
+        setStatus({ text, error: false, hint });
         return;
       }
       setResult(res);
@@ -113,7 +144,7 @@ export function PathTab() {
       <NodePicker label="Path start" value={pathFrom} onSelect={setPathFrom} onClear={() => setPathFrom(null)} />
 
       <div className="field-label">To</div>
-      <label className="toggle">
+      <label className="toggle" title={GLOSSARY.tier0}>
         <input type="checkbox" checked={toTier0} onChange={(e) => setToTier0(e.target.checked)} />
         Any Tier Zero object
       </label>
@@ -163,7 +194,7 @@ export function PathTab() {
         <summary>
           Excluded edge kinds {exclude.size > 0 && <span className="tag">{exclude.size}</span>}
         </summary>
-        <label className="toggle">
+        <label className="toggle" title={GLOSSARY.traversable}>
           <input type="checkbox" checked={allEdges} onChange={(e) => setAllEdges(e.target.checked)} />
           Include non-traversable edge kinds
         </label>
@@ -189,7 +220,13 @@ export function PathTab() {
       </div>
 
       {status && <p className={status.error ? "error" : "muted"}>{status.text}</p>}
+      {status?.hint && <p className="small-text path-hint">{status.hint}</p>}
       {result && <PathHops hops={hopsOf(result)} nodes={result.nodes} costs={result.cost?.hop_costs} />}
+      {result && (
+        <button type="button" className="small path-export" onClick={() => downloadPathCsv(allHops(result), result.nodes)} title="One row per step: path, step, source, edge, target">
+          Export hops (CSV)
+        </button>
+      )}
     </form>
   );
 }

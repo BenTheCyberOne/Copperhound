@@ -8,8 +8,8 @@ export function RemediationView() {
         <div>
           <h1>Remediation</h1>
           <p className="muted">
-            Try fixes before making them: simulate removing edges, edge kinds or objects, or let the planner pick the fixes
-            that cut the most attack paths.
+            Try fixes before making them: put edges, edge kinds or objects on the fix list and simulate removing them, or let
+            the planner pick the fixes that cut the most attack paths.
           </p>
         </div>
       </header>

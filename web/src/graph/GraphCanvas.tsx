@@ -6,6 +6,7 @@ import { EdgeHelpView } from "../components/EdgeHelp";
 import { KindBadge } from "../components/KindBadge";
 import { SessionInfo } from "../components/SessionInfo";
 import { useNodeActions, type NodeAction } from "../components/useNodeActions";
+import { edgeLabelsShown, EDGE_LABELS_AUTO_MAX } from "../settings/settings";
 import { useSettings } from "../settings/SettingsContext";
 import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
@@ -14,12 +15,22 @@ import { useFixList } from "../state/FixListContext";
 import { useZones } from "../state/ZonesContext";
 import { downloadCanvas, parseCanvasFile, positionsOf, resolveCanvasFile } from "./canvasFile";
 import { ContextMenu } from "./ContextMenu";
+import { downloadPathCsv } from "./hops";
 import { stopForceLayout } from "./layout";
 import { Legend } from "./Legend";
-import { createRenderer, exportPng, labelAwareBBox, readThemeColors, sigmaSettingsFor, type ViewState } from "./renderer";
+import { createRenderer, exportPng, fitCameraState, labelAwareBBox, readThemeColors, sigmaSettingsFor, type ViewState } from "./renderer";
 import type { EdgeAttrs, NodeAttrs } from "./store";
 
-type MenuState = { type: "node" | "edge"; id: string; x: number; y: number };
+type MenuState = { type: "node" | "edge" | "export"; id: string; x: number; y: number };
+
+/** Width of the open legend (bottom left) that a fitted graph should keep clear of. */
+function legendInset(container: HTMLElement): number {
+  const legend = container.parentElement?.querySelector<HTMLElement>(".legend");
+  if (!legend || !legend.querySelector(".legend-body")) return 0;
+  // Only worth avoiding when it covers a real share of the canvas height.
+  if (legend.offsetHeight < container.clientHeight * 0.25) return 0;
+  return legend.offsetLeft + legend.offsetWidth;
+}
 
 function NodeMenu({ node, x, y, onClose }: { node: Node; x: number; y: number; onClose: () => void }) {
   const actions = useNodeActions(node, { includeRemove: true });
@@ -71,7 +82,7 @@ function EdgePanel({ edgeKey, onClose }: { edgeKey: string; onClose: () => void 
               className="small"
               onClick={() => {
                 const added = fixList.addEdges([{ src, dst, kind }]);
-                notify(added > 0 ? `Added ${kind} edge to the fix list (Remediation view).` : "That edge is already in the fix list.");
+                notify(added > 0 ? `Added ${kind} edge to the fix list (Remediation).` : "That edge is already in the fix list.");
               }}
             >
               Add to fix list
@@ -100,8 +111,8 @@ export function GraphCanvas({
   tableOpen: boolean;
   onToggleTable: (open: boolean) => void;
 }) {
-  const { store, selectedId, select, replaceMode, setReplaceMode, relayout, openSettings, stale, reloadCanvas, notify } = useApp();
-  const { settings, theme } = useSettings();
+  const { store, selectedId, select, addToCanvas, setAddToCanvas, relayout, openSettings, stale, reloadCanvas, notify } = useApp();
+  const { settings, theme, update } = useSettings();
   const { isTraversable, generation, kindStylesVersion, health } = useCatalog();
   useEffect(() => {
     if (kindStylesVersion > 0) store.recolor();
@@ -178,6 +189,8 @@ export function GraphCanvas({
     sigma.on("clickEdge", ({ edge }) => {
       setEdgePanel(edge);
       setMenu(null);
+      // The panel shows the same and more; the tooltip would sit on top of it.
+      setTooltip(null);
     });
     sigma.on("clickStage", () => setMenu(null));
     sigma.on("enterNode", ({ node }) => {
@@ -237,40 +250,104 @@ export function GraphCanvas({
 
     const preventNative = (e: MouseEvent) => e.preventDefault();
     container.addEventListener("contextmenu", preventNative);
-    // The bottom dock resizes the canvas without a window resize event.
-    const resizeObs = new ResizeObserver(() => {
-      if (container.clientWidth > 0 && container.clientHeight > 0) sigma.refresh();
-    });
-    resizeObs.observe(container);
 
-    const offFit = store.onFitRequest(() => {
+    // Whether the user zoomed or panned since the last fit: if so, resizes and
+    // soft fit requests keep their view instead of reframing the graph.
+    let userMoved = false;
+    let panning = false;
+    sigma.on("downStage", () => {
+      panning = true;
+    });
+    const onWheel = () => {
+      userMoved = true;
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (panning && e.buttons !== 0) userMoved = true;
+    };
+    const onPointerUp = () => {
+      panning = false;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length > 1) userMoved = true;
+    };
+    container.addEventListener("wheel", onWheel, { passive: true });
+    container.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    container.addEventListener("touchmove", onTouchMove, { passive: true });
+
+    const fit = (animate: boolean) => {
+      if (container.clientWidth === 0 || container.clientHeight === 0) return;
       // Full refresh recomputes the graph extent (partial refreshes after
       // per-node position updates do not), so the reset frames everything,
       // including the labels beside the right-most nodes.
       const bbox = labelAwareBBox(sigma);
       if (bbox) sigma.setCustomBBox(bbox);
       sigma.refresh();
-      sigma.getCamera().animatedReset({ duration: 400 });
+      const target = fitCameraState(sigma, legendInset(container));
+      userMoved = false;
+      const cam = sigma.getCamera();
+      if (animate) void cam.animate(target, { duration: 400 });
+      else cam.setState(target);
+    };
+
+    // The details drawer, the bottom dock and the window all resize the canvas:
+    // keep the graph framed unless the user has moved the view themselves.
+    let size = { w: container.clientWidth, h: container.clientHeight };
+    let frame = 0;
+    const resizeObs = new ResizeObserver(() => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        if (w === 0 || h === 0 || (w === size.w && h === size.h)) return;
+        size = { w, h };
+        sigma.resize();
+        if (!userMoved && store.graph.order > 0) fit(false);
+        else sigma.refresh();
+      });
+    });
+    resizeObs.observe(container);
+
+    const offFit = store.onFitRequest(({ soft }) => {
+      if (soft && userMoved) return;
+      fit(true);
     });
 
-    // Centre the camera on a node (canvas table double-click).
+    // While a layout moves nodes, let sigma frame the moving graph (the custom box
+    // would leave it off screen); the fit at the end of the layout frames it again.
+    const offLayout = store.onLayoutStart(() => {
+      sigma.setCustomBBox(null);
+      if (!userMoved) sigma.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 });
+    });
+
+    // Centre the camera on a node (canvas table double-click, search pick).
     const offFocus = store.onFocusRequest((key) => {
       const d = sigma.getNodeDisplayData(key);
       if (!d) return;
       const cam = sigma.getCamera();
+      userMoved = true;
       void cam.animate({ x: d.x, y: d.y, ratio: Math.min(cam.ratio, 0.6) }, { duration: 400 });
     });
 
     return () => {
       offFit();
+      offLayout();
       offFocus();
+      window.cancelAnimationFrame(frame);
       resizeObs.disconnect();
+      container.removeEventListener("wheel", onWheel);
+      container.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      container.removeEventListener("touchmove", onTouchMove);
       container.removeEventListener("contextmenu", preventNative);
       stopForceLayout();
       sigma.kill();
       sigmaRef.current = null;
     };
   }, [store]);
+
+  // Edge labels in "auto" mode follow the canvas size.
+  const edgeLabelsOn = edgeLabelsShown(settings.edgeLabels, g.size);
 
   // Push theme / settings / catalog changes into the renderer.
   useEffect(() => {
@@ -279,9 +356,9 @@ export function GraphCanvas({
     view.current.isTraversable = isTraversable;
     const sigma = sigmaRef.current;
     if (!sigma) return;
-    sigma.setSettings(sigmaSettingsFor(view.current));
+    sigma.setSettings(sigmaSettingsFor(view.current, store.graph.size));
     sigma.refresh();
-  }, [theme, settings, isTraversable]);
+  }, [theme, settings, isTraversable, edgeLabelsOn, store]);
 
   // Zone rings: first zone (in list order) the node belongs to whose ring is enabled.
   useEffect(() => {
@@ -338,7 +415,7 @@ export function GraphCanvas({
         label: "Add edge to fix list",
         run: () => {
           const added = fixList.addEdges([{ src, dst, kind }]);
-          notify(added > 0 ? `Added ${kind} edge to the fix list (Remediation view).` : "That edge is already in the fix list.");
+          notify(added > 0 ? `Added ${kind} edge to the fix list (Remediation).` : "That edge is already in the fix list.");
         },
       },
       { id: "src", label: `Select ${src.name}`, separatorBefore: true, run: () => select(src.id) },
@@ -347,6 +424,36 @@ export function GraphCanvas({
     ];
   };
   const menuEdge = menu?.type === "edge" && g.hasEdge(menu.id) ? menu.id : null;
+  const path = store.path;
+  const exportActions: NodeAction[] = [
+    {
+      id: "png",
+      label: "Image (PNG)",
+      run: () => sigmaRef.current && exportPng(sigmaRef.current, view.current.colors.background),
+    },
+    {
+      id: "json",
+      label: "Canvas (JSON)",
+      title: "Objects, relationships and positions; load it again with Import",
+      run: () => downloadCanvas(store),
+    },
+    {
+      id: "path",
+      label: path && path.paths.length > 1 ? `Path hops (CSV, ${path.paths.length} paths)` : "Path hops (CSV)",
+      title: path ? "One row per step: path, step, source, edge, target" : "Draw a path first (Path tab or a path query)",
+      disabled: !path,
+      run: () => path && downloadPathCsv(path.paths, path.nodes),
+    },
+  ];
+  const toggleEdgeLabels = () => {
+    if (edgeLabelsOn) update({ edgeLabels: "off" });
+    // Back to automatic when that shows them; otherwise always on.
+    else update({ edgeLabels: g.size > 0 && g.size <= EDGE_LABELS_AUTO_MAX ? "auto" : "on" });
+  };
+  const edgeLabelsTitle =
+    settings.edgeLabels === "auto"
+      ? `Edge labels: automatic (shown for up to ${EDGE_LABELS_AUTO_MAX} edges). Click to turn ${edgeLabelsOn ? "off" : "on"}.`
+      : `Edge labels: ${settings.edgeLabels}. Click to turn ${edgeLabelsOn ? "off" : "on"}.`;
   const panelEdge = edgePanel !== null && g.hasEdge(edgePanel) ? edgePanel : null;
   const empty = g.order === 0;
   const hiddenCount = g.reduceNodes((n, _, a) => n + (settings.hiddenNodeKinds.includes(a.node.kind) ? 1 : 0), 0);
@@ -356,7 +463,7 @@ export function GraphCanvas({
   return (
     <div className="canvas-wrap">
       <div className="canvas-toolbar" role="toolbar" aria-label="Canvas">
-        <button type="button" onClick={runRelayout} disabled={empty || layingOut} title="Apply the layout chosen in Settings → Layout">
+        <button type="button" onClick={runRelayout} disabled={empty || layingOut} title="Apply the layout chosen in Preferences → Layout">
           {layingOut ? "Laying out…" : "Re-layout"}
         </button>
         <button type="button" onClick={() => store.requestFit()} disabled={empty} title="Fit graph to view">
@@ -367,13 +474,16 @@ export function GraphCanvas({
         </button>
         <button
           type="button"
-          onClick={() => sigmaRef.current && exportPng(sigmaRef.current, view.current.colors.background)}
           disabled={empty}
+          aria-haspopup="menu"
+          aria-expanded={menu?.type === "export"}
+          title="Save the canvas as an image or JSON, or the current path as a hop list"
+          onClick={(e) => {
+            const b = e.currentTarget;
+            setMenu(menu?.type === "export" ? null : { type: "export", id: "", x: b.offsetLeft + 10, y: b.offsetTop + b.offsetHeight + 14 });
+          }}
         >
-          <span className="tb-long">Export </span>PNG
-        </button>
-        <button type="button" onClick={() => downloadCanvas(store)} disabled={empty} title="Save the canvas (objects, relationships and positions) as JSON">
-          <span className="tb-long">Export </span>JSON
+          Export ▾
         </button>
         <button type="button" onClick={() => importInput.current?.click()} title="Load a canvas saved with Export JSON (re-resolved against the current graph)">
           Import
@@ -397,6 +507,16 @@ export function GraphCanvas({
         >
           Filters{filtersActive ? " •" : ""}
         </button>
+        <button
+          type="button"
+          className={edgeLabelsOn ? "active-filter" : ""}
+          aria-pressed={edgeLabelsOn}
+          onClick={toggleEdgeLabels}
+          disabled={empty}
+          title={edgeLabelsTitle}
+        >
+          Edge labels
+        </button>
         <button type="button" onClick={() => void reload()} disabled={empty || reloading} title="Re-fetch canvas nodes from the server">
           {reloading ? "Refreshing…" : "Refresh"}
         </button>
@@ -409,9 +529,9 @@ export function GraphCanvas({
         >
           Table
         </button>
-        <label className="toggle" title="When on, query and path results replace the canvas instead of merging into it">
-          <input type="checkbox" checked={replaceMode} onChange={(e) => setReplaceMode(e.target.checked)} />
-          Replace<span className="tb-long"> on load</span>
+        <label className="toggle" title="When on, query, path and “Show on canvas” results are added to what is on the canvas; when off they replace it">
+          <input type="checkbox" checked={addToCanvas} onChange={(e) => setAddToCanvas(e.target.checked)} />
+          Add to canvas
         </label>
         <span className="muted canvas-count">
           {g.order} nodes · {g.size} edges{hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}
@@ -433,7 +553,7 @@ export function GraphCanvas({
         {store.capDropped > 0 && (
           <div className="canvas-banner" role="status">
             Rendering capped at {store.maxNodes.toLocaleString()} nodes — {store.capDropped} nodes from the last result are not
-            shown. Narrow the query, switch to replace mode, or raise the cap in Settings → Behaviour.
+            shown. Narrow the query, turn off “Add to canvas”, or raise the cap in Preferences → Behaviour.
           </div>
         )}
       </div>
@@ -463,6 +583,7 @@ export function GraphCanvas({
       )}
 
       {menu && menuNode && <NodeMenu node={menuNode} x={menu.x} y={menu.y} onClose={closeMenu} />}
+      {menu?.type === "export" && <ContextMenu title="Export" actions={exportActions} x={menu.x} y={menu.y} onClose={closeMenu} />}
       {menu && menuEdge && (
         <ContextMenu
           title={`${g.getEdgeAttribute(menuEdge, "kind")} edge`}

@@ -25,7 +25,8 @@ use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicU32, Ordering as AtOrd};
 use rayon::prelude::*;
 
-const INF: u32 = u32::MAX;
+/// Distance of a node no BFS reached.
+pub const INF: u32 = u32::MAX;
 const ROOT: u32 = u32::MAX;
 
 /// Which edges a traversal may follow: a per-kind allow list plus the
@@ -363,11 +364,16 @@ pub struct ChokeEdge {
     pub flow: f64,
 }
 
+/// Objects of one kind outside the target set and outside Tier Zero (enabled
+/// ones only, for kinds with an enabled state), and how many have a path.
 #[derive(Debug, Clone, Serialize)]
 pub struct KindExposure {
     pub kind: &'static str,
     pub with_path: u64,
     pub total: u64,
+    /// Principals of this kind make up [`Tier0Report::exposed_principals`];
+    /// other kinds (groups, OUs, GPOs, ...) are shown for context only.
+    pub counted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -413,6 +419,16 @@ pub fn is_principal(k: NodeKind) -> bool {
         k,
         NodeKind::User | NodeKind::Computer | NodeKind::AzUser | NodeKind::AzServicePrincipal | NodeKind::AzDevice
     )
+}
+
+/// A principal an attacker can start from and that counts in exposure:
+/// [`is_principal`], and not a disabled account. Users, computers, Entra users
+/// and service principals carry an enabled state (a disabled one cannot sign
+/// in); Entra devices do not. Disabled accounts still relay paths that run
+/// through them (an attacker who controls one can re-enable it).
+pub fn is_entry(g: &Graph, v: u32) -> bool {
+    let k = g.kind(v);
+    is_principal(k) && (k == NodeKind::AzDevice || g.has_flag(v, flags::ENABLED))
 }
 
 /// Exposure of Tier Zero and the edges whose removal cuts the most attack paths.
@@ -473,7 +489,7 @@ pub fn exposure_analysis(
     // Tier Zero objects are never counted as exposed: whoever holds them already
     // controls every zone. (For Tier Zero itself they are the targets.)
     for &u in &order[t0..] {
-        if is_principal(g.kind(u)) && !g.has_flag(u, flags::TIER0) {
+        if is_entry(g, u) && !g.has_flag(u, flags::TIER0) {
             inflow[u as usize] = 1.0;
             exposed += 1;
         }
@@ -528,11 +544,17 @@ pub fn exposure_analysis(
     let mut total_principals = 0u64;
     for (i, &k) in g.kinds().iter().enumerate() {
         let k = (k as usize).min(NodeKind::COUNT - 1);
+        let v = i as u32;
+        // Same population as the headline: not a target, not Tier Zero, and
+        // not a disabled account.
+        if dist[i] == 0 || g.flags(v) & flags::TIER0 != 0 || (is_principal(NodeKind::ALL[k]) && !is_entry(g, v)) {
+            continue;
+        }
         total[k] += 1;
-        if dist[i] != INF && dist[i] > 0 {
+        if dist[i] != INF {
             with[k] += 1;
         }
-        if dist[i] != 0 && is_principal(NodeKind::ALL[k]) && g.flags(i as u32) & flags::TIER0 == 0 {
+        if is_principal(NodeKind::ALL[k]) {
             total_principals += 1;
         }
     }
@@ -544,6 +566,7 @@ pub fn exposure_analysis(
             kind: k.as_str(),
             with_path: with[i],
             total: total[i],
+            counted: is_principal(*k),
         })
         .collect();
 
@@ -716,6 +739,7 @@ pub fn reach(g: &Graph, sources: &[u32], f: &EdgeFilter) -> ReachReport {
             kind: k.as_str(),
             with_path: by[i],
             total: 0,
+            counted: is_principal(*k),
         })
         .collect();
     ReachReport {
@@ -739,7 +763,7 @@ mod tests {
         let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
         let (g, _) = Graph::build(GraphParts { sessions: Vec::new(),
             kinds: vec![1, 2, 3, 1, 2],
-            flags: vec![0, 0, 0, 0, flags::TIER0],
+            flags: vec![flags::ENABLED, flags::ENABLED, flags::ENABLED, flags::ENABLED, flags::TIER0],
             names: vec![None; 5],
             oids: (0..5).map(|i| format!("S-{i}")).collect(),
             props: vec![None; 5],
@@ -808,7 +832,7 @@ mod tests {
         let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
         let (g, _) = Graph::build(GraphParts { sessions: Vec::new(),
             kinds: vec![1; 6],
-            flags: vec![0; 6],
+            flags: vec![flags::ENABLED; 6],
             names: vec![None; 6],
             oids: (0..6).map(|i| format!("S-{i}")).collect(),
             props: vec![None; 6],
@@ -964,7 +988,7 @@ mod tests {
         let k = |n: &str| ch_model::builtin_edge_kind(n).unwrap();
         let (g, _) = Graph::build(GraphParts { sessions: Vec::new(),
             kinds: vec![NodeKind::User as u8, NodeKind::AzUser as u8, NodeKind::AzTenant as u8],
-            flags: vec![0, 0, flags::TIER0],
+            flags: vec![flags::ENABLED, flags::ENABLED, flags::TIER0],
             names: vec![None; 3],
             oids: (0..3).map(|i| format!("X-{i}")).collect(),
             props: vec![None; 3],

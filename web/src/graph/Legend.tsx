@@ -3,6 +3,7 @@ import { readLocal, writeLocal } from "../hooks/localStore";
 import { useSettings } from "../settings/SettingsContext";
 import { useApp } from "../state/AppContext";
 import { useZones } from "../state/ZonesContext";
+import { GLOSSARY } from "../util/glossary";
 import { CATEGORY_ORDER, kindShort, OWNED_RING_COLOR } from "./kinds";
 import { useCanvasKinds } from "./useCanvasKinds";
 
@@ -14,12 +15,15 @@ export function Legend() {
   const { settings, update } = useSettings();
   const { nodeItems } = useCanvasKinds(store);
   const { zones, members } = useZones();
-  const [open, setOpen] = useState(() => readLocal(OPEN_KEY, true));
+  // Collapsed until the user opens it (then remembered): open, it covers part of the graph.
+  const [open, setOpen] = useState(() => readLocal(OPEN_KEY, false));
   if (nodeItems.length === 0) return null;
 
   const toggleOpen = () => {
     setOpen(!open);
     writeLocal(OPEN_KEY, !open);
+    // Reframe so an open legend does not cover the graph (unless the user moved the view).
+    window.requestAnimationFrame(() => store.requestFit({ soft: true }));
   };
   const toggleKind = (kind: string) => {
     const hidden = settings.hiddenNodeKinds;
@@ -77,23 +81,23 @@ export function Legend() {
           )}
           <div className="legend-group">
             <div className="legend-family">Markers</div>
-            <div className="legend-item static">
+            <div className="legend-item static" title={GLOSSARY.tier0}>
               <span className="swatch ring tier0" />
               <span>Tier Zero</span>
             </div>
-            <div className="legend-item static">
+            <div className="legend-item static" title={GLOSSARY.owned}>
               <span className="swatch ring" style={{ borderColor: OWNED_RING_COLOR }} />
               <span>Owned</span>
             </div>
-            <div className="legend-item static">
+            <div className="legend-item static" title={GLOSSARY.pathEdge}>
               <span className="swatch line" />
               <span>Path edge</span>
             </div>
-            <div className="legend-item static">
+            <div className="legend-item static" title={GLOSSARY.attackEdge}>
               <span className="swatch line edge-plain" />
               <span>Attack edge</span>
             </div>
-            <div className="legend-item static" title="Informational (e.g. CrossForestTrust, SyncedToADGroup): never part of an attack path">
+            <div className="legend-item static" title={GLOSSARY.nonTraversable}>
               <span className="swatch line edge-faded" />
               <span>Non-traversable</span>
             </div>

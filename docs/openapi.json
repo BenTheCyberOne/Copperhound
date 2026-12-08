@@ -3996,6 +3996,101 @@
         "x-uploader": true
       }
     },
+    "/api/v1/me/fixlist": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#own-account-and-api-tokens"
+        },
+        "operationId": "getMeFixlist",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Own fix list (what-if edges, kinds and nodes), or null",
+        "tags": [
+          "Account"
+        ],
+        "x-min-role": "viewer",
+        "x-uploader": true
+      },
+      "put": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#own-account-and-api-tokens"
+        },
+        "operationId": "putMeFixlist",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Replace the own fix list (a JSON object, 1 MiB at most)",
+        "tags": [
+          "Account"
+        ],
+        "x-min-role": "viewer",
+        "x-uploader": true
+      }
+    },
     "/api/v1/me/mfa": {
       "get": {
         "externalDocs": {

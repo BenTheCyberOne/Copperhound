@@ -20,6 +20,8 @@ export function TopBar({ onLogout }: { onLogout: () => void }) {
     navigate("explore");
     if (store.has(n.id)) {
       select(n.id);
+      // After the drawer opened and the canvas was reframed.
+      window.setTimeout(() => store.requestFocus(n.id), 50);
       return;
     }
     loadResult({ nodes: [n], edges: [], truncated: false, elapsed_ms: 0 }, { forceMerge: true, select: n.id });

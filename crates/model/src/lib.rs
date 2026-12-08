@@ -8,6 +8,8 @@ pub mod detect;
 mod fix;
 mod help;
 mod help_sccm;
+mod os;
+pub use os::{os_end_of_support, os_end_of_support_epoch};
 pub use fix::{fix_command, FixEnd};
 pub use help::{edge_help, EdgeHelp};
 
@@ -157,6 +159,11 @@ pub mod flags {
     /// A GPO whose Preferences store a password (`cpassword`, readable by
     /// every authenticated user). See `ch_ingest::sysvol`.
     pub const GPP_PASSWORD: u32 = 1 << 14;
+    /// Tier Zero because of other Tier Zero objects (a role it holds, a group
+    /// it is in, a Tier Zero object it contains, a scope it is linked to),
+    /// not by a rule of its own. Set with [`TIER0`]; see
+    /// `ch_ingest::postprocess::propagate_tier0`.
+    pub const TIER0_DERIVED: u32 = 1 << 15;
 }
 
 /// Ids of the built-in edge kinds. Must match [`BUILTIN_EDGE_KINDS`] order.
@@ -521,14 +528,19 @@ pub fn builtin_kind_tables() -> (Vec<String>, Vec<bool>) {
         .unzip()
 }
 
-/// Well-known SID suffixes that are Tier Zero in every domain.
-const TIER0_SUFFIXES: &[&str] = &[
-    "-512",         // Domain Admins
-    "-516",         // Domain Controllers
-    "-518",         // Schema Admins
-    "-519",         // Enterprise Admins
-    "-526",         // Key Admins
-    "-527",         // Enterprise Key Admins
+/// Domain-relative RIDs that are Tier Zero in every domain.
+const TIER0_DOMAIN_RIDS: &[&str] = &[
+    "512", // Domain Admins
+    "516", // Domain Controllers
+    "518", // Schema Admins
+    "519", // Enterprise Admins
+    "526", // Key Admins
+    "527", // Enterprise Key Admins
+];
+
+/// Well-known SIDs (same value in every domain) that are Tier Zero.
+const TIER0_WELL_KNOWN_SIDS: &[&str] = &[
+    "S-1-5-9",      // Enterprise Domain Controllers
     "S-1-5-32-544", // BUILTIN\Administrators
     "S-1-5-32-548", // Account Operators
     "S-1-5-32-549", // Server Operators
@@ -536,10 +548,55 @@ const TIER0_SUFFIXES: &[&str] = &[
     "S-1-5-32-551", // Backup Operators
 ];
 
-pub const DOMAIN_CONTROLLERS_SUFFIX: &str = "-516";
+/// The SID inside an object id: the id itself (`S-1-5-21-...-512`) or the
+/// part after a domain prefix (`CORP.LOCAL-S-1-5-32-544`, as SharpHound names
+/// well-known principals). `None` for ids that are not SIDs (Entra GUIDs,
+/// OpenGraph ids, ...).
+pub fn sid_of(oid: &str) -> Option<&str> {
+    let sid = if oid.starts_with("S-1-") { oid } else { &oid[oid.find("-S-1-")? + 1..] };
+    sid[4..].split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then_some(sid)
+}
+
+/// Whether `oid` is a domain SID (`S-1-5-21-a-b-c-<rid>`) ending in `rid`.
+pub fn has_domain_rid(oid: &str, rid: &str) -> bool {
+    sid_of(oid).is_some_and(|s| s.starts_with("S-1-5-21-") && s.rsplit_once('-').is_some_and(|(_, r)| r == rid))
+}
+
+/// Whether `oid` is the well-known SID `sid` (`S-1-5-32-544`, `S-1-5-11`, ...),
+/// bare or behind a domain prefix.
+pub fn is_well_known_sid(oid: &str, sid: &str) -> bool {
+    sid_of(oid) == Some(sid)
+}
+
+/// The Domain Controllers group (RID 516) of any domain.
+pub fn is_domain_controllers_group(oid: &str) -> bool {
+    has_domain_rid(oid, "516")
+}
 
 pub fn is_well_known_tier0(oid: &str) -> bool {
-    TIER0_SUFFIXES.iter().any(|s| oid.ends_with(s))
+    TIER0_DOMAIN_RIDS.iter().any(|r| has_domain_rid(oid, r)) || TIER0_WELL_KNOWN_SIDS.iter().any(|s| is_well_known_sid(oid, s))
+}
+
+/// Name of the well-known Tier Zero principal `oid` is, if any.
+pub fn well_known_tier0_name(oid: &str) -> Option<&'static str> {
+    const DOMAIN: &[(&str, &str)] = &[
+        ("512", "Domain Admins"),
+        ("516", "Domain Controllers"),
+        ("517", "Cert Publishers"),
+        ("518", "Schema Admins"),
+        ("519", "Enterprise Admins"),
+        ("526", "Key Admins"),
+        ("527", "Enterprise Key Admins"),
+    ];
+    const WELL_KNOWN: &[(&str, &str)] = &[
+        ("S-1-5-9", "Enterprise Domain Controllers"),
+        ("S-1-5-32-544", "Administrators"),
+        ("S-1-5-32-548", "Account Operators"),
+        ("S-1-5-32-549", "Server Operators"),
+        ("S-1-5-32-550", "Print Operators"),
+        ("S-1-5-32-551", "Backup Operators"),
+    ];
+    DOMAIN.iter().find(|(r, _)| has_domain_rid(oid, r)).or_else(|| WELL_KNOWN.iter().find(|(s, _)| is_well_known_sid(oid, s))).map(|(_, n)| *n)
 }
 
 /// Entra ID role template ids that are Tier Zero (Global Admin, Privileged
@@ -572,8 +629,9 @@ pub fn is_default_tier0(kind: NodeKind, oid: &str) -> bool {
         | NodeKind::CertTemplate
         | NodeKind::AzTenant => true,
         NodeKind::AzRole => AZURE_TIER0_ROLES.iter().any(|r| oid.starts_with(r) && oid[r.len()..].starts_with('@')),
-        NodeKind::Group => oid.ends_with("-517") || is_well_known_tier0(oid),
-        _ => is_well_known_tier0(oid),
+        NodeKind::Group => has_domain_rid(oid, "517") || is_well_known_tier0(oid),
+        NodeKind::User | NodeKind::Computer | NodeKind::Unknown => is_well_known_tier0(oid),
+        _ => false,
     }
 }
 
@@ -672,5 +730,17 @@ mod tests {
         assert!(is_well_known_tier0("S-1-5-21-1-2-3-512"));
         assert!(is_well_known_tier0("CONTOSO.LOCAL-S-1-5-32-544"));
         assert!(!is_well_known_tier0("S-1-5-21-1-2-3-1512"));
+        assert!(is_well_known_tier0("CONTOSO.LOCAL-S-1-5-9"));
+        assert!(!is_well_known_tier0("CONTOSO.LOCAL-S-1-5-19"));
+        // Not SIDs: Entra / OpenGraph ids that merely end like a RID.
+        assert!(!is_well_known_tier0("AZ-U-516"));
+        assert!(!is_well_known_tier0("APP-512"));
+        assert!(!is_well_known_tier0("X-S-1-5-21-1-2-Q-512"));
+        assert!(!is_default_tier0(NodeKind::AzUser, "S-1-5-21-1-2-3-512"));
+        assert!(is_default_tier0(NodeKind::Group, "S-1-5-21-1-2-3-517"));
+        assert!(!is_default_tier0(NodeKind::Group, "AZ-G-517"));
+        assert_eq!(well_known_tier0_name("CORP.LOCAL-S-1-5-32-551"), Some("Backup Operators"));
+        assert_eq!(sid_of("CORP.LOCAL-S-1-5-32-544"), Some("S-1-5-32-544"));
+        assert_eq!(sid_of("62E90394-69F5-4237-9190-012177145E10@T"), None);
     }
 }

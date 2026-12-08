@@ -350,13 +350,30 @@ ADCS infrastructure (CAs, NTAuth store, templates, CA hosts, Cert Publishers),
 Azure tenants and the Global Admin / Privileged Role Admin / Privileged Auth
 Admin / Partner Tier2 / Hybrid Identity Admin / Directory Synchronization
 Accounts roles, Entra Connect sync accounts and server, AZUREADSSOACC, and
-legacy `highvalue`, plus every transitive member (`MemberOf` / `AZMemberOf`) of
-those: a member of Domain Admins holds its rights, so it is Tier Zero, not an
-exposed principal. Membership is not followed through broad built-in groups
+legacy `highvalue`. Well-known groups are matched on the SID (domain RIDs 512,
+516, 517, 518, 519, 526, 527; S-1-5-9 Enterprise Domain Controllers; BUILTIN
+Administrators and Account / Server / Print / Backup Operators), never on the
+name. From those, to a fixed point:
+
+- every transitive member (`MemberOf` / `AZMemberOf`): a member of Domain Admins
+  holds its rights, so it is Tier Zero, not an exposed principal;
+- holders of a tenant-wide Tier Zero Entra role, active or PIM-eligible
+  (through groups too);
+- OUs and containers holding a Tier Zero object: whoever controls the
+  container controls what it holds;
+- GPOs linked to a Tier Zero domain, OU or container: whoever edits them runs
+  code there.
+
+Each object's detail says why it is Tier Zero. Membership is not followed through broad built-in groups
 (Domain Users, Domain Computers, Domain Guests, Authenticated Users, Everyone,
 BUILTIN\Users and BUILTIN\Guests); such a nesting stays visible as exposure.
-Membership is applied at ingest: marking a group Tier Zero in the UI does not
-mark its members until the next rebuild. AD and Entra Tier Zero form one target set by default
+Marking or unmarking an object Tier Zero in the UI re-derives all of this at
+once: unmarking a group also drops its members, and the OUs and GPOs that were
+Tier Zero only because of them.
+
+Exposure counts enabled accounts only (users, computers, Entra users, service
+principals, Entra devices); disabled ones still carry paths but are not
+counted. AD and Entra Tier Zero form one target set by default
 (setting `analysis.unified_tier0`). Tier Zero and owned marks can be added or
 removed in the UI and persist across re-ingest.
 
@@ -422,7 +439,8 @@ everything in the uploads directory) and builds one graph:
 - **The same domain twice — newest wins.** Each file (and zip entry) is a
   source with a collection time: AD Explorer snapshot time, a collector `meta`
   time, a `YYYYMMDDHHMMSS_` file-name prefix (SharpHound and bloodhound-python
-  name their output this way), the zip entry time, or for LDIF the latest
+  name their output this way) or a date-only `YYYYMMDD_` one (midnight UTC), the
+  zip entry time, for logon exports the newest event (a lower bound), or for LDIF the latest
   `whenChanged`. When several sources describe one object:
   - the newest collection's record defines its name, kind and flags;
   - properties merge per key (newest value wins; keys only an older collector
@@ -436,7 +454,7 @@ everything in the uploads directory) and builds one graph:
 
   Undated files and files with equal times are combined as a plain union;
   CopperHound never guesses an order. To date any file, prefix its name with
-  `YYYYMMDDHHMMSS_` (UTC). Objects present only in an older dump stay, since a
+  `YYYYMMDDHHMMSS_` or `YYYYMMDD_` (UTC). Objects present only in an older dump stay, since a
   newer dump may have had a narrower scope. With the default `newest` policy,
   nodes described by several files carry `_sources` (ids into the source
   manifest, newest first). Full rules, including which record

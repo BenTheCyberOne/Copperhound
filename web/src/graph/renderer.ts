@@ -5,8 +5,8 @@ import { createNodeBorderProgram } from "@sigma/node-border";
 import Sigma from "sigma";
 import { createEdgeArrowProgram, type NodeHoverDrawingFunction } from "sigma/rendering";
 import type { Settings as SigmaSettings } from "sigma/settings";
-import type { EdgeDisplayData, NodeDisplayData } from "sigma/types";
-import type { Settings } from "../settings/settings";
+import type { CameraState, EdgeDisplayData, NodeDisplayData } from "sigma/types";
+import { edgeLabelsShown, type Settings } from "../settings/settings";
 import { OWNED_RING_COLOR } from "./kinds";
 import type { CanvasGraph, EdgeAttrs, GraphStore, NodeAttrs } from "./store";
 
@@ -125,6 +125,13 @@ export function labelAwareBBox(sigma: Sigma<NodeAttrs, EdgeAttrs>): BBox | null 
   graph.forEachNode((_, a) => {
     if (a.label) labels.push({ x: a.x, w: a.size + 4 + ctx.measureText(a.label).width });
   });
+  // A single object (or several at one spot) has no extent: give the box one so the
+  // object is centred. Widening a zero-width box for its label would push the
+  // object to the left edge of the view.
+  if (bbox.x[1] - bbox.x[0] < 1e-6 && bbox.y[1] - bbox.y[0] < 1e-6) {
+    const [cx, cy] = [bbox.x[0], bbox.y[0]];
+    return { x: [cx - 50, cx + 50], y: [cy - 50, cy + 50] };
+  }
   const [x0] = bbox.x;
   let x1 = bbox.x[1];
   const ySpan = bbox.y[1] - bbox.y[0];
@@ -141,6 +148,65 @@ export function labelAwareBBox(sigma: Sigma<NodeAttrs, EdgeAttrs>): BBox | null 
   return { x: [x0, x1], y: bbox.y };
 }
 
+/**
+ * Camera state that frames the graph (as a camera reset does) while keeping
+ * the left `inset` pixels clear, e.g. for an open legend. Needs the custom bbox
+ * of {@link labelAwareBBox} (or sigma's own extent) to be current.
+ */
+export function fitCameraState(sigma: Sigma<NodeAttrs, EdgeAttrs>, inset: number): CameraState {
+  const base: CameraState = { x: 0.5, y: 0.5, ratio: 1, angle: 0 };
+  const graph = sigma.getGraph();
+  if (inset <= 0 || graph.order === 0 || graph.order > 5000) return base;
+  const { width, height } = sigma.getDimensions();
+  const regionL = inset + 12;
+  const regionR = width - 12;
+  if (regionR - regionL < 80) return base;
+  // Node positions on screen at the plain fit, and the label width beside each:
+  // labels keep their pixel size when the view is scaled down.
+  const ctx = sigma.getSetting("renderLabels") ? document.createElement("canvas").getContext("2d") : null;
+  if (ctx) ctx.font = `${sigma.getSetting("labelWeight")} ${sigma.getSetting("labelSize")}px ${sigma.getSetting("labelFont")}`;
+  const pts: { x: number; w: number }[] = [];
+  graph.forEachNode((_, a) => {
+    const p = sigma.graphToViewport({ x: a.x, y: a.y }, { cameraState: base });
+    pts.push({ x: p.x, w: a.size + 4 + (ctx && a.label ? ctx.measureText(a.label).width : 0) });
+  });
+  const c = width / 2;
+  const extent = (scale: number) => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of pts) {
+      const x = c + (p.x - c) * scale;
+      lo = Math.min(lo, x - 12);
+      hi = Math.max(hi, x + p.w);
+    }
+    return { lo, hi };
+  };
+  const plain = extent(1);
+  if (plain.lo >= regionL && plain.hi <= width) return base;
+  // Largest scale (at most 1) whose drawing, labels included, fits beside the inset.
+  let lo = 0.02;
+  let hi = 1;
+  if (plain.hi - plain.lo <= regionR - regionL) lo = 1;
+  else {
+    for (let i = 0; i < 30; i++) {
+      const mid = (lo + hi) / 2;
+      const e = extent(mid);
+      if (e.hi - e.lo <= regionR - regionL) lo = mid;
+      else hi = mid;
+    }
+  }
+  // Long labels in a narrow region (a phone) would shrink the graph to a dot: keep it
+  // readable and let the labels run off the right edge instead.
+  const scale = Math.max(lo, 0.35);
+  const e = extent(scale);
+  // Slide the drawing to the middle of the free region (or to its left edge when it is wider).
+  const fits = e.hi - e.lo <= regionR - regionL;
+  const shift = fits ? (regionL + regionR) / 2 - (e.lo + e.hi) / 2 : regionL - e.lo;
+  const ratio = 1 / scale;
+  const centre = sigma.viewportToFramedGraph({ x: c - shift, y: height / 2 }, { cameraState: { ...base, ratio } });
+  return { x: centre.x, y: centre.y, ratio, angle: 0 };
+}
+
 function baseSize(attrs: NodeAttrs, graph: CanvasGraph, key: string, mode: Settings["nodeSize"]): number {
   if (mode === "fixed") return attrs.size;
   const boost = attrs.node.kind === "Domain" || attrs.node.kind === "AZTenant" ? 3 : 0;
@@ -148,13 +214,13 @@ function baseSize(attrs: NodeAttrs, graph: CanvasGraph, key: string, mode: Setti
 }
 
 /** Settings that depend on the appearance options rather than on individual items. */
-export function sigmaSettingsFor(view: ViewState): Partial<SigmaSettings<NodeAttrs, EdgeAttrs>> {
+export function sigmaSettingsFor(view: ViewState, edgeCount: number): Partial<SigmaSettings<NodeAttrs, EdgeAttrs>> {
   const { settings, colors } = view;
   return {
     labelColor: { color: colors.text },
     edgeLabelColor: { color: colors.textMuted },
     renderLabels: settings.labelMode !== "hover" && settings.labelMode !== "off",
-    renderEdgeLabels: settings.edgeLabels,
+    renderEdgeLabels: edgeLabelsShown(settings.edgeLabels, edgeCount),
     labelRenderedSizeThreshold: settings.labelMode === "auto" ? 6 : 0,
   };
 }
@@ -182,7 +248,7 @@ export function createRenderer(
     minCameraRatio: 0.02,
     maxCameraRatio: 20,
     defaultDrawNodeHover: hoverRenderer(view),
-    ...sigmaSettingsFor(view.current),
+    ...sigmaSettingsFor(view.current, graph.size),
     nodeReducer: (key, attrs) => {
       const { colors, selected, hoveredNode, settings } = view.current;
       const n = attrs.node;

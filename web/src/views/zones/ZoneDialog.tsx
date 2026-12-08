@@ -23,7 +23,7 @@ const TEMPLATE_GROUPS: { group: string; templates: { name: string; description: 
         selector: "MATCH (n:EnterpriseCA|RootCA|AIACA|NTAuthStore|CertTemplate) RETURN n",
       },
       {
-        name: "Member servers (Tier 1)",
+        name: "Tier 1 (servers)",
         description: "Computers running a server operating system",
         selector: "MATCH (c:Computer) WHERE c.operatingsystem CONTAINS 'Server' RETURN c",
       },

@@ -70,12 +70,12 @@ export function Simulator() {
 
   return (
     <section className="card pane" aria-labelledby="sim-title">
-      {handOff && <HandOffDialog edges={list.edges} title="Fix-list remediation" onClose={() => setHandOff(false)} />}
+      {handOff && <HandOffDialog edges={list.edges} title="Fix list remediation" onClose={() => setHandOff(false)} />}
       <div className="section-head">
-        <h2 id="sim-title">What-if simulator</h2>
+        <h2 id="sim-title">Fix list</h2>
         <div className="head-actions">
           <button type="button" className="small" onClick={() => setHandOff(true)} disabled={list.edges.length === 0} title="Commands and tickets for the edges in the fix list">
-            Hand off…
+            Fix commands & tickets…
           </button>
           <button type="button" className="small" onClick={fix.clear} disabled={fix.size === 0}>
             Clear fix list
@@ -88,11 +88,11 @@ export function Simulator() {
       </div>
 
       <h3>
-        Edges to remove <span className="muted num">{list.edges.length}</span>
+        Edges <span className="muted num">{list.edges.length}</span>
       </h3>
       {list.edges.length === 0 ? (
         <EmptyState title="No edges yet">
-          Add edges from a finding (“Simulate fix”), from a choke point (＋), or by right-clicking an edge on the canvas.
+          Add edges from a finding (“Add to fix list”), from a choke point (＋), or by right-clicking an edge on the canvas.
         </EmptyState>
       ) : (
         <ul className="fix-list">
@@ -112,10 +112,10 @@ export function Simulator() {
       )}
 
       <h3>
-        Objects to remove <span className="muted num">{list.nodes.length}</span>
+        Objects <span className="muted num">{list.nodes.length}</span>
       </h3>
       {list.nodes.length === 0 ? (
-        <p className="muted small-text">Right-click a node on the canvas → “Remove node in simulation”.</p>
+        <p className="muted small-text">Right-click a node on the canvas → “Add to fix list (remove object)”.</p>
       ) : (
         <ul className="fix-list">
           {list.nodes.map((n) => (

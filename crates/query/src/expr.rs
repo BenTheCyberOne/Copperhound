@@ -64,6 +64,9 @@ pub(crate) enum Func {
     Timestamp,
     /// `cost(path [, 'effort' | 'stealth'])`: total path cost (`ch_engine::cost`).
     Cost,
+    /// `os_end_of_support(os [, version])`: epoch seconds Microsoft support
+    /// for that Windows version ends (`ch_model::os_end_of_support`), or null.
+    OsEndOfSupport,
 }
 
 fn func_of(name: &str) -> Option<(Func, usize, usize)> {
@@ -112,6 +115,7 @@ fn func_of(name: &str) -> Option<(Func, usize, usize)> {
         "isempty" => (IsEmpty, 1, 1),
         "datetime" | "localdatetime" => (Datetime, 0, 0),
         "timestamp" => (Timestamp, 0, 0),
+        "os_end_of_support" => (OsEndOfSupport, 1, 2),
         _ => return None,
     })
 }
@@ -651,6 +655,10 @@ impl CExpr {
         let num = |v: &Val| v.as_num();
         match f {
             Func::ToLower => as_str(&a0).map(|s| Val::Str(s.to_lowercase())).unwrap_or_default(),
+            Func::OsEndOfSupport => as_str(&a0)
+                .and_then(|os| ch_model::os_end_of_support_epoch(os, av.get(1).and_then(as_str)))
+                .map(|t| Val::Num(t as f64))
+                .unwrap_or_default(),
             Func::ToUpper => as_str(&a0).map(|s| Val::Str(s.to_uppercase())).unwrap_or_default(),
             Func::Trim => as_str(&a0).map(|s| Val::Str(s.trim().into())).unwrap_or_default(),
             Func::LTrim => as_str(&a0).map(|s| Val::Str(s.trim_start().into())).unwrap_or_default(),

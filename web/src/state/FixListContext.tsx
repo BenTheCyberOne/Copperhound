@@ -1,14 +1,19 @@
-// The what-if "fix list": edges, edge kinds and nodes to remove in a simulation.
-// Persisted in localStorage. Node ids are re-resolved by objectid when the graph
-// generation changed since items were added.
+// The fix list: edges, edge kinds and nodes to remove in a simulation.
+// Stored on the server per account (GET/PUT /me/fixlist), so it follows the user
+// across browsers; localStorage is the fallback for older servers and offline use.
+// Node ids are re-resolved by objectid when the graph generation changed since
+// items were added.
 
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { Node, SimulateRequest } from "../api/types";
 import { readLocal, writeLocal } from "../hooks/localStore";
 import { useCatalog } from "./CatalogContext";
 
-const KEY = "copperhound.fixList";
+/** The browser copy is per account, so a shared browser never hands one user's list to another. */
+const keyFor = (username: string) => `copperhound.fixList.${encodeURIComponent(username)}`;
+/** Before lists were per account: not migrated (we can't tell whose it was), only removed. */
+const LEGACY_KEY = "copperhound.fixList";
 
 export interface FixEdge {
   src: Node;
@@ -27,8 +32,16 @@ export interface FixList {
 
 const EMPTY: FixList = { zone: "tier0", edges: [], kinds: [], nodes: [], generation: null };
 
-function load(): FixList {
-  const raw = readLocal<Partial<FixList>>(KEY, {});
+/** Saves to the server this long after the last change. */
+const SAVE_DELAY_MS = 700;
+
+function load(key: string): FixList {
+  return sanitize(readLocal<unknown>(key, {}));
+}
+
+/** A stored list (local or server), field by field; anything malformed is dropped. */
+function sanitize(input: unknown): FixList {
+  const raw = (input && typeof input === "object" ? input : {}) as Partial<FixList>;
   const isNode = (n: unknown): n is Node => !!n && typeof n === "object" && typeof (n as Node).objectid === "string";
   return {
     zone: typeof raw.zone === "string" ? raw.zone : "tier0",
@@ -57,18 +70,73 @@ interface FixListState {
 
 const Ctx = createContext<FixListState | null>(null);
 
-export function FixListProvider({ children }: { children: ReactNode }) {
+export function FixListProvider({ username, children }: { username: string; children: ReactNode }) {
   const { generation } = useCatalog();
-  const [list, setList] = useState<FixList>(load);
+  const KEY = keyFor(username);
+  const [list, setList] = useState<FixList>(() => load(KEY));
+  /** "pending" until the server answered; "local" for servers without /me/fixlist. */
+  const where = useRef<"pending" | "server" | "local">("pending");
+  /** The list changed before the server answered: the local one wins. */
+  const changedEarly = useRef(false);
+  /** The next list came from the server: nothing to save. */
+  const fromServer = useRef(false);
+
+  // Load the account's list after sign-in (this provider is mounted per user).
+  useEffect(() => {
+    let live = true;
+    api.fixList().then(
+      (stored) => {
+        if (!live) return;
+        where.current = "server";
+        try {
+          localStorage.removeItem(LEGACY_KEY);
+        } catch {
+          // storage unavailable
+        }
+        const local = load(KEY);
+        const localSize = local.edges.length + local.kinds.length + local.nodes.length;
+        if (stored && !changedEarly.current) {
+          fromServer.current = true;
+          const next = sanitize(stored);
+          writeLocal(KEY, next);
+          setList(next);
+        } else if ((stored === null && localSize > 0) || changedEarly.current) {
+          // First sign-in with a server that stores lists: move the browser's list up.
+          void api.saveFixList(local as unknown as Record<string, unknown>).catch(() => undefined);
+        }
+      },
+      () => {
+        // Older server (404) or no connection: keep the browser-only list.
+        if (live) where.current = "local";
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [KEY]);
+
+  // Save every change to the server, debounced.
+  useEffect(() => {
+    if (fromServer.current) {
+      fromServer.current = false;
+      return;
+    }
+    if (where.current !== "server") return;
+    const timer = window.setTimeout(() => {
+      void api.saveFixList(list as unknown as Record<string, unknown>).catch(() => undefined);
+    }, SAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [list]);
 
   const update = useCallback(
     (f: (l: FixList) => FixList) =>
       setList((l) => {
         const next = f(l);
         writeLocal(KEY, next);
+        if (where.current === "pending") changedEarly.current = true;
         return next;
       }),
-    [],
+    [KEY],
   );
 
   /** Adds edges not already listed; returns how many were new. */
@@ -79,7 +147,8 @@ export function FixListProvider({ children }: { children: ReactNode }) {
       for (const e of edges) {
         if (have.has(edgeKey(e))) continue;
         have.add(edgeKey(e));
-        fresh.push(e);
+        // Only what the list needs (finding items also carry keys and acceptances).
+        fresh.push({ src: e.src, dst: e.dst, kind: e.kind });
       }
       if (fresh.length > 0) {
         update((l) => ({ ...l, edges: [...l.edges, ...fresh], generation: l.generation ?? generation }));

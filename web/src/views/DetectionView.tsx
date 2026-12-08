@@ -5,10 +5,13 @@ import { EdgeKindLabel } from "../components/EdgeHelp";
 import { KindBadge } from "../components/KindBadge";
 import { EmptyState, StatusView } from "../components/StatusView";
 import { useAnalysis } from "../hooks/useAnalysis";
+import { routeHref } from "../hooks/useRoute";
+import { Term } from "../components/Term";
 import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
 import { useSession } from "../state/SessionContext";
 import { when } from "../util/format";
+import { mitreHref, mitreTitle } from "../util/glossary";
 
 const fmt = new Intl.NumberFormat();
 
@@ -105,8 +108,8 @@ function CoverageCard({ r, onChange }: { r: DetectionReport; onChange: () => voi
         </p>
       ) : (
         <p className="muted small-text">
-          Not set yet, so every attack path counts as silent. Upload an ATT&CK Navigator layer of what your SIEM or EDR rules detect, or
-          paste technique ids like T1003.006.{canEdit ? "" : " An analyst can add them."}
+          Not configured yet. Upload an ATT&CK Navigator layer of what your SIEM or EDR rules detect, or paste technique ids like
+          T1003.006.{canEdit ? "" : " An analyst can add them."}
         </p>
       )}
       {c && (
@@ -186,24 +189,40 @@ export function DetectionView() {
         <>
           <CoverageCard r={r} onChange={state.reload} />
 
-          <div className="stat-grid">
-            <div className="stat">
-              <span className="stat-value">{fmt.format(r.exposed_principals)}</span>
-              <span className="stat-label">principals with a path to Tier Zero</span>
+          {r.coverage ? (
+            <div className="stat-grid">
+              <div className="stat">
+                <span className="stat-value">{fmt.format(r.exposed_principals)}</span>
+                <span className="stat-label">
+                  <Term k="principals">principals</Term> with a path to <Term k="tier0">Tier Zero</Term>
+                </span>
+              </div>
+              <div className="stat">
+                <span className={`stat-value ${r.silent_principals > 0 ? "warn-text" : ""}`}>{fmt.format(r.silent_principals)}</span>
+                <span className="stat-label">
+                  with a silent path ({pct(r.silent_principals, r.exposed_principals)}): no step your detections cover
+                </span>
+              </div>
+              <div className="stat">
+                <span className="stat-value">
+                  {r.kinds.filter((k) => k.state === "detected").length} / {r.kinds.length}
+                </span>
+                <span className="stat-label">edge kinds on those paths fully detected</span>
+              </div>
             </div>
-            <div className="stat">
-              <span className={`stat-value ${r.silent_principals > 0 ? "warn-text" : ""}`}>{fmt.format(r.silent_principals)}</span>
-              <span className="stat-label">
-                with a silent path ({pct(r.silent_principals, r.exposed_principals)}): no step your detections cover
-              </span>
-            </div>
-            <div className="stat">
-              <span className="stat-value">
-                {r.kinds.filter((k) => k.state === "detected").length} / {r.kinds.length}
-              </span>
-              <span className="stat-label">edge kinds on those paths fully detected</span>
-            </div>
-          </div>
+          ) : (
+            <section className="card notice-card" role="status">
+              <h2>Detection coverage not configured</h2>
+              <p className="small-text">
+                Without it every path counts as silent, so there are no percentages yet. Export your SIEM or EDR rules as an ATT&CK
+                Navigator layer (or list technique ids such as T1003.006) and add them under <strong>Your detections</strong> above.
+              </p>
+              <p className="muted small-text">
+                {fmt.format(r.exposed_principals)} <Term k="principals">principals</Term> have a path to <Term k="tier0">Tier Zero</Term>; the steps
+                they use are listed below with their ATT&CK techniques.
+              </p>
+            </section>
+          )}
 
           {r.kinds.length === 0 ? (
             <EmptyState title="No attack paths to Tier Zero">Nothing outside Tier Zero can reach it in this graph.</EmptyState>
@@ -252,10 +271,10 @@ export function DetectionView() {
                               <a
                                 key={t.id}
                                 className={`tag ${t.covered ? "ok" : ""}`}
-                                href={`https://attack.mitre.org/techniques/${t.id.replace(".", "/")}/`}
+                                href={mitreHref(t.id)}
                                 target="_blank"
                                 rel="noreferrer"
-                                title={t.covered ? "Covered by your detections" : "Not covered"}
+                                title={`${mitreTitle(t.id)}: ${!r.coverage ? "detection coverage not configured" : t.covered ? "covered by your detections" : "not covered"}`}
                               >
                                 {t.id}
                               </a>
@@ -263,7 +282,11 @@ export function DetectionView() {
                           </span>
                         </td>
                         <td>
-                          <span className={`tag ${STATE[k.state].tone}`}>{STATE[k.state].label}</span>
+                          {r.coverage ? (
+                            <span className={`tag ${STATE[k.state].tone}`}>{STATE[k.state].label}</span>
+                          ) : (
+                            <span className="muted small-text">not configured</span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -273,10 +296,13 @@ export function DetectionView() {
             </section>
           )}
 
-          {r.silent_choke_points.length > 0 && (
+          {r.coverage && r.silent_choke_points.length > 0 && (
             <section className="card">
-              <h2>Where silent paths meet</h2>
-              <p className="muted small-text">Undetected edges that the most silent paths cross: detect or remove these first.</p>
+              <h2>Undetected choke points</h2>
+              <p className="muted small-text">
+                Relationships your detections don't cover that the most silent paths cross: detect or remove these first. Unlike the{" "}
+                <a href={routeHref("zones", "tier0")}>choke points of all paths</a> (Zones), these only count paths nothing would notice.
+              </p>
               <div className="table-card">
                 <table className="data-table">
                   <thead>

@@ -68,7 +68,19 @@ export function HandOffDialog({ edges, title: defaultTitle = "", more = 0, onClo
       const head = `# ${n + 1}. ${i.src.name} -[${i.kind}]-> ${i.dst.name}`;
       return i.command ? `${head}\n${i.command}` : `${head}\n# No single scripted fix: ${i.guidance ?? "see the edge help"}`;
     });
-    return `# CopperHound remediation (review each command before running it)\n\n${parts.join("\n\n")}\n`;
+    return [
+      "#Requires -Version 5.1",
+      "param([switch]$DryRun)",
+      "if ($DryRun) { $WhatIfPreference = $true }",
+      "",
+      "# CopperHound remediation. Review each command before running it.",
+      "# Run with -DryRun first: changes are only shown (-WhatIf), nothing is written.",
+      "# Each block stops at its own first error, and saves an object's ACL (as SDDL in",
+      "# $env:TEMP\\copperhound-acl-*.sddl) before changing it.",
+      "",
+      parts.join("\n\n"),
+      "",
+    ].join("\n");
   }, [items]);
 
   const download = () => {
@@ -97,7 +109,7 @@ export function HandOffDialog({ edges, title: defaultTitle = "", more = 0, onClo
   const g = gate("analyst");
   const sendGate = { ...g, disabled: g.disabled || busy || !target || !items || items.length === 0 };
   return (
-    <Modal title="Hand off fixes" onClose={onClose} wide>
+    <Modal title="Fix commands & tickets" onClose={onClose} wide>
       <div className="form-stack handoff">
         {error && <p className="error">{error}</p>}
         {!items && !error && <p className="muted">Building commands…</p>}
@@ -136,7 +148,7 @@ export function HandOffDialog({ edges, title: defaultTitle = "", more = 0, onClo
               <button type="button" onClick={() => void copy(script, notify)} disabled={items.length === 0}>
                 Copy as script
               </button>
-              <button type="button" onClick={download} disabled={items.length === 0}>
+              <button type="button" onClick={download} disabled={items.length === 0} title="Run it with -DryRun first to see what would change">
                 Download .ps1
               </button>
             </div>

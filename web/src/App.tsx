@@ -6,6 +6,7 @@ import { Login } from "./components/Login";
 import { NavRail } from "./components/NavRail";
 import { Notices } from "./components/Notices";
 import { Sidebar } from "./components/Sidebar";
+import { Tier0UnmarkDialog } from "./components/Tier0UnmarkDialog";
 import { TopBar } from "./components/TopBar";
 import { GraphCanvas } from "./graph/GraphCanvas";
 import { readLocal, writeLocal } from "./hooks/localStore";
@@ -13,7 +14,7 @@ import { navigate, useRoute } from "./hooks/useRoute";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { SettingsProvider } from "./settings/SettingsContext";
 import { AppProvider, useApp } from "./state/AppContext";
-import { CatalogProvider } from "./state/CatalogContext";
+import { CatalogProvider, useCatalog } from "./state/CatalogContext";
 import { FixListProvider } from "./state/FixListContext";
 import { SessionProvider } from "./state/SessionContext";
 import { ZonesProvider } from "./state/ZonesContext";
@@ -34,9 +35,23 @@ import { ZonesView } from "./views/zones/ZonesView";
 
 const NODES_TABLE_KEY = "copperhound.canvasTableOpen";
 
+/** Signed in without a deep link: the address had no view in it. */
+const noViewInHash = () => /^#?\/?$/.test(window.location.hash);
+
 function Workspace({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (notice: string) => void }) {
   const { openSettings, notify } = useApp();
+  const { health } = useCatalog();
   const route = useRoute();
+  // Where the user was before a #/settings link, to return there instead of to Explore.
+  const lastHash = useRef<string | null>(null);
+  // With a graph loaded, a plain sign-in lands on Findings (the headline and what to fix)
+  // rather than on an empty canvas; deep links are left alone.
+  const landing = useRef(noViewInHash());
+  useEffect(() => {
+    if (!landing.current || !health) return;
+    landing.current = false;
+    if (health.graph_loaded && noViewInHash()) navigate("findings");
+  }, [health]);
   const [nodesTable, setNodesTable] = useState(() => readLocal(NODES_TABLE_KEY, false));
   const toggleNodesTable = (open: boolean) => {
     setNodesTable(open);
@@ -49,12 +64,17 @@ function Workspace({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOu
     return () => onForbidden(null);
   }, [notify]);
 
-  // #/settings or #/settings/<section> opens the settings dialog over Explore.
+  // #/settings or #/settings/<section> opens the preferences dialog over the page the
+  // user was on (Explore when the link was opened directly).
   useEffect(() => {
     const m = /^#\/settings(?:\/(appearance|filters|layout|behaviour))?/.exec(window.location.hash);
     if (m) {
       openSettings((m[1] as "appearance" | "filters" | "layout" | "behaviour" | undefined) ?? "appearance");
-      navigate("explore");
+      const back = lastHash.current ?? "#/explore";
+      window.history.replaceState(null, "", back);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    } else {
+      lastHash.current = window.location.hash || "#/explore";
     }
   }, [route, openSettings]);
   const explore = route.view === "explore";
@@ -91,6 +111,7 @@ function Workspace({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOu
       </div>
       <Notices />
       <SettingsDialog />
+      <Tier0UnmarkDialog />
     </div>
   );
 }
@@ -163,7 +184,7 @@ export function App() {
         <CatalogProvider key={user.username}>
           <SessionProvider username={user.username} role={user.role}>
             <ZonesProvider>
-              <FixListProvider>
+              <FixListProvider username={user.username}>
                 <AppProvider>
                   <Workspace
                     onLogout={logout}

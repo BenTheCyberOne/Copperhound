@@ -239,7 +239,7 @@ fn current_view(g: &Graph, snapshot_id: &str, tier0: &[u32], findings: &[Finding
     let f = EdgeFilter::traversable(g);
     let bfs = par_bfs(g, tier0, Dir::Reverse, &|_, _, k| f.allows(k));
     let t0 = bfs.levels.get(1).copied().unwrap_or(bfs.order.len());
-    let exposed_nodes: Vec<u32> = bfs.order[t0..].iter().copied().filter(|&n| ch_engine::is_principal(g.kind(n))).collect();
+    let exposed_nodes: Vec<u32> = bfs.order[t0..].iter().copied().filter(|&n| ch_engine::is_entry(g, n)).collect();
     let watched_exposed: Vec<u32> = if watch.is_empty() { Vec::new() } else { bfs.order[t0..].iter().copied().filter(|n| watch.contains(n)).collect() };
     let mut exposed: Vec<u64> = exposed_nodes.iter().map(|&n| fnv1a(g.oid(n))).collect();
     exposed.sort_unstable();
@@ -336,7 +336,7 @@ fn watched_newly_exposed(g: &Graph, watched_exposed: &[u32], before: &PostureVie
             if has(&before.watched_known, h) == Some(true) {
                 has(&before.watched_exposed, h) == Some(false)
             } else {
-                ch_engine::is_principal(g.kind(n)) && has(&before.exposed, h) == Some(false)
+                ch_engine::is_entry(g, n) && has(&before.exposed, h) == Some(false)
             }
         })
         .collect()
@@ -628,7 +628,7 @@ mod tests {
         let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
         Graph::build(GraphParts { sessions: Vec::new(),
             kinds: vec![1, 2, 3, 1, 2, 1],
-            flags: vec![0, 0, 0, 0, flags::TIER0, 0],
+            flags: vec![flags::ENABLED, flags::ENABLED, flags::ENABLED, flags::ENABLED, flags::TIER0, flags::ENABLED],
             names: ["ALICE", "HELPDESK", "WS", "BOB", "DA", "CAROL"].iter().map(|n| Some(n.to_string())).collect(),
             oids: (0..6).map(|i| format!("S-1-5-21-1-{i}")).collect(),
             props: vec![None; 6],

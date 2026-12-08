@@ -17,6 +17,9 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   encryption types behind the post-quantum readiness section and the weak-crypto findings, and the Tier 1 /
   Tier 2 placement behind the tiering findings.
 - If a TLS-inspecting proxy breaks connections after the upgrade, set `COPPERHOUND_TLS_PQ=off`.
+- Rebuild the graph once more after this release: Tier Zero now includes OUs, containers and GPOs above
+  Tier Zero objects and Entra role holders, so Tier Zero grows and exposure, findings and plans shift. The
+  next posture snapshot will show the jump; it is the rule change, not the environment.
 - Rebuilds now keep the last 3 graphs for past-snapshot queries, each as large as the current one. Set
   **Data retention → Past graphs kept** lower (0 keeps none) if disk is tight.
 
@@ -143,6 +146,39 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   (nested groups, eligible roles and exclusions resolved). Six findings: privileged users without enforced MFA,
   MFA policies excluding privileged users, report-only MFA policies, directory-control delegated grants,
   organisation-wide mail / file grants, users without enforced MFA.
+- **Why Tier Zero**: each object's detail says why it is Tier Zero (built-in group, member of …, contains …,
+  linked to …, holds an Entra role, marked by an operator).
+- **Risk acceptance per item**: accept or revoke single items of a finding; a finding whose items are all
+  accepted counts as accepted.
+- **Fix list on the server**: the what-if fix list follows the account across browsers (`/me/fixlist`).
+- Findings show how many principals have a path through their edges (`principals_through`) next to how many
+  lose every path, and are ranked by both. Report CSV gains `target_object_id`.
+- Posture compare and data quality warn when a kind of collected data shrank by half or more, and mark the
+  findings it affects as no longer measurable instead of resolved.
+- CHQL `os_end_of_support(os, version)`; date-only `YYYYMMDD_` file-name prefixes date a collection.
+
+### Changed
+
+- **Tier Zero** (from usability testing with AD owners): OUs and containers holding Tier Zero objects, GPOs
+  linked to them, holders and PIM-eligible holders of Tier Zero Entra roles, and Enterprise Domain
+  Controllers (S-1-5-9) are Tier Zero. Well-known groups are matched on anchored SIDs only, so an Entra or
+  OpenGraph id ending in `-512` is no longer Tier Zero. Marking or unmarking Tier Zero re-derives members,
+  containers and GPOs immediately, and the audit log records the object, the change and an optional reason.
+  Read-only POSTs (queries, paths, simulations, plans) are no longer audited.
+- Exposure counts enabled accounts only, and per-kind rows use the same population as the headline.
+- Linux and Unix computers are Tier 1 (servers); appliances and unknown systems get no tier.
+- Findings: `kerberoastable-privileged` covers accounts that control Tier Zero (DCSync, ACLs, group
+  membership) and skips gMSAs; `privileged-sessions` includes Tier Zero accounts without adminCount;
+  `coerce-to-tgt` lists each computer once; `legacy-os` uses Microsoft end-of-support dates (Windows 10 is out
+  of support, LTSC by build); `no-laps` is limited to Windows; `credential-readers` skips the computer running a
+  gMSA; `tier-cross-admin` covers groups and drops members already listed through a group; edits of Tier Zero
+  GPOs moved to `tier0-control`.
+- Fix commands stop at their first error, save the ACL (SDDL) before changing it and print how to undo; GPO
+  permissions are removed with `Set-GPPermission`; ownership changes check the current owner; DCSync through
+  groups offers one function per option; trust fixes name the real domains. Exec report "What to fix first"
+  leads with the findings that cut the most paths, and the plan explains its running totals.
+- CHQL `EXISTS {…}` / `COUNT {…}` / `COLLECT {…}` give a hint, and an unknown label is a semantic error.
+  Query results carry `query_limit`.
 
 ### Security
 
@@ -153,6 +189,9 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
 
 ### Fixed
 
+- Inbound-only trusts no longer produce `SpoofSIDHistory` / `AbuseTGTDelegation` edges in the wrong direction.
+- Logon exports are dated by their newest event instead of a `whenChanged` they don't have.
+- ESC13 explains that AD only links an issuance policy to an empty universal group.
 - Merging dated collections: a newer collection that read only some relationships of an object (a
   SharpHound session loop, for example) hid what an older full collection had removed. ACEs, members or
   local admins dropped between two full collections came back. The newest claim now counts per relationship

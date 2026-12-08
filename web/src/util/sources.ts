@@ -1,4 +1,4 @@
-// v1.5 source provenance: labels and warnings shared by the Data view, the uploads
+// Source provenance: labels and warnings shared by the Data view, the uploads
 // list and the details drawer ("Seen in").
 
 import type { CollectedAtSource, MergePolicy, Source } from "../api/types";
@@ -10,16 +10,22 @@ export const COLLECTED_SOURCE_LABEL: Record<CollectedAtSource, string> = {
   filename: "file-name prefix",
   "zip-entry": "zip time",
   whenchanged: "LDIF whenChanged",
+  events: "newest event",
 };
+
+/** Logon exports: their records become HasSession edges, not objects. */
+export const LOGON_FORMATS = new Set(["logons", "defender", "defender-csv"]);
 
 export const COLLECTED_SOURCE_HELP: Record<CollectedAtSource | "unknown", string> = {
   snapshot: "Taken from the AD Explorer snapshot header.",
   meta: "Taken from a time field in the collector's meta block.",
-  filename: "Taken from the YYYYMMDDHHMMSS_ prefix of the file name (read as UTC).",
+  filename: "Taken from the YYYYMMDD_ or YYYYMMDDHHMMSS_ prefix of the file name (read as UTC).",
   "zip-entry": "Taken from the zip entry's time stamp.",
   whenchanged:
-    "Lower bound: the latest LDAP whenChanged in the file. The export was taken at this time or later. Prefix the file name with YYYYMMDDHHMMSS_ to set the real time.",
-  unknown: "No collection time found. The file is merged as a plain union. Prefix the file name with YYYYMMDDHHMMSS_ (UTC) to date it.",
+    "Lower bound: the latest LDAP whenChanged in the file. The export was taken at this time or later. Prefix the file name with YYYYMMDD_ or YYYYMMDDHHMMSS_ to set the real time.",
+  events:
+    "Lower bound: the newest logon event in the file. Prefix the file name with YYYYMMDD_ or YYYYMMDDHHMMSS_ to set the collection time.",
+  unknown: "No collection time found. The file is merged as a plain union. Prefix the file name with YYYYMMDD_ or YYYYMMDDHHMMSS_ (UTC) to date it.",
 };
 
 export function collectedSourceLabel(s: CollectedAtSource | null): string {
@@ -49,7 +55,7 @@ export interface SourceWarning {
 const UNDATED: SourceWarning = {
   id: "undated",
   label: "undated",
-  title: "Merged as union: prefix the file name with YYYYMMDDHHMMSS_ to order it.",
+  title: "Merged as union: prefix the file name with YYYYMMDD_ or YYYYMMDDHHMMSS_ to order it.",
 };
 
 /**
@@ -69,7 +75,7 @@ export function sourceWarnings(s: Source, all: Source[]): SourceWarning[] {
         label: "lower-bound time",
         title:
           `This LDIF is dated by its latest whenChanged, a lower bound, but SharpHound data of ${domains.join(", ")} is also loaded. ` +
-          "The LDIF may lose to an older SharpHound collection. Prefix its file name with YYYYMMDDHHMMSS_ (UTC export time) to order it correctly.",
+          "The LDIF may lose to an older SharpHound collection. Prefix its file name with YYYYMMDD_ or YYYYMMDDHHMMSS_ (UTC export time) to order it correctly.",
       });
     }
   }

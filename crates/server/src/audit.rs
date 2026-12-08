@@ -12,6 +12,11 @@ use std::path::PathBuf;
 
 const ROTATE_BYTES: u64 = 64 << 20;
 
+/// Detail a handler attaches to its response for the audit log entry (what
+/// changed, on which object).
+#[derive(Debug, Clone)]
+pub struct AuditDetail(pub String);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEntry {
     pub ts: String,

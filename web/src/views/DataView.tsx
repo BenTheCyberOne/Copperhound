@@ -8,8 +8,9 @@ import { ReadOnlyNote, useSession } from "../state/SessionContext";
 import { DatabaseManagement } from "./DatabaseManagement";
 import { DataQuality } from "./DataQuality";
 import { MergeHelp } from "../components/MergeHelp";
-import { collectedSourceLabel, MERGE_POLICY_HELP, sourceWarnings } from "../util/sources";
+import { collectedSourceLabel, LOGON_FORMATS, MERGE_POLICY_HELP, sourceWarnings } from "../util/sources";
 import { SourcesSection } from "./SourcesSection";
+import { EmptyState } from "../components/StatusView";
 
 const fmt = new Intl.NumberFormat();
 /** Fallback when /health has no limits (older servers). */
@@ -43,10 +44,38 @@ const TRIGGER_TITLE: Record<NonNullable<Job["trigger"]>, string> = {
 
 const isActive = (j: Job) => j.state === "queued" || j.state === "running";
 
-function topEntries(m: Record<string, number>, n: number): [string, number][] {
-  return Object.entries(m)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, n);
+const TOP = 12;
+
+/** Kind → count table: the top 12, with "Show all (N)" for the rest. */
+function KindCounts({ title, counts }: { title: string; counts: Record<string, number> }) {
+  const [all, setAll] = useState(false);
+  const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const shown = all ? rows : rows.slice(0, TOP);
+  return (
+    <div>
+      <table className="data-table compact">
+        <thead>
+          <tr>
+            <th>{title}</th>
+            <th className="num">Count</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map(([k, v]) => (
+            <tr key={k}>
+              <td>{k}</td>
+              <td className="num">{fmt.format(v)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rows.length > TOP && (
+        <button type="button" className="link-btn small-text" aria-expanded={all} onClick={() => setAll((x) => !x)}>
+          {all ? `Show top ${TOP}` : `Show all (${rows.length})`}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** Which sources an upload produced (one per zip entry), collapsed by default. */
@@ -71,12 +100,18 @@ function UploadSources({ upload, all }: { upload: UploadInfo; all: Source[] }) {
                 {when(s.collected_at)} <span className="muted">({collectedSourceLabel(s.collected_at_source)})</span>
               </>
             ) : (
-              <span className="warn-text" title="Merged as union: prefix the file name with YYYYMMDDHHMMSS_ to order it.">
+              <span className="warn-text" title="Merged as union: prefix the file name with YYYYMMDD_ or YYYYMMDDHHMMSS_ to order it.">
                 undated
               </span>
             )}{" "}
-            · {fmt.format(s.objects)} objects
-            {s.superseded_objects > 0 && <span className="muted"> ({fmt.format(s.superseded_objects)} superseded)</span>}
+            {LOGON_FORMATS.has(s.format) ? (
+              <span title="Logon records become HasSession edges">· {fmt.format(s.records)} logon records (→ HasSession edges)</span>
+            ) : (
+              <>
+                · {fmt.format(s.objects)} objects
+                {s.superseded_objects > 0 && <span className="muted"> ({fmt.format(s.superseded_objects)} superseded)</span>}
+              </>
+            )}
           </li>
         ))}
       </ul>
@@ -85,6 +120,13 @@ function UploadSources({ upload, all }: { upload: UploadInfo; all: Source[] }) {
 }
 
 function StatsSummary({ stats }: { stats: Stats }) {
+  if (stats.nodes === 0 && !stats.loaded_at) {
+    return (
+      <EmptyState title="No graph loaded yet">
+        Upload collector data, then press Rebuild graph. Findings, paths and reports appear once it is loaded.
+      </EmptyState>
+    );
+  }
   return (
     <>
       <div className="stat-grid">
@@ -111,38 +153,8 @@ function StatsSummary({ stats }: { stats: Stats }) {
       </p>
       {stats.nodes > 0 && (
         <div className="two-col">
-          <table className="data-table compact">
-            <thead>
-              <tr>
-                <th>Node kind</th>
-                <th className="num">Count</th>
-              </tr>
-            </thead>
-            <tbody>
-              {topEntries(stats.node_kinds, 12).map(([k, v]) => (
-                <tr key={k}>
-                  <td>{k}</td>
-                  <td className="num">{fmt.format(v)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <table className="data-table compact">
-            <thead>
-              <tr>
-                <th>Edge kind</th>
-                <th className="num">Count</th>
-              </tr>
-            </thead>
-            <tbody>
-              {topEntries(stats.edge_kinds, 12).map(([k, v]) => (
-                <tr key={k}>
-                  <td>{k}</td>
-                  <td className="num">{fmt.format(v)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <KindCounts title="Node kind" counts={stats.node_kinds} />
+          <KindCounts title="Edge kind" counts={stats.edge_kinds} />
         </div>
       )}
     </>
@@ -291,7 +303,7 @@ export function DataView() {
         </div>
         {stats ? <StatsSummary stats={stats} /> : !error && <p className="muted">Loading…</p>}
       </section>
-      <DataQuality generation={health?.generation ?? null} />
+      <DataQuality generation={health?.generation ?? null} loaded={!!health?.graph_loaded} />
       </div>
       <section className="card">
       <h2>Upload collector data</h2>
@@ -454,9 +466,15 @@ export function DataView() {
         </ul>
       )}
       </section>
-      {sources !== undefined && <SourcesSection data={sources} />}
-      {isAdmin && <DatabaseManagement onCleared={() => void refresh()} />}
+      {sources !== undefined && (stats?.nodes ?? 0) > 0 && <SourcesSection data={sources} />}
       </div>
+      {isAdmin && (
+        <section className="danger-zone" aria-labelledby="danger-zone-title">
+          <h2 id="danger-zone-title">Danger zone</h2>
+          <p className="muted small-text">Permanent deletions. Nothing here can be undone.</p>
+          <DatabaseManagement onCleared={() => void refresh()} />
+        </section>
+      )}
     </div>
   );
 }

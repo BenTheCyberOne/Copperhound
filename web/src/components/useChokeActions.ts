@@ -49,7 +49,7 @@ export function useChokeActions(zone: string) {
 
   const addChoke = (cp: ChokePoint) => {
     const n = addEdges([{ src: cp.src, dst: cp.dst, kind: cp.kind }]);
-    notify(n > 0 ? `Added ${cp.kind} edge to the fix list.` : "That edge is already in the fix list.");
+    notify(n > 0 ? `Added ${cp.kind} edge to the fix list (Remediation).` : "That edge is already in the fix list.");
   };
 
   return { shown, showChoke, addChoke };

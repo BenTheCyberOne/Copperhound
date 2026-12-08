@@ -51,7 +51,8 @@ pub fn tier0_nodes(g: &Graph) -> Vec<u32> {
 /// made Tier Zero by membership, so a broad group nested into a Tier Zero group
 /// stays visible as exposure instead of turning the whole directory Tier Zero.
 pub(crate) fn is_broad_group(oid: &str) -> bool {
-    ["-513", "-514", "-515", "S-1-5-11", "S-1-1-0", "S-1-5-32-545", "S-1-5-32-546"].iter().any(|s| oid.ends_with(s))
+    ["513", "514", "515"].iter().any(|r| ch_model::has_domain_rid(oid, r))
+        || ["S-1-5-11", "S-1-1-0", "S-1-5-32-545", "S-1-5-32-546"].iter().any(|s| ch_model::is_well_known_sid(oid, s))
 }
 
 /// Transitive members (`MemberOf`, `AZMemberOf`) of Tier Zero nodes that are
@@ -59,10 +60,17 @@ pub(crate) fn is_broad_group(oid: &str) -> bool {
 /// Tier Zero too. Membership is not followed through broad built-in groups
 /// (Domain Users, Domain Computers, Authenticated Users, Everyone, ...).
 pub fn tier0_members(g: &Graph) -> Vec<u32> {
+    let is_t0 = |i: u32| g.has_flag(i, ch_model::flags::TIER0);
+    members_of(g, &is_t0, &|_| false)
+}
+
+/// Transitive members of the nodes `is_t0` holds, not walking through nodes
+/// `block` holds (an operator unmarked them).
+fn members_of(g: &Graph, is_t0: &dyn Fn(u32) -> bool, block: &dyn Fn(u32) -> bool) -> Vec<u32> {
     let kinds = [ek::MEMBER_OF, ch_model::ek_of("AZMemberOf")];
     let n = g.node_count();
     let mut seen = Bits::new(n);
-    let mut stack: Vec<u32> = (0..n as u32).filter(|&i| g.has_flag(i, ch_model::flags::TIER0)).collect();
+    let mut stack: Vec<u32> = (0..n as u32).filter(|&i| is_t0(i)).collect();
     for &t in &stack {
         seen.set(t);
     }
@@ -73,7 +81,7 @@ pub fn tier0_members(g: &Graph) -> Vec<u32> {
         }
         let (ss, ks) = g.in_edges(x);
         for (&m, k) in ss.iter().zip(ks) {
-            if kinds.contains(k) && !seen.get(m) && !is_broad_group(g.oid(m)) {
+            if kinds.contains(k) && !seen.get(m) && !is_broad_group(g.oid(m)) && !block(m) {
                 seen.set(m);
                 out.push(m);
                 stack.push(m);
@@ -84,6 +92,121 @@ pub fn tier0_members(g: &Graph) -> Vec<u32> {
     out
 }
 
+/// Tier Zero that follows from other Tier Zero objects, to a fixed point:
+///
+/// - holders of a Tier Zero Entra role (`AZHasRole`, or PIM-eligible
+///   `AZRoleEligible`: they can activate it), on tenant-wide role nodes only
+///   (role nodes scoped to an administrative unit or object are not Tier Zero);
+/// - members of Tier Zero groups (see [`tier0_members`]);
+/// - OUs and containers that hold a Tier Zero object, at any depth: control
+///   of the container (an inheritable ACE, a linked GPO) controls the object;
+/// - GPOs linked to a Tier Zero domain, OU or container: whoever edits them
+///   runs code on the Tier Zero objects in scope.
+///
+/// Nodes this sets are flagged [`flags::TIER0_DERIVED`](ch_model::flags::TIER0_DERIVED)
+/// as well, so the derivation can be redone when operator marks change
+/// ([`repropagate_tier0`]). Nodes for which `block` is true are never made
+/// Tier Zero (nor propagated through). Returns the number of nodes it made
+/// Tier Zero.
+pub fn propagate_tier0(g: &mut Graph, block: &dyn Fn(u32) -> bool) -> u64 {
+    use ch_model::flags::{TIER0, TIER0_DERIVED};
+    let n = g.node_count();
+    let mut t0 = Bits::new(n);
+    for i in 0..n as u32 {
+        if g.has_flag(i, TIER0) {
+            t0.set(i);
+        }
+    }
+    let role_edges = [ch_model::ek_of("AZHasRole"), ch_model::ek_of("AZRoleEligible")];
+    let mut added: Vec<u32> = Vec::new();
+    loop {
+        let mut new: Vec<u32> = Vec::new();
+        let mut fresh = Bits::new(n);
+        let add = |t0: &Bits, fresh: &mut Bits, new: &mut Vec<u32>, i: u32| -> bool {
+            let ok = !t0.get(i) && !fresh.get(i) && !block(i);
+            if ok {
+                fresh.set(i);
+                new.push(i);
+            }
+            ok
+        };
+        // Role holders.
+        for r in (0..n as u32).filter(|&i| t0.get(i) && g.kind(i) == NodeKind::AzRole) {
+            let (ss, ks) = g.in_edges(r);
+            for (&h, k) in ss.iter().zip(ks) {
+                if role_edges.contains(k) {
+                    add(&t0, &mut fresh, &mut new, h);
+                }
+            }
+        }
+        // Group members.
+        for m in members_of(g, &|i| t0.get(i), block) {
+            add(&t0, &mut fresh, &mut new, m);
+        }
+        // Containers above Tier Zero objects (and above the ones found here).
+        let mut stack: Vec<u32> = (0..n as u32).filter(|&i| t0.get(i)).chain(new.iter().copied()).collect();
+        while let Some(c) = stack.pop() {
+            let (ss, ks) = g.in_edges(c);
+            for (&p, &k) in ss.iter().zip(ks) {
+                if k == ek::CONTAINS && matches!(g.kind(p), NodeKind::Ou | NodeKind::Container) && add(&t0, &mut fresh, &mut new, p) {
+                    stack.push(p);
+                }
+            }
+        }
+        // GPOs linked to Tier Zero scopes (including the containers found above).
+        let scopes: Vec<u32> = (0..n as u32)
+            .filter(|&i| matches!(g.kind(i), NodeKind::Domain | NodeKind::Ou | NodeKind::Container) && (t0.get(i) || fresh.get(i)))
+            .collect();
+        for s in scopes {
+            let (ss, ks) = g.in_edges(s);
+            for (&p, &k) in ss.iter().zip(ks) {
+                if k == ek::GP_LINK && g.kind(p) == NodeKind::Gpo {
+                    add(&t0, &mut fresh, &mut new, p);
+                }
+            }
+        }
+        if new.is_empty() {
+            break;
+        }
+        for &i in &new {
+            t0.set(i);
+        }
+        added.extend(new);
+    }
+    for &i in &added {
+        g.set_flag(i, TIER0, true);
+        g.set_flag(i, TIER0_DERIVED, true);
+    }
+    added.len() as u64
+}
+
+/// Redo [`propagate_tier0`] after operator marks changed the Tier Zero seeds:
+/// clear what was derived before (except nodes in `keep`, which an operator
+/// marked Tier Zero), propagate again from the remaining Tier Zero nodes
+/// without going through `block` (nodes an operator unmarked), and recompute
+/// the Tier 1 / Tier 2 flags, which depend on Tier Zero.
+pub fn repropagate_tier0(g: &mut Graph, keep: &dyn Fn(u32) -> bool, block: &dyn Fn(u32) -> bool) -> u64 {
+    use ch_model::flags::{TIER0, TIER0_DERIVED, TIER1, TIER2};
+    for i in g.nodes_with_flag(TIER0_DERIVED) {
+        g.set_flag(i, TIER0_DERIVED, false);
+        if !keep(i) {
+            g.set_flag(i, TIER0, false);
+        }
+    }
+    let added = propagate_tier0(g, block);
+    for i in 0..g.node_count() as u32 {
+        g.set_flag(i, TIER1, false);
+        g.set_flag(i, TIER2, false);
+    }
+    for (id, bits) in tiers(g) {
+        for f in [TIER1, TIER2] {
+            if bits & f != 0 {
+                g.set_flag(id, f, true);
+            }
+        }
+    }
+    added
+}
 
 /// Forests: connected components of domains over `SameForestTrust` (either
 /// direction — intra-forest trusts are two-way and transitive).
@@ -224,6 +347,66 @@ impl<'g> Members<'g> {
         self.cache.lock().insert(id, v.clone());
         v
     }
+}
+
+/// Why a Tier Zero node is Tier Zero, in one sentence (`None` when it is not).
+/// Operator marks are not visible here; the server adds them.
+pub fn tier0_reason(g: &Graph, id: u32) -> Option<String> {
+    use ch_model::flags::{HIGHVALUE, TIER0};
+    if !g.has_flag(id, TIER0) {
+        return None;
+    }
+    let t0 = |i: u32| g.has_flag(i, TIER0);
+    if let Some(name) = ch_model::well_known_tier0_name(g.oid(id)).filter(|_| matches!(g.kind(id), NodeKind::Group | NodeKind::Unknown)) {
+        return Some(format!("Built-in Tier Zero group ({name})."));
+    }
+    let by_kind = match g.kind(id) {
+        NodeKind::Domain => Some("Domain object: whoever controls it controls the domain."),
+        NodeKind::EnterpriseCa | NodeKind::RootCa | NodeKind::AiaCa | NodeKind::NtAuthStore => {
+            Some("AD CS trust object: whoever controls it can issue certificates that log on as anyone.")
+        }
+        NodeKind::CertTemplate => Some("Certificate template: write access lets anyone make it issue logon certificates for any user (ESC4)."),
+        NodeKind::AzTenant => Some("Entra tenant."),
+        NodeKind::AzRole => Some("Tier Zero Entra role: its holders can take over the tenant."),
+        _ => None,
+    };
+    if let Some(r) = by_kind {
+        return Some(r.into());
+    }
+    let (dsts, ks) = g.out_edges(id);
+    let out = || dsts.iter().copied().zip(ks.iter().copied());
+    let hosts_ca = ch_model::ek_of("HostsCAService");
+    if g.kind(id) == NodeKind::Computer {
+        if out().any(|(d, k)| k == ek::MEMBER_OF && ch_model::is_domain_controllers_group(g.oid(d))) {
+            return Some("Domain controller.".into());
+        }
+        if out().any(|(_, k)| k == hosts_ca) {
+            return Some("Hosts a certificate authority.".into());
+        }
+    }
+    if hybrid::tier0_nodes(g).binary_search(&id).is_ok() {
+        return Some("Entra Connect: a sync account, the server that holds its credentials, or the Seamless SSO account.".into());
+    }
+    if g.has_flag(id, HIGHVALUE) {
+        return Some("Marked high value by the collector.".into());
+    }
+    let named = |d: u32| g.name(d).to_string();
+    let (has_role, eligible) = (ch_model::ek_of("AZHasRole"), ch_model::ek_of("AZRoleEligible"));
+    if let Some((d, k)) = out().find(|&(d, k)| (k == has_role || k == eligible) && t0(d) && g.kind(d) == NodeKind::AzRole) {
+        let how = if k == eligible { "Eligible (PIM) for" } else { "Holds" };
+        return Some(format!("{how} the Tier Zero Entra role {}.", named(d)));
+    }
+    let az_member = ch_model::ek_of("AZMemberOf");
+    if let Some((d, _)) = out().find(|&(d, k)| (k == ek::MEMBER_OF || k == az_member) && t0(d)) {
+        return Some(format!("Member of the Tier Zero group {}.", named(d)));
+    }
+    if let Some((d, _)) = out().find(|&(d, k)| k == ek::CONTAINS && t0(d)) {
+        return Some(format!("Contains the Tier Zero object {}: control of the container controls it.", named(d)));
+    }
+    if let Some((d, _)) = out().find(|&(d, k)| k == ek::GP_LINK && t0(d)) {
+        return Some(format!("Linked to {}: whoever edits this GPO runs code on the Tier Zero objects there.", named(d)));
+    }
+    Some("Tagged Tier Zero at ingest.".into())
 }
 
 #[cfg(test)]

@@ -112,7 +112,7 @@ pub const CATALOG: &[FindingDef] = &[
        "MATCH (a:Domain)-[r:SpoofSIDHistory]->(b:Domain) RETURN r",
        desc: "A domain trusts another forest without SID filtering (quarantine), so SIDs in the SID history of tickets from that forest are honoured.",
        impact: "Whoever compromises the trusted forest can forge tickets carrying privileged SIDs of the trusting domain (RID >= 1000) and take it over: the forest boundary is not a security boundary.",
-       fix: "Enable SID filtering on the trust (`netdom trust <trusting> /domain:<trusted> /quarantine:yes` for external trusts, `/enablesidhistory:no` for forest trusts)."),
+       fix: "Enable SID filtering on the trust, on the trusting side: `netdom trust` with `/quarantine:yes` for external trusts, `/enablesidhistory:no` for forest trusts. Each item's fix command names the two domains."),
     // ------------------------------------------------------------ AD high
     f!("ntlm-relay-adcs", High, "ADCS", Edges, "Computers whose NTLM can be relayed to AD CS (ESC8 / ESC11)", ["T1187", "T1557.001", "T1649"],
        "MATCH (a:Group)-[r:CoerceAndRelayNTLMToADCS|CoerceAndRelayNTLMToADCSRPC]->(c:Computer) WHERE NOT c.tier0 RETURN r",
@@ -133,15 +133,16 @@ pub const CATALOG: &[FindingDef] = &[
        "MATCH (a:Domain)-[r:AbuseTGTDelegation]->(b:Domain) RETURN r",
        desc: "A domain trusts another forest with TGT delegation enabled.",
        impact: "From the trusted forest an attacker can coerce a DC of the trusting domain to authenticate to an unconstrained delegation host (any DC qualifies) and capture its TGT.",
-       fix: "Disable TGT delegation across the trust: `netdom trust <trusting> /domain:<trusted> /EnableTGTDelegation:no`."),
-    f!("coerce-to-tgt", High, "Active Directory", Edges, "Unconstrained delegation outside Tier Zero", ["T1558", "T1187"],
-       "MATCH (p)-[r:CoerceToTGT]->(d:Domain) WHERE NOT p.tier0 RETURN r",
-       desc: "Enabled accounts trusted for unconstrained delegation that are not Tier Zero.",
+       fix: "Disable TGT delegation across the trust, on the trusting side: `netdom trust` with `/EnableTGTDelegation:No`. Each item's fix command names the two domains."),
+    f!("coerce-to-tgt", High, "Active Directory", Nodes, "Unconstrained delegation outside Tier Zero", ["T1558", "T1187"],
+       "MATCH (p)-[:CoerceToTGT]->(d:Domain) WHERE NOT p.tier0 RETURN DISTINCT p",
+       measure: "MATCH (p)-[r:CoerceToTGT]->(d:Domain) WHERE NOT p.tier0 RETURN r",
+       desc: "Enabled accounts trusted for unconstrained delegation that are not Tier Zero. Each is counted once, whatever the number of domains it can capture tickets from (its own and those that trust it).",
        impact: "An attacker who controls one can coerce a domain controller to authenticate to it (e.g. via the print spooler or EFSRPC) and capture the DC's TGT, compromising the domain.",
-       fix: "Replace unconstrained delegation with constrained or resource-based delegation, disable the Print Spooler on DCs, and add privileged accounts to Protected Users."),
+       fix: "Turn off unconstrained delegation on the account (`Set-ADComputer <name> -TrustedForDelegation $false`, or `Set-ADUser` for a user) and use constrained or resource-based delegation where the service needs it. Disable the Print Spooler on DCs, and add privileged accounts to Protected Users."),
     f!("kerberoastable-privileged", High, "Active Directory", Nodes, "Kerberoastable privileged accounts", ["T1558.003"],
-       "MATCH (u:User {hasspn:true, enabled:true}) WHERE u.tier0 OR u.admincount RETURN u",
-       desc: "Privileged user accounts that have a service principal name.",
+       "MATCH (u:User {hasspn:true, enabled:true}) WHERE (u.gmsa IS NULL OR NOT u.gmsa) AND (u.msa IS NULL OR NOT u.msa) AND (u.tier0 OR u.admincount OR exists((u)-[:MemberOf*0..]->()-[:DCSync|GenericAll|GenericWrite|WriteOwner|WriteDacl|Owns|AllExtendedRights|AddMember|ForceChangePassword|AddKeyCredentialLink|AddAllowedToAct|WriteAccountRestrictions|AdminTo]->({tier0:true}))) RETURN u",
+       desc: "User accounts with a service principal name that are Tier Zero, carry adminCount, or hold a control right (DCSync, GenericAll, local admin, ...) over a Tier Zero object directly or through their groups. Managed service accounts are left out: their passwords are random and rotated.",
        impact: "Any domain user can request a service ticket for these accounts and crack the password offline.",
        fix: "Remove SPNs from privileged accounts; run services as group Managed Service Accounts (gMSA). Where an SPN must stay, use a 30+ character random password and AES-only encryption."),
     f!("asrep-roastable", High, "Active Directory", Nodes, "Accounts without Kerberos pre-authentication", ["T1558.004"],
@@ -155,8 +156,8 @@ pub const CATALOG: &[FindingDef] = &[
        impact: "Service tickets for these accounts are encrypted with RC4 (or DES), which can be cracked offline far faster than AES (Kerberoasting), and DES keys can be brute-forced outright. Windows is retiring RC4 for Kerberos, so these accounts will also stop working.",
        fix: "Set msDS-SupportedEncryptionTypes to 0x18 (AES128 + AES256) and reset the password so AES keys exist. Check first that the services using the account support AES."),
     f!("privileged-sessions", High, "Active Directory", Edges, "Privileged sessions on non-Tier Zero computers", ["T1003.001"],
-       "MATCH (c:Computer)-[r:HasSession]->(u:User {admincount:true}) WHERE NOT c.tier0 RETURN r",
-       desc: "Privileged users are logged on to computers outside Tier Zero.",
+       "MATCH (c:Computer)-[r:HasSession]->(u:User) WHERE (u.tier0 OR u.admincount) AND NOT c.tier0 RETURN r",
+       desc: "Tier Zero or adminCount users are logged on to computers outside Tier Zero.",
        impact: "Their credentials are in memory on lower-tier hosts; local administrators of those hosts can extract them.",
        fix: "Enforce tiered administration: privileged accounts log on only to Tier Zero hosts or PAWs. Use 'Deny log on' user rights via GPO and Authentication Policy Silos."),
     // ------------------------------------------------------------ tiering (Tier 1 / Tier 2 flags from ingest)
@@ -165,9 +166,9 @@ pub const CATALOG: &[FindingDef] = &[
        desc: "Workstations, or accounts that only administer workstations, hold control rights over Tier 1 servers or Tier 1 administrators.",
        impact: "Tier 2 is where users browse and open mail, so it is compromised first. From there these rights reach the servers, and every account that administers them.",
        fix: "Remove the rights, or move the principal up to Tier 1 and give it no Tier 2 role. Tier 1 objects should be controlled from Tier 1 or Tier Zero only."),
-    f!("tier-cross-admin", Medium, "Active Directory", Nodes, "Accounts that administer both servers and workstations", ["T1078.002"],
-       "MATCH (u:User) WHERE u.tier1 AND u.tier2 AND u.enabled = true AND NOT u.tier0 RETURN u",
-       desc: "These enabled accounts are local administrators of Tier 1 servers and of Tier 2 workstations, directly or through groups.",
+    f!("tier-cross-admin", Medium, "Active Directory", Nodes, "Accounts and groups that administer both servers and workstations", ["T1078.002"],
+       "MATCH (p:User|Group) WHERE p.tier1 AND p.tier2 AND NOT p.tier0 AND (p:Group OR p.enabled = true) AND NOT exists((p)-[:MemberOf]->(:Group {tier1:true, tier2:true})) RETURN p",
+       desc: "These enabled accounts and groups are local administrators of Tier 1 servers and of Tier 2 workstations. A group is listed instead of its members when the group itself holds both; members of such a group are only listed when they get the mix some other way.",
        impact: "Signing in to a workstation leaves the account's credentials there. Anyone who takes that workstation can reuse them on the servers.",
        fix: "Split the role: a separate account for server administration that never signs in to workstations, and remove server admin rights from the workstation account. Enforce it with 'Deny log on' user rights or Authentication Policy Silos."),
     f!("tier1-logon-tier2", Medium, "Active Directory", Edges, "Server administrators logged on to workstations", ["T1003.001"],
@@ -216,13 +217,13 @@ pub const CATALOG: &[FindingDef] = &[
        impact: "Microsoft published the key that encrypts these passwords (MS14-025), so every authenticated user can read SYSVOL and decrypt them. Often the account is a local administrator on every computer the GPO applies to.",
        fix: "Delete the preference items that hold passwords (search the GPO's Preferences XML for cpassword), change every password they contained, and use Windows LAPS for local administrator passwords."),
     f!("gpo-control", High, "Active Directory", Edges, "Non-Tier Zero control of Group Policy objects", ["T1484.001"],
-       "MATCH (p)-[r:GenericAll|GenericWrite|WriteOwner|WriteDacl|Owns]->(g:GPO) WHERE NOT p.tier0 RETURN r",
-       desc: "Principals outside Tier Zero can modify GPOs.",
-       impact: "A modified GPO executes code on every computer and user it applies to — including Tier Zero when linked at the domain or DC OU.",
-       fix: "Restrict GPO edit rights to Tier Zero administrators (Group Policy Creator Owners and dedicated GPO admin groups); review GPO ownership."),
+       "MATCH (p)-[r:GenericAll|GenericWrite|WriteOwner|WriteDacl|Owns]->(g:GPO) WHERE NOT p.tier0 AND NOT g.tier0 RETURN r",
+       desc: "Principals outside Tier Zero can modify GPOs that are not Tier Zero. GPOs linked where Tier Zero objects live (the domain, the Domain Controllers OU) are Tier Zero, and rights over them are reported under 'Non-Tier Zero principals control Tier Zero objects'.",
+       impact: "A modified GPO executes code on every computer and user it applies to.",
+       fix: "Remove the edit rights with Set-GPPermission or GPMC (Delegation tab), which changes the AD object and the SYSVOL folder together; review GPO ownership."),
     f!("credential-readers", High, "Active Directory", Edges, "Non-Tier Zero readers of LAPS / gMSA passwords", ["T1555"],
-       "MATCH (p)-[r:ReadLAPSPassword|SyncLAPSPassword|ReadGMSAPassword]->(t) WHERE NOT p.tier0 RETURN r",
-       desc: "Principals that can read local administrator (LAPS) or gMSA passwords.",
+       "MATCH (p)-[r:ReadLAPSPassword|SyncLAPSPassword|ReadGMSAPassword]->(t) WHERE NOT p.tier0 AND NOT (type(r) = 'ReadGMSAPassword' AND p:Computer) RETURN r",
+       desc: "Principals that can read local administrator (LAPS) or gMSA passwords. Computers allowed to retrieve a gMSA password are left out: that is how the hosts running the service get it.",
        impact: "Readers can become local administrator of the computer or act as the service account.",
        fix: "Scope LAPS read permissions per OU to the support team for that tier only; limit PrincipalsAllowedToRetrieveManagedPassword to the hosts that run the service."),
     f!("azureadssoacc", High, "Hybrid", Nodes, "Seamless SSO account not in Tier Zero", ["T1606.002"],
@@ -277,13 +278,13 @@ pub const CATALOG: &[FindingDef] = &[
        impact: "Golden tickets forged with a previously stolen krbtgt key keep working until the key is rotated twice.",
        fix: "Rotate the krbtgt password twice (with replication in between) on a regular schedule."),
     f!("legacy-os", Medium, "Active Directory", Nodes, "Unsupported operating systems", ["T1210"],
-       "MATCH (c:Computer {enabled:true}) WHERE c.operatingsystem CONTAINS '2000' OR c.operatingsystem CONTAINS '2003' OR c.operatingsystem CONTAINS '2008' OR c.operatingsystem CONTAINS '2012' OR c.operatingsystem CONTAINS 'XP' OR c.operatingsystem CONTAINS 'VISTA' OR c.operatingsystem CONTAINS 'WINDOWS 7' OR c.operatingsystem CONTAINS 'STANDARD 7' OR c.operatingsystem CONTAINS 'WINDOWS 8' RETURN c",
-       desc: "Enabled computers running end-of-life Windows versions.",
-       impact: "No security updates; exposed to known remote code execution vulnerabilities.",
-       fix: "Upgrade or isolate these systems; remove privileged sessions and credentials from them."),
+       "MATCH (c:Computer {enabled:true}) WHERE os_end_of_support(c.operatingsystem, c.operatingsystemversion) < days_ago(0) RETURN c",
+       desc: "Enabled computers running a Windows version whose Microsoft support has ended (for example Windows 7, Server 2012 R2, and Windows 10 since 14 October 2025). Windows 11 versions are only checked when the build number was collected.",
+       impact: "No security updates, unless the organisation pays for Extended Security Updates: these hosts stay exposed to every remote code execution vulnerability published since.",
+       fix: "Upgrade these systems, or enrol them in Extended Security Updates while you do; isolate what cannot be upgraded and remove privileged sessions and credentials from it."),
     f!("no-laps", Low, "Active Directory", Nodes, "Computers without LAPS", ["T1078.003"],
-       "MATCH (c:Computer {enabled:true}) WHERE NOT c.haslaps AND NOT c.tier0 RETURN c",
-       desc: "Enabled computers without a managed local administrator password.",
+       "MATCH (c:Computer {enabled:true}) WHERE NOT c.haslaps AND NOT c.tier0 AND (c.operatingsystem IS NULL OR toLower(c.operatingsystem) CONTAINS 'windows') RETURN c",
+       desc: "Enabled Windows computers (or computers of unknown operating system) without a managed local administrator password. Linux and other systems joined to AD are left out: LAPS does not manage them.",
        impact: "Shared local administrator passwords allow lateral movement between machines.",
        fix: "Deploy Windows LAPS to all workstations and member servers."),
     // ------------------------------------------------------------ ADCS
@@ -350,8 +351,8 @@ pub const CATALOG: &[FindingDef] = &[
        impact: "Anyone who can authenticate as the application (secret, certificate, owner, or managed identity) can grant themselves Global Administrator or add members to privileged groups.",
        fix: "Remove the application permission or replace it with a least-privilege scope; protect the app's credentials and owners as Tier Zero."),
     f!("az-hybrid-tier0", Critical, "Hybrid", Edges, "Synced on-prem accounts holding Tier Zero Entra roles", ["T1078.004"],
-       "MATCH (u:User)-[r:SyncedToEntraUser]->(a:AZUser)-[:AZHasRole]->(role:AZRole {tier0:true}) RETURN r",
-       desc: "Entra Tier Zero roles are held by accounts synchronised from Active Directory.",
+       "MATCH (u:User)-[r:SyncedToEntraUser]->(a:AZUser)-[:AZMemberOf*0..]->()-[:AZHasRole|AZRoleEligible]->(role:AZRole {tier0:true}) RETURN r",
+       desc: "Entra Tier Zero roles are held by, or eligible (PIM) to, accounts synchronised from Active Directory, directly or through a role-assignable group.",
        impact: "Compromising the on-premises account (or AD itself) yields cloud Global Administrator.",
        fix: "Use cloud-only, MFA-enforced accounts for Entra privileged roles; keep synced accounts unprivileged."),
     f!("az-hybrid-group-roles", High, "Hybrid", Edges, "Synced on-prem groups holding Entra roles", ["T1098", "T1078.004"],
@@ -489,12 +490,12 @@ pub const CATALOG: &[FindingDef] = &[
        impact: "IT compromise reaches into the control network directly, bypassing the OT DMZ; from these hosts an attacker can operate the process or move on to engineering workstations.",
        fix: "Route all access from IT through the OT DMZ jump host with dedicated OT accounts; remove IT groups (and broad groups such as Domain Users) from local groups of OT hosts."),
     f!("ot-legacy-os", Medium, "OT", Nodes, "Legacy Windows in OT", ["T0866"],
-       "MATCH (c:Computer {enabled:true}) WHERE c.purdue_level <= 3 AND (c.operatingsystem CONTAINS '2000' OR c.operatingsystem CONTAINS '2003' OR c.operatingsystem CONTAINS '2008' OR c.operatingsystem CONTAINS '2012' OR c.operatingsystem CONTAINS 'XP' OR c.operatingsystem CONTAINS 'VISTA' OR c.operatingsystem CONTAINS 'WINDOWS 7' OR c.operatingsystem CONTAINS 'STANDARD 7' OR c.operatingsystem CONTAINS 'WINDOWS 8') RETURN c",
-       desc: "Purdue level 0-3 computers run Windows versions past end of support (2000, XP, Vista, 7, Embedded 7, 8 / 8.1, Server 2003-2012 R2).",
+       "MATCH (c:Computer {enabled:true}) WHERE c.purdue_level <= 3 AND os_end_of_support(c.operatingsystem, c.operatingsystemversion) < days_ago(0) RETURN c",
+       desc: "Purdue level 0-3 computers run Windows versions past end of support (such as XP, 7, Embedded 7, 8.1, Server 2008-2012 R2, and Windows 10 since 14 October 2025).",
        impact: "Unpatched remote code execution vulnerabilities give an attacker on the network an easy foothold next to the controllers.",
        fix: "Plan upgrades with the control system vendor. Until then, isolate these hosts in their own zone, allow only the conduits the process needs, and disable unused services (SMB, RDP) where the vendor permits."),
     f!("ot-no-laps", Medium, "OT", Nodes, "OT hosts without LAPS", ["T0859"],
-       "MATCH (c:Computer {enabled:true}) WHERE c.purdue_level <= 3 AND NOT c.haslaps RETURN c",
+       "MATCH (c:Computer {enabled:true}) WHERE c.purdue_level <= 3 AND NOT c.haslaps AND (c.operatingsystem IS NULL OR toLower(c.operatingsystem) CONTAINS 'windows') RETURN c",
        desc: "Purdue level 0-3 computers without a LAPS-managed local administrator password.",
        impact: "OT hosts often share one local administrator password; one compromised host gives local admin on the others.",
        fix: "Deploy Windows LAPS where the vendor supports it; otherwise set unique local administrator passwords and keep them in a vault, and disable the built-in Administrator for network logons."),
@@ -507,7 +508,13 @@ pub const CATALOG: &[FindingDef] = &[
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Exposure {
+    /// Principals that would lose every path to the target if these edges
+    /// went (0 when they all have another way in).
     pub principals_cut: u64,
+    /// Principals with a path to the target through at least one of these
+    /// edges: how many attackers' paths the weakness is on, whether or not
+    /// they have alternatives.
+    pub principals_through: u64,
     pub percent_of_exposed: f64,
     /// What the principals lose their paths to ("Tier Zero", "OT controllers").
     pub target: &'static str,
@@ -559,9 +566,10 @@ pub fn baseline(g: &Graph, tier0: &[u32]) -> u64 {
 /// [`Target`] measure against it.
 pub fn evaluate_one(g: &Graph, def: &'static FindingDef, tier0: &[u32], baseline: u64, cancel: &Cancel) -> Option<FindingResult> {
     let res = run_capped(g, def.query, FINDING_ITEM_CAP, FINDING_ITEM_CAP, cancel).ok()?;
+    // One item per edge / node, however many matches reach it.
     let items = match def.kind {
-        ItemKind::Edges => Items::Edges(res.edges.clone()),
-        ItemKind::Nodes => Items::Nodes(res.nodes.clone()),
+        ItemKind::Edges => Items::Edges(dedup_keep_order(&res.edges)),
+        ItemKind::Nodes => Items::Nodes(dedup_keep_order(&res.nodes)),
     };
     if items.is_empty() {
         return None;
@@ -583,31 +591,65 @@ pub fn evaluate_one(g: &Graph, def: &'static FindingDef, tier0: &[u32], baseline
         Some(q) => run_capped(g, q, FINDING_ITEM_CAP, FINDING_ITEM_CAP, cancel).ok().map(|r| r.edges),
         None => None,
     };
+    let measure = |es: Vec<EdgeKey>| {
+        let through = principals_through(g, targets, &es);
+        let removal = Removal { edges: es.into_iter().collect(), ..Default::default() };
+        let after = exposure_with(g, targets, &removal, 0).exposed_principals;
+        let cut = baseline.saturating_sub(after);
+        Exposure { principals_cut: cut, principals_through: through, percent_of_exposed: 100.0 * cut as f64 / baseline as f64, target: label }
+    };
     let exposure = match (&items, measured) {
-        (_, Some(es)) if baseline > 0 => {
-            let removal = Removal { edges: es.into_iter().collect(), ..Default::default() };
-            let after = exposure_with(g, targets, &removal, 0).exposed_principals;
-            let cut = baseline.saturating_sub(after);
-            Some(Exposure { principals_cut: cut, percent_of_exposed: 100.0 * cut as f64 / baseline as f64, target: label })
-        }
-        (Items::Edges(es), None) if baseline > 0 => {
-            let removal = Removal { edges: es.iter().copied().collect(), ..Default::default() };
-            let after = exposure_with(g, targets, &removal, 0).exposed_principals;
-            let cut = baseline.saturating_sub(after);
-            Some(Exposure { principals_cut: cut, percent_of_exposed: 100.0 * cut as f64 / baseline as f64, target: label })
-        }
+        (_, Some(es)) if baseline > 0 => Some(measure(es)),
+        (Items::Edges(es), None) if baseline > 0 => Some(measure(es.clone())),
         _ => None,
     };
     Some(FindingResult { def, items, truncated: res.truncated, exposure })
 }
 
-/// Order by severity, then by exposure impact.
+/// Principals (enabled, outside the targets and Tier Zero) with a path to
+/// `targets` that uses at least one of `edges`: they reach an edge's source,
+/// and its destination is a target or reaches one.
+pub fn principals_through(g: &Graph, targets: &[u32], edges: &[EdgeKey]) -> u64 {
+    use ch_engine::{par_bfs, Dir, EdgeFilter, INF};
+    if targets.is_empty() || edges.is_empty() {
+        return 0;
+    }
+    let f = EdgeFilter::traversable(g);
+    let allow = |_: u32, _: u32, k: u16| f.allows(k);
+    let to_target = par_bfs(g, targets, Dir::Reverse, &allow).dist;
+    let mut sources: Vec<u32> = edges.iter().filter(|&&(_, d, k)| f.allows(k) && to_target[d as usize] != INF).map(|&(s, _, _)| s).collect();
+    sources.sort_unstable();
+    sources.dedup();
+    if sources.is_empty() {
+        return 0;
+    }
+    let mut is_target = vec![false; g.node_count()];
+    for &t in targets {
+        is_target[t as usize] = true;
+    }
+    // Walk back from the sources without passing through the targets or Tier
+    // Zero: a path that already got there does not need these edges.
+    let stop = |v: u32| is_target[v as usize] || g.has_flag(v, ch_model::flags::TIER0);
+    let reach = par_bfs(g, &sources, Dir::Reverse, &|s: u32, _: u32, k: u16| f.allows(k) && !stop(s));
+    reach
+        .order
+        .iter()
+        .filter(|&&v| !is_target[v as usize] && ch_engine::is_entry(g, v) && !g.has_flag(v, ch_model::flags::TIER0))
+        .count() as u64
+}
+
+fn dedup_keep_order<T: Copy + Eq + std::hash::Hash>(v: &[T]) -> Vec<T> {
+    let mut seen = std::collections::HashSet::with_capacity(v.len());
+    v.iter().copied().filter(|x| seen.insert(*x)).collect()
+}
+
+/// Order by severity, then by exposure impact: principals that would lose
+/// every path, then principals whose paths use the finding.
 pub fn sort_results(out: &mut [FindingResult]) {
     out.sort_by(|a, b| {
         a.def.severity.cmp(&b.def.severity).then_with(|| {
-            let ea = a.exposure.as_ref().map(|e| e.principals_cut).unwrap_or(0);
-            let eb = b.exposure.as_ref().map(|e| e.principals_cut).unwrap_or(0);
-            eb.cmp(&ea)
+            let key = |r: &FindingResult| r.exposure.as_ref().map_or((0, 0), |e| (e.principals_cut, e.principals_through));
+            key(b).cmp(&key(a))
         })
     });
 }

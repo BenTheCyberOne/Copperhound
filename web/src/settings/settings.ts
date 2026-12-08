@@ -8,6 +8,15 @@ export type NodeSizeMode = "fixed" | "degree";
 export type LabelMode = "auto" | "always" | "hover" | "selected" | "off";
 export type PathHighlight = "accent" | "bold" | "thick";
 export type LayoutMode = "force" | "hierarchical-lr" | "hierarchical-tb" | "circular" | "grid";
+/** "auto": on while the canvas holds a small graph ({@link EDGE_LABELS_AUTO_MAX} edges or fewer). */
+export type EdgeLabelMode = "auto" | "on" | "off";
+
+export const EDGE_LABELS_AUTO_MAX = 60;
+
+/** Whether edge labels are drawn for a canvas with `edgeCount` edges. */
+export function edgeLabelsShown(mode: EdgeLabelMode, edgeCount: number): boolean {
+  return mode === "on" || (mode === "auto" && edgeCount > 0 && edgeCount <= EDGE_LABELS_AUTO_MAX);
+}
 
 export interface Fa2Settings {
   gravity: number;
@@ -22,7 +31,7 @@ export interface Settings {
   kindColors: Record<string, string>;
   nodeSize: NodeSizeMode;
   labelMode: LabelMode;
-  edgeLabels: boolean;
+  edgeLabels: EdgeLabelMode;
   edgeCurves: boolean;
   pathHighlight: PathHighlight;
   // Canvas filters
@@ -40,7 +49,8 @@ export interface Settings {
   queryLimit: number;
   /** 0 = use the server default */
   queryTimeoutMs: number;
-  replaceByDefault: boolean;
+  /** Query, path and "Show on canvas" results are added to the canvas instead of replacing it. */
+  addToCanvas: boolean;
   maxNodes: number;
   confirmClear: boolean;
 }
@@ -53,7 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   kindColors: {},
   nodeSize: "fixed",
   labelMode: "auto",
-  edgeLabels: false,
+  edgeLabels: "auto",
   edgeCurves: false,
   pathHighlight: "accent",
   hiddenNodeKinds: [],
@@ -66,7 +76,7 @@ export const DEFAULT_SETTINGS: Settings = {
   fa2: { gravity: 1, scalingRatio: 10, linLogMode: false, durationMs: 3000 },
   queryLimit: 1000,
   queryTimeoutMs: 0,
-  replaceByDefault: false,
+  addToCanvas: false,
   maxNodes: NODE_CAP_DEFAULT,
   confirmClear: true,
 };
@@ -95,7 +105,8 @@ function sanitize(raw: unknown): Settings {
     kindColors: colors,
     nodeSize: oneOf(r.nodeSize, ["fixed", "degree"], d.nodeSize),
     labelMode: oneOf(r.labelMode, ["auto", "always", "hover", "selected", "off"], d.labelMode),
-    edgeLabels: bool(r.edgeLabels, d.edgeLabels),
+    // Stored as a boolean before "auto" existed: true stays on, false becomes automatic.
+    edgeLabels: r.edgeLabels === true ? "on" : oneOf(r.edgeLabels, ["auto", "on", "off"], d.edgeLabels),
     edgeCurves: bool(r.edgeCurves, d.edgeCurves),
     pathHighlight: oneOf(r.pathHighlight, ["accent", "bold", "thick"], d.pathHighlight),
     hiddenNodeKinds: strings(r.hiddenNodeKinds),
@@ -113,7 +124,9 @@ function sanitize(raw: unknown): Settings {
     },
     queryLimit: num(r.queryLimit, d.queryLimit, 1, 100000),
     queryTimeoutMs: num(r.queryTimeoutMs, d.queryTimeoutMs, 0, 3_600_000),
-    replaceByDefault: bool(r.replaceByDefault, d.replaceByDefault),
+    // Replaces the older `replaceByDefault` (merge by default), deliberately not migrated:
+    // replacing the canvas is the new default for everyone.
+    addToCanvas: bool(r.addToCanvas, d.addToCanvas),
     maxNodes: num(r.maxNodes, d.maxNodes, 100, NODE_CAP_MAX),
     confirmClear: bool(r.confirmClear, d.confirmClear),
   };

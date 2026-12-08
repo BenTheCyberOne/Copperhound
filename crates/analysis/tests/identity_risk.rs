@@ -61,9 +61,9 @@ fn scores() {
     assert_eq!(
         summary,
         [
-            // Path in 1 step (45) + DCSync and Tier Zero control (25 + 25)
-            // + AS-REP (15), capped at 50.
-            ("FRANK".into(), 95, 45, 50, Band::Critical),
+            // Can DCSync: as good as Tier Zero (50) + DCSync and Tier Zero
+            // control (25 + 25) + AS-REP (15), capped at 50.
+            ("FRANK".into(), 100, 50, 50, Band::Critical),
             // Tier Zero (50) + Kerberoastable privileged (15) + never expires (8).
             ("ADMIN1".into(), 73, 50, 23, Band::High),
             ("BOB".into(), 70, 45, 25, Band::High),
@@ -74,8 +74,8 @@ fn scores() {
     let frank = &s[0];
     // Ties keep the findings' order (severity, then exposure removed).
     let ids: Vec<(&str, u32, u32)> = frank.factors.iter().map(|x| (x.id, x.points, x.counted)).collect();
-    assert_eq!(ids, [("path", 45, 45), ("tier0-control", 25, 25), ("dcsync-non-tier0", 25, 25), ("asrep-roastable", 15, 0)]);
-    assert_eq!(frank.factors[0].label, "Path to Tier Zero in 1 step");
+    assert_eq!(ids, [("dcsync", 50, 50), ("tier0-control", 25, 25), ("dcsync-non-tier0", 25, 25), ("asrep-roastable", 15, 0)]);
+    assert_eq!(frank.factors[0].label, "Can DCSync a domain: as good as Tier Zero");
     for r in &s {
         let counted: u32 = r.factors.iter().map(|x| x.counted).sum();
         assert_eq!(counted, r.score, "{r:?}");

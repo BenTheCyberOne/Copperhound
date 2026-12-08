@@ -19,7 +19,7 @@
 //! Within one zone every service is allowed. A principal starts in its own
 //! zone when it is a host with one, otherwise in the attacker's origin zone.
 
-use crate::{is_principal, EdgeFilter, PathResult};
+use crate::{is_entry, EdgeFilter, PathResult};
 use ahash::AHashMap;
 use ch_store::Graph;
 use std::collections::VecDeque;
@@ -250,7 +250,7 @@ pub fn net_exposure(g: &Graph, targets: &[u32], allow: impl Fn(u32, u32, u16) ->
     let mut exposed = Vec::new();
     let mut total = 0u64;
     for v in 0..n as u32 {
-        if !is_principal(g.kind(v)) || is_target[v as usize] {
+        if !is_entry(g, v) || is_target[v as usize] {
             continue;
         }
         total += 1;
@@ -293,11 +293,11 @@ mod tests {
                 Edge::new(a, b, ks[r.below(ks.len() as u64) as usize])
             })
             .collect();
-        let mut fl = vec![0u32; n as usize];
+        let mut fl = vec![flags::ENABLED; n as usize];
         let mut targets = Vec::new();
         for _ in 0..3 {
             let t = r.below(n as u64 / 10 + 1) as u32;
-            fl[t as usize] = flags::TIER0;
+            fl[t as usize] |= flags::TIER0;
             targets.push(t);
         }
         targets.sort_unstable();
@@ -363,7 +363,7 @@ mod tests {
             let full = exposure_analysis(&g, &targets, |s, d, k| f.permits(&g, s, d, k), 0, |_, _, _| true);
             let set: ahash::AHashSet<u32> = ne.exposed.iter().copied().collect();
             for v in 0..g.node_count() as u32 {
-                if !is_principal(g.kind(v)) || targets.contains(&v) {
+                if !is_entry(&g, v) || targets.contains(&v) {
                     continue;
                 }
                 let p = net_shortest_path(&g, &[v], &targets, &f, &m);
@@ -388,7 +388,7 @@ mod tests {
         let edges = vec![Edge::new(0, 1, ek::ADMIN_TO), Edge::new(1, 2, ek::HAS_SESSION), Edge::new(1, 3, ek_of("CanProgram"))];
         let (g, _) = Graph::build(GraphParts { sessions: Vec::new(),
             kinds: vec![1, 3, 1, 0],
-            flags: vec![0, 0, 0, flags::TIER0],
+            flags: vec![flags::ENABLED, flags::ENABLED, flags::ENABLED, flags::TIER0],
             names: vec![None; 4],
             oids: (0..4).map(|i| format!("S-{i}")).collect(),
             props: vec![None; 4],

@@ -692,11 +692,14 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
         let dir = t.direction.unwrap_or(0);
         if dir == 2 || dir == 3 {
             em.edge(other, me, ek::TRUSTED_BY);
-            trust_edges(t, me, other, em);
+            trust_edges(t, me, other, true, em);
         }
         if dir == 1 || dir == 3 {
             em.edge(me, other, ek::TRUSTED_BY);
-            trust_edges(t, other, me, em);
+            // SID filtering and TGT delegation are set on the trusting side's
+            // trusted domain object: this record says nothing about how the
+            // other domain treats this one. Its own record adds those edges.
+            trust_edges(t, other, me, false, em);
         }
     }
     em.unscoped();
@@ -710,8 +713,10 @@ const TA_ENABLE_TGT_DELEGATION: u32 = 0x800;
 /// `trusting -SameForestTrust|CrossForestTrust-> trusted`, plus the abuse
 /// edges in attack direction (`trusted -> trusting`) when the trust's
 /// configuration allows them. Records without `TrustType`/`TrustAttributes`
-/// (older collectors, ldapdomaindump) only get `TrustedBy`.
-fn trust_edges(t: &Trust, trusting: u32, trusted: u32, em: &mut Emitter) {
+/// (older collectors, ldapdomaindump) only get `TrustedBy`. `backed`: the
+/// record is the trusting domain's own (its SID filtering and TGT delegation
+/// settings apply); otherwise only the trust-type edge is emitted.
+fn trust_edges(t: &Trust, trusting: u32, trusted: u32, backed: bool, em: &mut Emitter) {
     let attrs = t.attributes.as_deref().and_then(|a| a.trim().parse::<u32>().ok());
     let ty = t.ty.as_deref().map(|s| s.trim().to_ascii_lowercase());
     let same_forest = match ty.as_deref() {
@@ -725,7 +730,7 @@ fn trust_edges(t: &Trust, trusting: u32, trusted: u32, em: &mut Emitter) {
     // Unknown SID filtering state counts as filtered (the Windows default).
     let spoofable = !t.spoof_blocked.unwrap_or(t.sid_filtering != Some(false));
     let tgt = t.tgt_delegation.unwrap_or(false) || attrs.is_some_and(|a| a & TA_ENABLE_TGT_DELEGATION != 0);
-    emit_trust(em, trusting, trusted, same_forest, spoofable, tgt);
+    emit_trust(em, trusting, trusted, same_forest, backed && spoofable, backed && tgt);
 }
 
 /// Emit the trust-type edge and abuse edges for "`trusting` trusts `trusted`".

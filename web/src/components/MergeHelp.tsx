@@ -46,7 +46,7 @@ export function MergeHelp({ label = "How merging works" }: { label?: string }) {
             </li>
             <li>
               <strong>Undated files</strong> (and files with equal times) are merged as a plain union. Prefix a file name with{" "}
-              <code>YYYYMMDDHHMMSS_</code> (UTC) to date it.
+              <code>YYYYMMDD_</code> or <code>YYYYMMDDHHMMSS_</code> (UTC) to date it.
             </li>
             <li>
               <strong>Replace or merge uploads.</strong> UI uploads are always added to the current uploads, so delete old

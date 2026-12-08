@@ -322,5 +322,22 @@ pub async fn quality(State(st): St, axum::Extension(who): axum::Extension<crate:
     })
     .await
     .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))??;
-    Ok(Json((*v).clone()))
+    let mut out = (*v).clone();
+    if let Some(o) = out.as_object_mut() {
+        o.insert("data_drops".into(), json!(data_drops(&st)));
+    }
+    Ok(Json(out))
+}
+
+/// Node kinds whose collected objects fell by half or more between the last
+/// two posture snapshots: data that stopped being collected (a file left out
+/// of the upload, a collector that lost access), which would otherwise look
+/// like fixed findings.
+fn data_drops(st: &AppState) -> Vec<ch_analysis::posture::DataDrop> {
+    let history: Vec<ch_analysis::posture::Snapshot> =
+        std::fs::read(st.posture_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    match history.as_slice() {
+        [.., a, b] => ch_analysis::posture::data_drops(&a.kinds, &b.kinds),
+        _ => Vec::new(),
+    }
 }

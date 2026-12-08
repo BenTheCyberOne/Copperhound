@@ -3,13 +3,42 @@ import type { ChokePoint, ExposureRow, Tier0Report } from "../api/types";
 import { kindShort } from "../graph/kinds";
 import { EdgeKindLabel } from "./EdgeHelp";
 import { KindBadge } from "./KindBadge";
+import { Term } from "./Term";
+import { GLOSSARY } from "../util/glossary";
 
 const fmt = new Intl.NumberFormat();
 export const pct = (a: number, b: number) => (b === 0 ? 0 : (a / b) * 100);
 export const chokeKey = (cp: ChokePoint) => `${cp.src.id}|${cp.kind}|${cp.dst.id}`;
 
-/** Horizontal bars: share of each kind with a path into the zone. Optional "after" values for comparisons. */
+/**
+ * Per-kind exposure: the kinds counted in the headline (enabled accounts outside
+ * Tier Zero) first, then other objects that have a path but are not counted
+ * (groups, OUs, GPOs…). Servers without `counted` get one list.
+ */
 export function ExposureBars({ rows, after, label }: { rows: ExposureRow[]; after?: ExposureRow[]; label: string }) {
+  if (!rows.some((r) => r.counted !== undefined)) return <BarList rows={rows} after={after} label={label} />;
+  const counted = rows.filter((r) => r.counted);
+  const other = rows.filter((r) => !r.counted && r.with_path > 0);
+  return (
+    <>
+      <div className="bars-head" title={GLOSSARY.principals}>
+        Accounts counted in the headline
+      </div>
+      <BarList rows={counted} after={after} label={`${label}: counted accounts`} />
+      {other.length > 0 && (
+        <details className="bars-other">
+          <summary title="These objects can be reached from or lead to Tier Zero, but only enabled accounts are counted as exposed principals">
+            Other objects with a path (not counted) <span className="muted num">{other.length} kinds</span>
+          </summary>
+          <BarList rows={other} after={after} label={`${label}: other objects, not counted`} />
+        </details>
+      )}
+    </>
+  );
+}
+
+/** Horizontal bars: share of each kind with a path into the zone. Optional "after" values for comparisons. */
+function BarList({ rows, after, label }: { rows: ExposureRow[]; after?: ExposureRow[]; label: string }) {
   const afterBy = new Map((after ?? []).map((r) => [r.kind, r]));
   // In before/after comparisons, kinds that were never exposed are just noise.
   const [showUnexposed, setShowUnexposed] = useState(false);
@@ -84,7 +113,9 @@ export function ExposureReport({ report, zoneName, activeKey, onShowChoke, onAdd
         </div>
         <div className="stat">
           <span className="stat-value">{fmt.format(report.exposed_principals)}</span>
-          <span className="stat-label">principals with a path</span>
+          <span className="stat-label">
+            <Term k="principals">principals</Term> with a path
+          </span>
         </div>
         <div className="stat">
           <span className="stat-value">{report.max_depth}</span>
@@ -94,9 +125,11 @@ export function ExposureReport({ report, zoneName, activeKey, onShowChoke, onAdd
 
       <ExposureBars rows={report.exposure} label={`Share of objects with a path to ${zoneName}, by kind`} />
 
-      <h3>Choke points</h3>
+      <h3>
+        <Term k="chokePoint">Choke points</Term>
+      </h3>
       <p className="muted small-text">
-        Edges carrying the most shortest paths into {zoneName}. Click a row to draw it, or add it to the what-if fix list.
+        Edges carrying the most shortest paths into {zoneName}. Click a row to draw it, or add it to the fix list (＋).
       </p>
       <div className="table-scroll">
         <table className="data-table choke-table">
@@ -141,7 +174,7 @@ export function ExposureReport({ report, zoneName, activeKey, onShowChoke, onAdd
                     <button
                       type="button"
                       className="icon-btn"
-                      title="Add to what-if fix list"
+                      title="Add to the fix list (Remediation)"
                       aria-label={`Add ${cp.src.name} ${cp.kind} ${cp.dst.name} to the fix list`}
                       onClick={(e) => {
                         e.stopPropagation();

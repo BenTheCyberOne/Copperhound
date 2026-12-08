@@ -66,10 +66,13 @@ export function computeExposure(targets: Set<NodeId>, removal: Removal = {}): Ex
     next,
     exposed: [...next.keys()].filter((id) => !targets.has(id)),
     depth,
-    byKind: [...byKindMap.entries()].map(([kind, r]) => ({ kind, ...r })).sort((a, b) => b.total - a.total),
+    // Like the server: only accounts count towards the headline.
+    byKind: [...byKindMap.entries()].map(([kind, r]) => ({ kind, ...r, counted: COUNTED_KINDS.has(kind) })).sort((a, b) => b.total - a.total),
     flow,
   };
 }
+
+const COUNTED_KINDS = new Set(["User", "Computer", "AZUser", "AZServicePrincipal", "AZDevice"]);
 
 export function exposureState(r: ExposureResult): ExposureState {
   return { exposed_principals: r.exposed.length, exposure: r.byKind, max_depth: r.depth };

@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage } from "../api/client";
 import type { CostProfile, Direction, Edge, GraphResult, MarksRequest, Node, NodeId } from "../api/types";
+import { allHops } from "../graph/hops";
 import { runLayout } from "../graph/layout";
 import { GraphStore, nodeKey } from "../graph/store";
 import { useSettings } from "../settings/SettingsContext";
 import { useCatalog } from "./CatalogContext";
+import { ownLimitReached } from "../util/queryLimit";
 
 export type SidebarTab = "path" | "queries" | "tier0";
 export type SettingsSection = "appearance" | "filters" | "layout" | "behaviour";
@@ -14,6 +16,8 @@ export interface TableData {
   columns: string[];
   rows: unknown[][];
   truncated: boolean;
+  /** The query's own LIMIT stopped it (shown instead of "truncated"). */
+  limit?: number;
 }
 
 export interface Notice {
@@ -34,7 +38,7 @@ export interface PathRequest {
 export interface LoadOptions {
   /** Path results use the hierarchical layout and are highlighted. */
   path?: boolean;
-  /** Always merge, ignoring the replace toggle (expansions, search picks). */
+  /** Always merge, ignoring the "Add to canvas" setting (expansions, search picks). */
   forceMerge?: boolean;
   select?: NodeId;
 }
@@ -47,8 +51,9 @@ interface AppState {
   pathTo: Node | null;
   setPathFrom: (n: Node | null) => void;
   setPathTo: (n: Node | null) => void;
-  replaceMode: boolean;
-  setReplaceMode: (v: boolean) => void;
+  /** Results are added to the canvas instead of replacing it (the `addToCanvas` setting). */
+  addToCanvas: boolean;
+  setAddToCanvas: (v: boolean) => void;
   table: TableData | null;
   setTable: (t: TableData | null) => void;
   notices: Notice[];
@@ -67,6 +72,9 @@ interface AppState {
   relayout: (onDone?: () => void) => void;
   expand: (id: NodeId, dir: Direction, kind?: string) => Promise<void>;
   setMarks: (id: NodeId, marks: MarksRequest) => Promise<void>;
+  /** Node whose Tier Zero mark is about to be removed (confirmation dialog open). */
+  tier0Unmark: Node | null;
+  requestTier0Unmark: (node: Node | null) => void;
   /** Canvas ids belong to an older graph generation than the server's. */
   stale: boolean;
   /** Re-resolves canvas nodes (by objectid when stale) and redraws them. */
@@ -85,13 +93,15 @@ const Ctx = createContext<AppState | null>(null);
 const BATCH = 5000;
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const { settings } = useSettings();
+  const { settings, update } = useSettings();
   const catalog = useCatalog();
   const [store] = useState(() => new GraphStore());
   const [selectedId, setSelectedId] = useState<NodeId | null>(null);
   const [pathFrom, setPathFrom] = useState<Node | null>(null);
   const [pathTo, setPathTo] = useState<Node | null>(null);
-  const [replaceMode, setReplaceMode] = useState(settings.replaceByDefault);
+  const addToCanvas = settings.addToCanvas;
+  const setAddToCanvas = useCallback((v: boolean) => update({ addToCanvas: v }), [update]);
+  const [tier0Unmark, requestTier0Unmark] = useState<Node | null>(null);
   const [table, setTable] = useState<TableData | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [tab, setTab] = useState<SidebarTab>("path");
@@ -141,6 +151,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const relayout = useCallback(
     (onDone?: () => void) => {
+      store.layoutStarted();
       runLayout(store.graph, {
         mode: settings.layout,
         fa2: settings.fa2,
@@ -155,12 +166,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const loadResult = useCallback(
     (result: GraphResult, opts: LoadOptions = {}) => {
-      const replace = replaceMode && !opts.forceMerge;
+      const replace = !addToCanvas && !opts.forceMerge;
       if (replace || store.graph.order === 0) store.generation = generation;
       const outcome = store.merge(result, replace);
-      if (opts.path) store.setHighlight(result.nodes.map((n) => n.id), result.edges);
+      if (opts.path) {
+        store.path = { paths: allHops(result), nodes: result.nodes };
+        store.setHighlight(result.nodes.map((n) => n.id), result.edges);
+      }
 
       if (opts.path) {
+        store.layoutStarted();
         // Paths are always laid out as layers; direction follows the hierarchical setting.
         runLayout(store.graph, {
           mode: settings.layout === "hierarchical-tb" ? "hierarchical-tb" : "hierarchical-lr",
@@ -172,6 +187,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       } else if (outcome.added.length > 0 && settings.autoLayout) {
         const layered = settings.layout.startsWith("hierarchical");
+        store.layoutStarted();
         runLayout(store.graph, {
           mode: settings.layout,
           fa2: settings.fa2,
@@ -179,14 +195,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
           besideExisting: layered && !replace,
           onDone: () => store.requestFit(),
         });
+      } else if (outcome.added.length > 0 || replace) {
+        // No layout ran: still frame what was added (e.g. one searched object).
+        store.requestFit();
       }
       if (opts.select !== undefined && store.has(opts.select)) setSelectedId(opts.select);
       if (outcome.dropped > 0) {
         notify(`Canvas is capped at ${store.maxNodes} nodes: ${outcome.dropped} nodes were not drawn.`, "warn");
       }
-      if (result.truncated) notify("The server truncated this result (limit reached).", "warn");
+      // A query that stopped at its own LIMIT is not truncated in any surprising way.
+      if (result.truncated && ownLimitReached(result) === null) notify("The server truncated this result (limit reached).", "warn");
     },
-    [generation, notify, replaceMode, settings.autoLayout, settings.fa2, settings.layout, store],
+    [addToCanvas, generation, notify, settings.autoLayout, settings.fa2, settings.layout, store],
   );
 
   const expand = useCallback(
@@ -284,8 +304,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       pathTo,
       setPathFrom,
       setPathTo,
-      replaceMode,
-      setReplaceMode,
+      addToCanvas,
+      setAddToCanvas,
       table,
       setTable,
       notices,
@@ -302,6 +322,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       relayout,
       expand,
       setMarks,
+      tier0Unmark,
+      requestTier0Unmark,
       stale,
       reloadCanvas,
       editorRequest,
@@ -314,7 +336,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedId,
       pathFrom,
       pathTo,
-      replaceMode,
+      addToCanvas,
+      setAddToCanvas,
       table,
       notices,
       notify,
@@ -328,6 +351,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       relayout,
       expand,
       setMarks,
+      tier0Unmark,
       stale,
       reloadCanvas,
       editorRequest,

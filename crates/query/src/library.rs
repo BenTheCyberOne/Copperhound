@@ -90,7 +90,7 @@ pub const PREBUILT: &[Prebuilt] = &[
     // ------------------------------------------------------------ Kerberos
     q!("kerberoastable", "Kerberos", "Kerberoastable users", "Enabled users with an SPN", ["kerberoast", "credential-access"],
        "MATCH (u:User {hasspn:true, enabled:true}) RETURN u"),
-    q!("kerberoastable-admincount", "Kerberos", "Kerberoastable privileged users", "Kerberoastable users with adminCount set", ["kerberoast", "credential-access", "tier0"],
+    q!("kerberoastable-admincount", "Kerberos", "Kerberoastable users with adminCount", "Kerberoastable users with adminCount set (the finding 'Kerberoastable privileged accounts' also counts Tier Zero and accounts that control Tier Zero)", ["kerberoast", "credential-access", "tier0"],
        "MATCH (u:User {hasspn:true, enabled:true, admincount:true}) RETURN u"),
     q!("kerberoastable-paths", "Kerberos", "Kerberoastable users with a path to Tier Zero", "Shortest path from each kerberoastable user to Tier Zero", ["kerberoast", "path"],
        "MATCH p = shortestPath((u:User {hasspn:true, enabled:true})-[*1..]->(t {tier0:true})) RETURN p"),

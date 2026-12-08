@@ -2,6 +2,8 @@ import { useState } from "react";
 import { api, errorMessage } from "../../api/client";
 import type { FindingDetail, FindingItem, GraphResult } from "../../api/types";
 import { EdgeHelpList, EdgeKindLabel } from "../../components/EdgeHelp";
+import { HandOffDialog, type HandOffEdge } from "../../components/HandOffDialog";
+import { Term } from "../../components/Term";
 import { KindBadge } from "../../components/KindBadge";
 import { Pager } from "../../components/Pager";
 import { EmptyState, StatusView } from "../../components/StatusView";
@@ -13,7 +15,8 @@ import { useFixList, type FixEdge } from "../../state/FixListContext";
 import { downloadCsv } from "../../util/csv";
 import { ImpactBar, MitreChips, RichText, SeverityBadge } from "./findingParts";
 import { FindingTrend } from "./FindingTrend";
-import { RiskAcceptanceCard } from "./RiskAcceptanceCard";
+import { AcceptItemsDialog, RiskAcceptanceCard } from "./RiskAcceptanceCard";
+import { useSession } from "../../state/SessionContext";
 import { useEnvironment } from "../../hooks/useEnvironment";
 
 const PAGE = 100;
@@ -37,10 +40,17 @@ function itemGraph(items: FindingItem[]): GraphResult {
 }
 
 export function FindingDetailView({ id }: { id: string }) {
-  const { generation } = useCatalog();
+  const { generation, edgeKinds } = useCatalog();
   const { loadResult, openInEditor, notify, track } = useApp();
   const fixList = useFixList();
   const [offset, setOffset] = useState(0);
+  /** Edges whose fix commands are shown (one item's "Fix command"). */
+  const [handOff, setHandOff] = useState<HandOffEdge[] | null>(null);
+  /** Item keys ticked for "Accept selected". */
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  /** Items whose acceptance form is open. */
+  const [accepting, setAccepting] = useState<FindingItem[] | null>(null);
+  const analystGate = useSession().gate("analyst");
   const [env, , envs] = useEnvironment(generation);
   const envName = envs.find((e) => e.id === env)?.name;
   const state = useAnalysis(() => api.finding(id, offset, PAGE, env), `${id}|${offset}|${generation}|${env}`);
@@ -53,7 +63,26 @@ export function FindingDetailView({ id }: { id: string }) {
 
   const addToFixList = (edges: FixEdge[]) => {
     const n = fixList.addEdges(edges);
-    notify(n > 0 ? `Added ${n} edge${n === 1 ? "" : "s"} to the fix list.` : "Those edges are already in the fix list.");
+    notify(n > 0 ? `Added ${n} edge${n === 1 ? "" : "s"} to the fix list (Remediation).` : "Those edges are already in the fix list.");
+  };
+
+  const itemLabel = (i: FindingItem) => (isEdge(i) ? `${i.src.name} → ${i.kind} → ${i.dst.name}` : i.node.name);
+  const togglePick = (key: string) =>
+    setPicked((cur) => {
+      const next = new Set(cur);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const revokeItem = async (key: string) => {
+    if (!f) return;
+    try {
+      await track(api.revokeAcceptance(f.id, key));
+      notify("Item acceptance revoked; the item is open again.");
+      state.reload();
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    }
   };
 
   const exportCsv = async () => {
@@ -89,6 +118,10 @@ export function FindingDetailView({ id }: { id: string }) {
     }
   };
 
+  const itemKeys = !!f && f.items.some((i) => i.key);
+  const openKeys = f ? f.items.flatMap((i) => (i.key && !i.accepted ? [i.key] : [])) : [];
+  const acceptedHere = f ? f.items.filter((i) => i.accepted).length : 0;
+
   return (
     <div className="view-page">
       <nav className="breadcrumbs" aria-label="Breadcrumb">
@@ -116,8 +149,8 @@ export function FindingDetailView({ id }: { id: string }) {
                 Show on canvas
               </button>
               {f.kind === "edges" && (
-                <button type="button" onClick={() => void simulateAll()}>
-                  Simulate fixing all
+                <button type="button" onClick={() => void simulateAll()} title="Add every affected relationship to the fix list (Remediation) to simulate removing them">
+                  Add all to fix list
                 </button>
               )}
               <button type="button" onClick={() => void exportCsv()}>
@@ -134,7 +167,13 @@ export function FindingDetailView({ id }: { id: string }) {
             {f.exposure && (
               <div className="stat stat-wide">
                 <span className="stat-value">{f.exposure.principals_cut.toLocaleString()}</span>
-                <span className="stat-label">principals would lose every path to {f.exposure.target} if fixed</span>
+                <span className="stat-label">
+                  <Term k="principals">principals</Term> would lose every path to {f.exposure.target} if fixed
+                  {f.exposure.principals_cut === 0 && " (other paths remain: fix several findings together)"}
+                  {f.exposure.principals_through !== undefined && (
+                    <> · {f.exposure.principals_through.toLocaleString()} have a path through it</>
+                  )}
+                </span>
                 {f.exposure.principals_cut > 0 && (
                   <ImpactBar cut={f.exposure.principals_cut} percent={f.exposure.percent_of_exposed} target={f.exposure.target} />
                 )}
@@ -142,106 +181,195 @@ export function FindingDetailView({ id }: { id: string }) {
             )}
           </div>
 
-          <RiskAcceptanceCard id={f.id} accepted={f.accepted} onChange={state.reload} />
-          <FindingTrend id={f.id} generation={generation} />
-
-          <div className="finding-grid">
-            <section className="card">
-              <h2>What it is</h2>
-              <RichText text={f.description} />
-              <h2>Why it matters</h2>
-              <RichText text={f.impact} />
-              <h2>How to fix it</h2>
-              <RichText text={f.remediation} />
-            </section>
-            <section className="card">
-              <div className="section-head">
-                <h2>Detection query</h2>
-                <button
-                  type="button"
-                  className="small"
-                  onClick={() => {
-                    openInEditor(f.query);
-                    navigate("explore");
-                  }}
-                >
-                  Open in editor
-                </button>
-              </div>
-              <pre className="code-block">{f.query}</pre>
-              {f.kind === "edges" && <EdgeHelpList title="About these edges" kinds={f.items.filter(isEdge).map((i) => i.kind)} />}
-            </section>
-          </div>
+          <section className="card finding-explain">
+            <h2>What it is</h2>
+            <RichText text={f.description} />
+            <h2>Why it matters</h2>
+            <RichText text={f.impact} />
+            <h2>How to fix it</h2>
+            <RichText text={f.remediation} />
+          </section>
 
           <section className="card">
             <div className="section-head">
               <h2>
-                Items <span className="muted num">{f.total.toLocaleString()}</span>
+                Affected {f.kind === "edges" ? "relationships" : "objects"} <span className="muted num">{f.total.toLocaleString()}</span>
+                {acceptedHere > 0 && <span className="tag off small-tag">{acceptedHere} accepted on this page</span>}
               </h2>
-              <Pager offset={offset} total={f.total} page={PAGE} onChange={setOffset} />
+              <div className="head-actions">
+                {itemKeys && (
+                  <button
+                    type="button"
+                    className="small"
+                    disabled={picked.size === 0 || analystGate.disabled}
+                    title={analystGate.title ?? "Accept the ticked items as a risk"}
+                    onClick={() => setAccepting(f.items.filter((i) => i.key && picked.has(i.key)))}
+                  >
+                    Accept selected{picked.size > 0 ? ` (${picked.size})` : ""}…
+                  </button>
+                )}
+                <Pager
+                  offset={offset}
+                  total={f.total}
+                  page={PAGE}
+                  onChange={(o) => {
+                    setPicked(new Set());
+                    setOffset(o);
+                  }}
+                />
+              </div>
             </div>
             {f.items.length === 0 ? (
               <EmptyState title="No items on this page" />
             ) : (
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    {f.kind === "edges" ? (
-                      <>
-                        <th>Source</th>
-                        <th>Edge</th>
-                        <th>Target</th>
-                      </>
-                    ) : (
-                      <>
-                        <th>Object</th>
-                        <th>Kind</th>
-                      </>
-                    )}
-                    <th>
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {f.items.map((i, k) => (
-                    <tr key={isEdge(i) ? `${i.src.id}|${i.kind}|${i.dst.id}` : `${i.node.id}-${k}`}>
-                      {isEdge(i) ? (
+              <div className="x-scroll">
+                <table className="data-table finding-items">
+                  <thead>
+                    <tr>
+                      {itemKeys && (
+                        <th className="pick-col">
+                          <input
+                            type="checkbox"
+                            aria-label="Select every open item on this page"
+                            checked={openKeys.length > 0 && openKeys.every((k) => picked.has(k))}
+                            onChange={(e) => setPicked(e.target.checked ? new Set(openKeys) : new Set())}
+                          />
+                        </th>
+                      )}
+                      {f.kind === "edges" ? (
                         <>
-                          <td>
-                            <KindBadge kind={i.src.kind} dotOnly /> {i.src.name}
-                          </td>
-                          <td className="edge-kind">
-                            <EdgeKindLabel kind={i.kind} />
-                          </td>
-                          <td>
-                            <KindBadge kind={i.dst.kind} dotOnly /> {i.dst.name}
-                          </td>
+                          <th>Source</th>
+                          <th>Edge</th>
+                          <th>Target</th>
                         </>
                       ) : (
                         <>
-                          <td>{i.node.name}</td>
-                          <td>
-                            <KindBadge kind={i.node.kind} />
-                          </td>
+                          <th>Object</th>
+                          <th>Kind</th>
                         </>
                       )}
-                      <td className="row-actions">
-                        <button type="button" className="small" onClick={() => showOnCanvas(itemGraph([i]))}>
-                          Show
-                        </button>
-                        {isEdge(i) && (
-                          <button type="button" className="small" onClick={() => addToFixList([i])}>
-                            Simulate fix
-                          </button>
-                        )}
-                      </td>
+                      <th>
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {f.items.map((i, k) => (
+                      <tr key={i.key ?? (isEdge(i) ? `${i.src.id}|${i.kind}|${i.dst.id}` : `${i.node.id}-${k}`)} className={i.accepted ? "accepted-row" : ""}>
+                        {itemKeys && (
+                          <td className="pick-col">
+                            {i.key && !i.accepted && (
+                              <input type="checkbox" aria-label={`Select ${itemLabel(i)}`} checked={picked.has(i.key)} onChange={() => togglePick(i.key!)} />
+                            )}
+                          </td>
+                        )}
+                        {isEdge(i) ? (
+                          <>
+                            <td>
+                              <KindBadge kind={i.src.kind} dotOnly /> {i.src.name}
+                            </td>
+                            <td className="edge-kind">
+                              <EdgeKindLabel kind={i.kind} />
+                            </td>
+                            <td>
+                              <KindBadge kind={i.dst.kind} dotOnly /> {i.dst.name}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td>{i.node.name}</td>
+                            <td>
+                              <KindBadge kind={i.node.kind} />
+                            </td>
+                          </>
+                        )}
+                        <td className="row-actions">
+                          {i.accepted && (
+                            <span
+                              className="tag off small-tag"
+                              title={`Accepted by ${i.accepted.accepted_by} on ${i.accepted.accepted_at.slice(0, 10)}${i.accepted.expires_at ? `, until ${i.accepted.expires_at.slice(0, 10)}` : ""}: ${i.accepted.reason}`}
+                            >
+                              accepted
+                            </span>
+                          )}
+                          <button type="button" className="small" onClick={() => showOnCanvas(itemGraph([i]))}>
+                            Show
+                          </button>
+                          {isEdge(i) && (
+                            <>
+                              <button type="button" className="small" onClick={() => setHandOff([i])} title="The command that removes this relationship, to copy or send as a ticket">
+                                Fix command
+                              </button>
+                              <button type="button" className="small" onClick={() => addToFixList([i])} title="Add to the fix list (Remediation) to simulate removing it">
+                                Add to fix list
+                              </button>
+                            </>
+                          )}
+                          {i.key &&
+                            (i.accepted ? (
+                              <button type="button" className="small" onClick={() => void revokeItem(i.key!)} {...analystGate}>
+                                Revoke
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="small"
+                                onClick={() => setAccepting([i])}
+                                disabled={analystGate.disabled}
+                                title={analystGate.title ?? "Accept only this item as a risk"}
+                              >
+                                Accept…
+                              </button>
+                            ))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </section>
+
+          <FindingTrend id={f.id} generation={generation} />
+
+          {f.kind === "edges" && f.items.some((i) => isEdge(i) && edgeKinds.some((e) => e.name === i.kind && e.help)) && (
+            <section className="card">
+              <EdgeHelpList title="About these edges" kinds={f.items.filter(isEdge).map((i) => i.kind)} />
+            </section>
+          )}
+
+          <details className="card disclosure">
+            <summary>
+              <h2>Detection query (CHQL)</h2>
+            </summary>
+            <p className="muted small-text">The CopperHound query that finds these items. Open it in the editor to adapt it.</p>
+            <pre className="code-block">{f.query}</pre>
+            <button
+              type="button"
+              className="small"
+              onClick={() => {
+                openInEditor(f.query);
+                navigate("explore");
+              }}
+            >
+              Open in editor
+            </button>
+          </details>
+
+          <RiskAcceptanceCard id={f.id} accepted={f.accepted} onChange={state.reload} />
+          {accepting && accepting.length > 0 && (
+            <AcceptItemsDialog
+              id={f.id}
+              items={accepting.map((i) => i.key!)}
+              labels={accepting.map(itemLabel)}
+              onClose={() => setAccepting(null)}
+              onDone={() => {
+                setPicked(new Set());
+                state.reload();
+              }}
+            />
+          )}
+          {handOff && <HandOffDialog edges={handOff} title={`Fix: ${f.title}`} onClose={() => setHandOff(null)} />}
         </>
       )}
     </div>

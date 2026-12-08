@@ -452,7 +452,7 @@ the environment unless a title is given.
 | GET | `/nodes` | `ids=1,2,3` | `[Node]` (unknown ids omitted, max 5000) |
 | POST | `/nodes/resolve` | `{"objectids": [...]}` | `[Node]` (unknown omitted, max 5000) |
 | POST | `/subgraph` | `{"ids": [...]}` | GraphResult with those nodes and every edge (any kind) among them (max 5000 ids), plus `generation` |
-| POST | `/nodes/{id}/marks` | `{"owned":true?,"tier0":false?}` | Node (persisted across re-ingest by objectid) |
+| POST | `/nodes/{id}/marks` | `{"owned":true?,"tier0":false?,"reason":"…"?}` | Node (persisted across re-ingest by objectid) |
 
 **NodeDetail** = Node plus
 ```json
@@ -462,6 +462,15 @@ the environment unless a title is given.
  "edge_counts": {"out": {"MemberOf": 3}, "in": {"GenericAll": 1}}}
 ```
 `properties` may include `_sources` (see [node provenance](#collection-aware-merging-and-sources)).
+NodeDetail also has `tier0_reason` (one sentence: why the object is Tier Zero, such as "Member of the Tier
+Zero group DOMAIN ADMINS@CORP.LOCAL."; `null` when it isn't) and `tier0_unmarked` (an operator unmarked it).
+`flags` may include `tier0_derived`: Tier Zero because of other Tier Zero objects (see
+[Tier Zero](#tier-zero-exposure-and-choke-points)).
+
+Changing `tier0` with `/marks` re-derives that derived Tier Zero at once: unmarking Domain Admins also drops
+its members, the OUs holding them and the GPOs linked there, unless they are Tier Zero for another reason. The
+audit log entry names the object and the change (`DOMAIN ADMINS@CORP.LOCAL (S-1-5-…-512): tier0 true -> false
+(n derived); reason: …`); `reason` is optional (≤ 500 characters kept).
 
 ### Search
 
@@ -608,6 +617,8 @@ connect the same pair).
 - Errors: `400` (syntax / semantic, with `position`), `408` (timeout), `409` (cancelled); bodies as in
   [Errors and status codes](#errors-and-status-codes).
 - GraphResults that contain paths include `"path_hops"`: one hops list per entry of `paths`.
+- `query_limit`: the query's own `LIMIT`, or `null`. `truncated` is also true when that `LIMIT` stopped the
+  result, so compare the row count with `query_limit` to tell "LIMIT reached" from a cap.
 - `"snapshot": "<snapshot_id>"` runs the query against a kept past graph (see
   [Past snapshots](#past-snapshots)); the result then carries `snapshot` instead of `generation`.
 
@@ -677,8 +688,8 @@ e.g. `MATCH (u:User {enabled:true}) WHERE u.lastlogontimestamp < days_ago(90) RE
 
 Built-in properties (fast, columnar): `name`, `objectid`, `kind`, `tier0`, `owned`, `enabled`, `admincount`,
 `highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`, `tier1`, `tier2`. Any other property is
-read from the collector's raw properties. `tier1` / `tier2`: computers by operating system (servers Tier 1,
-anything else Tier 2; Tier Zero computers neither), users and groups by the computers they are local admins
+read from the collector's raw properties. `tier1` / `tier2`: computers by operating system (Windows Server, Linux and
+Unix Tier 1; Windows clients and macOS Tier 2; appliances and unknown systems neither; Tier Zero computers neither), users and groups by the computers they are local admins
 of, through nested groups. An account can be both.
 
 RETURN: any expressions, `AS` aliases, `*`. Node/edge/path values (also in lists, e.g. `collect(n)`) fill
@@ -698,7 +709,7 @@ MATCH (n)-[:AdminTo]->(c:Computer) WITH c, count(n) AS admins RETURN c.name, adm
 ### Prebuilt queries
 
 `GET /queries` → `[{"id","name","category","description","query","tags"}]` — `id` is a stable slug, `tags` a
-string array. ~80 queries in categories such as Domain Information, Dangerous Privileges,
+string array. About 170 queries in categories such as Domain Information, Dangerous Privileges,
 Kerberos, Delegation, ACL Abuse, Sessions & Lateral Movement, GPO & OU, Hygiene, Shortest Paths, Tier Zero,
 Owned, ADCS, Azure / Entra ID, Azure Resources, Hybrid.
 
@@ -731,13 +742,28 @@ carries `"session_max_age_days": N`.
 
 **Tier0Report**
 ```json
-{"tier0_nodes": 7, "max_depth": 16, "exposed_principals": 11337124,
- "exposure": [{"kind":"User","with_path":9989945,"total":10000000}],
+{"tier0_nodes": 7, "max_depth": 16, "exposed_principals": 11337124, "total_principals": 12000000,
+ "exposure": [{"kind":"User","with_path":9989945,"total":10000000,"counted":true}],
  "choke_points": [{"src": Node, "dst": Node, "kind": "MemberOf", "flow": 2183032.6}],
  "elapsed_ms": 8050}
 ```
+Principals are enabled users, computers, Entra users and service principals, and Entra devices, outside
+Tier Zero; disabled accounts are not counted (paths still run through them). `exposure` rows count the same
+population per kind (objects outside the targets and Tier Zero, enabled ones for kinds with an enabled
+state); rows with `counted: true` add up to `exposed_principals` / `total_principals`, the others (groups,
+OUs, GPOs, …) are context.
+
 The same shape is returned per zone by [`/zones/{id}/exposure`](#zones-privilege-zones). Mark objects as Tier
 Zero with [`POST /nodes/{id}/marks`](#nodes).
+
+**What is Tier Zero.** Ingest tags well-known principals (Domain Admins, Domain Controllers, Schema,
+Enterprise, Key and Enterprise Key Admins, Cert Publishers, Enterprise Domain Controllers, Administrators,
+Account / Server / Print / Backup Operators, matched on the SID), domains, AD CS trust objects and
+certificate templates, Entra tenants and the Tier Zero Entra roles, domain controllers and CA hosts, Entra
+Connect accounts and servers and the Seamless SSO account, and collector `highvalue` marks. From those it
+derives, to a fixed point: holders of a tenant-wide Tier Zero Entra role (active or PIM-eligible), members of
+Tier Zero groups (not through Domain Users and similar broad groups), OUs and containers that hold a Tier
+Zero object, and GPOs linked to a Tier Zero domain, OU or container.
 
 ### Findings
 
@@ -749,15 +775,18 @@ Zero with [`POST /nodes/{id}/marks`](#nodes).
 Finding = {"id":"dcsync-non-tier0","title":"Non-Tier Zero principals can DCSync",
   "severity":"critical|high|medium|low","category":"Active Directory|ADCS|Azure|Hybrid",
   "kind":"edges|nodes","count": 3,
-  "exposure": {"principals_cut": 1234, "percent_of_exposed": 12.5} | null,
+  "exposure": {"principals_cut": 1234, "principals_through": 20311, "percent_of_exposed": 12.5, "target": "Tier Zero"} | null,
   "description":"...","impact":"...","remediation":"...","mitre":["T1003.006"],
   "query":"CHQL used to detect it",
-  "accepted": {…} | null}
-Item (kind=edges) = {"src": Node, "dst": Node, "kind": "DCSync"}
-Item (kind=nodes) = {"node": Node}
+  "accepted": {…} | null, "accepted_items": 0}
+Item (kind=edges) = {"src": Node, "dst": Node, "kind": "DCSync", "key": "S-1-…|DCSync|S-1-…", "accepted": {…} | null}
+Item (kind=nodes) = {"node": Node, "key": "S-1-…", "accepted": {…} | null}
 ```
-`exposure` (edge findings only): how many principals would lose every path to Tier Zero if all of the
-finding's edges were removed; `null` when not applicable. Findings with `count: 0` are omitted. For
+`exposure` (edge findings, and node findings measured through their edges): `principals_cut` is how many
+principals would lose every path to Tier Zero if all of the finding's edges were removed (0 when they all
+have another way in); `principals_through` how many have a path to Tier Zero that uses at least one of them;
+`null` when not applicable. Findings are ordered by severity, then `principals_cut`, then
+`principals_through`. Findings with `count: 0` are omitted. For
 `accepted`, `summary`, `summary_all` and `accepted_count` see [Risk acceptance](#risk-acceptance); for `env`
 see [Environments](#environments-scope-by-domain--tenant).
 
@@ -770,14 +799,21 @@ snapshots with stored items (up to 50 labels each).
 ### Risk acceptance
 
 - `PUT /findings/{id}/acceptance` (analyst) `{"reason": "…", "expires_days"?: 90}` → `{"id", "acceptance": {"reason", "accepted_by", "accepted_at", "expires_at"?}}`
-- `DELETE /findings/{id}/acceptance` (analyst) → `{"id", "acceptance": null}`; the finding is open again
-- `GET /findings/accepted` → `[{"id", "active", "acceptance"}]` (expired ones listed with `"active": false`)
+- `PUT /findings/{id}/acceptance` with `"items": ["<item key>", …]` (1-10000 keys from the finding's items)
+  accepts those items only → `{"id", "items", "acceptance"}`
+- `DELETE /findings/{id}/acceptance` (analyst) → `{"id", "acceptance": null}`; the finding is open again.
+  `?item=<item key>` revokes one item's acceptance instead.
+- `GET /findings/accepted` → `[{"id", "item"?, "active", "acceptance"}]` (expired ones listed with `"active": false`)
+
+An accepted item is marked in the finding's items (`"accepted": {…}`), and `accepted_items` counts them. A
+finding whose every current item is accepted counts as accepted as a whole (its `accepted.reason` starts with
+"Every item accepted one by one"); a new item opens it again.
 
 Accepted findings are still computed and returned by `/findings` (with `"accepted": {…}`; `null` when open).
 `summary` counts open findings only (`summary_all` counts every finding, `accepted_count` the accepted ones);
 new-finding alerts skip them; the report lists them under "Accepted risks" instead of the findings tables,
 and its grade uses open findings. Posture snapshots keep measuring every finding. An acceptance lapses at
-`expires_at`. Stored in `<data>/accepted_risks.json`.
+`expires_at`. Stored in `<data>/accepted_risks.json` and `<data>/accepted_items.json`.
 
 ### Identity risk scores
 
@@ -979,9 +1015,12 @@ names also resolve), up to 200 per call.
 - `GET /posture` → `[Snapshot]` oldest first, where
   `Snapshot = {"snapshot_id","created_at","nodes","edges","tier0","exposed_principals","total_principals","exposure_percent","findings":{"critical":n,"high":n,"medium":n,"low":n}, "finding_counts": {"<finding id>": n}}`
 - `GET /posture/diff?from=<snapshot_id>&to=<snapshot_id>` →
-  `{"from","to","findings":[{"id","title","severity","added": n,"removed": n,"added_items":[ItemLabel],"removed_items":[ItemLabel]}]}`
+  `{"from","to","data_drops":[{"kind","before","after"}],"findings":[{"id","title","severity","added": n,"removed": n,"added_items":[ItemLabel],"removed_items":[ItemLabel],"unmeasurable"?: "…"}]}`
   where `ItemLabel = {"key": "...", "label": "ALICE@CORP -[AdminTo]-> WS1.CORP"}` (up to 200 per side). Only
-  findings with changes are listed.
+  findings with changes are listed. Snapshots record collected objects per node kind (`kinds`); a kind that
+  lost half or more of them (at least 5) is a `data_drop`, and a finding that needs it carries `unmeasurable`:
+  its removed items may have stopped being collected rather than been fixed. Snapshots from before 1.0 have
+  no counts.
 - `DELETE /posture/{snapshot_id}` (admin) removes a history entry.
 - `GET /compliance[?env=<id>]` → hygiene score and framework control status (`202` while analysis is
   computing, as for `/findings`):
@@ -1023,8 +1062,9 @@ can't support at all, by the data they need:
 is listed when a label, relationship kind or property its query requires is absent from the graph and the source
 that provides it wasn't collected (so absent derived edges, such as no ESC1 template, don't count); a listed
 finding can't have results. Sources: `ad`, `sessions`, `local_groups`, `adcs`, `ca_keys`, `template_keys`,
-`kerberos_enc`, `ntlm`, `entra`, `conditional_access`, `consent`, `sccm`, `mssql`, `ot`. Also available on the
-command line: `copperhound quality <graph>`.
+`kerberos_enc`, `ntlm`, `entra`, `conditional_access`, `consent`, `sccm`, `mssql`, `ot`. `data_drops`
+(`[{"kind","before","after"}]`) lists node kinds whose collected objects fell by half or more between the last
+two posture snapshots (see [Posture](#posture)). Also available on the command line: `copperhound quality <graph>`.
 
 ---
 
@@ -1041,7 +1081,7 @@ self-contained assessment report for the current snapshot.
 
 - `kind=full` (default): posture grade, exposure, findings with measured impact, posture trend, remediation plan,
   choke points and per-finding details. With custom zones, it adds exposure per zone and a
-  [cross-zone plan](#cross-zone-weighted-plans) by zone weight (HTML, PDF and Markdown). CSV has one row per finding item.
+  [cross-zone plan](#cross-zone-weighted-plans) by zone weight (HTML, PDF and Markdown). CSV has one row per finding item, with the source (`object_id`) and, for edges, the target (`target_object_id`) object ids.
 - `kind=executive`: one or two pages: the grade and why, exposure and critical/high findings with the change since
   the previous snapshot, new and resolved findings, the biggest risks, the first five plan steps and accepted
   risks. HTML, PDF or Markdown (`400` for CSV).
@@ -1345,6 +1385,9 @@ Clients that speak Streamable HTTP can use `https://copperhound.example.com/api/
   `"token":"cht_…"` (**shown once**; only a SHA-256 hash is stored) and `"bloodhound_key"` (for
   [`bhesignature`](#8-bloodhound-compatible-api-apiv2) signing)
 - `DELETE /me/tokens/{id}` → `{"deleted": "<id>"}`
+- `GET /me/fixlist` → the caller's fix list (the web client's what-if list of edges, edge kinds and nodes), or
+  `null`; `PUT /me/fixlist` with a JSON object (≤ 1 MiB) replaces it → `{"saved": true}`. Stored per user in
+  `<data>/fixlists/`; not audited.
 
 `Token = {"id","name","prefix","created_at","expires_at","last_used"}`. For using tokens see
 [Authentication](#authentication).
@@ -1404,7 +1447,11 @@ an ingest or a change of marks; each limited account's findings are then compute
 ### Audit log (admin)
 
 - `GET /audit?limit=200&user=&action=` → `{"entries":[{"ts","user","role","action","method","path","status","ip","detail"}]}` newest first.
-- Records every non-`GET` request (`action` = `"POST /zones"`, `"PUT /users/{name}"`, …), `login`,
+- Records every request that changes something (`action` = `"POST /zones"`, `"PUT /users/{name}"`, …),
+  except `POST`s that only read (`/query`, `/path`, `/simulate`, `/remediation-plan`,
+  `/remediation/commands`, `/subgraph`, `/nodes/resolve`, `/nodes/filter`, `/query/compare`,
+  `/zones/membership`, `/zones/{id}/objects`) and saving one's own fix list. Tier Zero / owned marks carry a
+  `detail` naming the object and the change. Also `login`,
   `login-failed`, `login-locked`, `denied`, `database-cleared`, and the SSO actions `sso-login`,
   `sso-login-failed`, `sso-config-changed` (see [SSO audit actions](#sso-audit-actions)). Stored in
   `<data>/audit.jsonl` (rotates at 64 MB).

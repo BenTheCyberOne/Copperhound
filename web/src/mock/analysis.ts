@@ -456,6 +456,11 @@ function evaluate(def: FindingDef): Finding & { items: FindingItem[] } {
 
 /** Mock risk acceptances by finding id. */
 export const acceptances = new Map<string, RiskAcceptance>();
+/** Mock item acceptances: finding id → item key → acceptance. */
+export const itemAcceptances = new Map<string, Map<string, RiskAcceptance>>();
+
+/** Stable key of a finding item (mirrors the server's item labels). */
+export const mockItemKey = (i: FindingItem): string => ("node" in i ? i.node.objectid : `${i.src.objectid}|${i.kind}|${i.dst.objectid}`);
 
 export function findingsResponse(): FindingsResponse {
   const all = FINDINGS.map(evaluate).filter((f) => f.count > 0);
@@ -472,7 +477,7 @@ export function findingsResponse(): FindingsResponse {
     summary,
     summary_all: summaryAll,
     accepted_count: all.filter((f) => acceptances.has(f.id)).length,
-    findings: all.map(({ items: _items, ...f }) => ({ ...f, accepted: acceptances.get(f.id) ?? null })),
+    findings: all.map(({ items: _items, ...f }) => ({ ...f, accepted: acceptances.get(f.id) ?? null, accepted_items: itemAcceptances.get(f.id)?.size ?? 0 })),
   };
 }
 
@@ -488,7 +493,9 @@ export function findingDetail(id: string, offset: number, limit: number): Findin
     if ("node" in i) ids.add(i.node.id);
     else es.push({ src: i.src.id, dst: i.dst.id, kind: i.kind });
   }
-  return { ...f, accepted: acceptances.get(id) ?? null, items: f.items.slice(offset, offset + limit), total: f.items.length, graph: resultFrom(ids, es) };
+  const acc = itemAcceptances.get(id);
+  const items = f.items.slice(offset, offset + limit).map((i) => ({ ...i, key: mockItemKey(i), accepted: acc?.get(mockItemKey(i)) ?? null }));
+  return { ...f, accepted: acceptances.get(id) ?? null, items, total: f.items.length, graph: resultFrom(ids, es) };
 }
 
 // --- simulation & planning ------------------------------------------------------------

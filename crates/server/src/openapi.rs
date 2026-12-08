@@ -80,6 +80,8 @@ const OPS: &[Op] = &[
     op("GET", "/api/v1/me/tokens", "Account", "Own personal API tokens", "own-account-and-api-tokens", &[], Empty, Ref("Tokens")),
     op("POST", "/api/v1/me/tokens", "Account", "Create a personal API token (shown once)", "own-account-and-api-tokens", &[], Json, Any),
     op("DELETE", "/api/v1/me/tokens/{id}", "Account", "Revoke an own API token", "own-account-and-api-tokens", &[], Empty, Any),
+    op("GET", "/api/v1/me/fixlist", "Account", "Own fix list (what-if edges, kinds and nodes), or null", "own-account-and-api-tokens", &[], Empty, Any),
+    op("PUT", "/api/v1/me/fixlist", "Account", "Replace the own fix list (a JSON object, 1 MiB at most)", "own-account-and-api-tokens", &[], Json, Any),
     // ---- users and audit (admin)
     op("GET", "/api/v1/users", "Users", "List accounts", "users-admin", &[], Empty, Json),
     op("POST", "/api/v1/users", "Users", "Create an account", "users-admin", &[], Json, Any),

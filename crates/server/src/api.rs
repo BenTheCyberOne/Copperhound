@@ -257,6 +257,27 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Role {
     Role::Analyst
 }
 
+/// Non-GET routes that only read (queries, paths, simulations, generated
+/// commands) or save a user's own scratch state (the fix list): not written
+/// to the audit log, which records changes.
+fn is_read_only_post(route: &str) -> bool {
+    matches!(
+        route,
+        "/me/fixlist"
+            | "/nodes/resolve"
+            | "/nodes/filter"
+            | "/subgraph"
+            | "/path"
+            | "/query"
+            | "/query/compare"
+            | "/zones/membership"
+            | "/zones/{id}/objects"
+            | "/simulate"
+            | "/remediation-plan"
+            | "/remediation/commands"
+    )
+}
+
 pub async fn require_auth(State(st): St, req: Request, next: Next) -> Response {
     let auth_header = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let signed = auth_header.starts_with(crate::hmac_auth::SCHEME);
@@ -332,9 +353,11 @@ pub async fn require_auth(State(st): St, req: Request, next: Next) -> Response {
     req.extensions_mut().insert(who.clone());
     let resp = next.run(req).await;
     // Changes, plus reads that export credentials or the audit trail itself.
-    let sensitive_read = matches!(template.strip_prefix("/api/v1").unwrap_or(&template), "/backup" | "/audit");
-    if method != axum::http::Method::GET || sensitive_read {
-        let action = template.strip_prefix("/api/v1").unwrap_or(&template).to_string();
+    let route = template.strip_prefix("/api/v1").unwrap_or(&template);
+    let sensitive_read = matches!(route, "/backup" | "/audit");
+    if (method != axum::http::Method::GET && !is_read_only_post(route)) || sensitive_read {
+        let action = route.to_string();
+        let handler_detail = resp.extensions().get::<crate::audit::AuditDetail>().map(|d| d.0.clone());
         st.audit.record(AuditEntry {
             ts: now_rfc3339(),
             user: who.username,
@@ -344,7 +367,12 @@ pub async fn require_auth(State(st): St, req: Request, next: Next) -> Response {
             path,
             status: resp.status().as_u16(),
             ip,
-            detail: if who.via_token { Some("api token".into()) } else { None },
+            detail: match (handler_detail, who.via_token) {
+                (Some(d), true) => Some(format!("{d}; api token")),
+                (Some(d), false) => Some(d),
+                (None, true) => Some("api token".into()),
+                (None, false) => None,
+            },
         });
     }
     resp
@@ -590,9 +618,20 @@ pub async fn columns(State(st): St, axum::Extension(who): axum::Extension<crate:
 // -------------------------------------------------------------- nodes
 
 pub async fn node(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Path(id): Path<u32>) -> ApiResult {
+    let marks = st.marks.lock().clone();
     with_graph(st, who, move |g| {
         check_id(g, id)?;
         let mut v = node_json(g, id);
+        let oid = g.oid(id);
+        let tier0_reason = if marks.tier0_add.iter().any(|o| o == oid) && g.has_flag(id, flags::TIER0) {
+            Some("Marked Tier Zero by an operator.".to_string())
+        } else {
+            ch_ingest::postprocess::tier0_reason(g, id)
+        };
+        if let Some(o) = v.as_object_mut() {
+            o.insert("tier0_reason".into(), json!(tier0_reason));
+            o.insert("tier0_unmarked".into(), json!(marks.tier0_remove.iter().any(|o| o == oid)));
+        }
         let props: Value = serde_json::from_str(g.props(id)).unwrap_or_else(|_| json!({}));
         let f = g.flags(id);
         let flag_names: Vec<&str> = [
@@ -611,6 +650,7 @@ pub async fn node(State(st): St, axum::Extension(who): axum::Extension<crate::au
             (flags::LM_HASH, "lmhash"),
             (flags::REVERSIBLE_PASSWORD, "reversiblepassword"),
             (flags::GPP_PASSWORD, "gpppassword"),
+            (flags::TIER0_DERIVED, "tier0_derived"),
         ]
         .into_iter()
         .filter(|(b, _)| f & b != 0)
@@ -685,33 +725,47 @@ pub async fn node_edges(State(st): St, axum::Extension(who): axum::Extension<cra
 pub struct MarksReq {
     owned: Option<bool>,
     tier0: Option<bool>,
+    /// Why the operator changed the mark; kept in the audit log.
+    reason: Option<String>,
 }
 
-pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -> ApiResult {
+pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -> Result<Response, ApiError> {
     let tier0_changed = r.tier0.is_some();
     let st2 = st.clone();
-    let res = tokio::task::spawn_blocking(move || -> ApiResult {
+    let res = tokio::task::spawn_blocking(move || -> Result<(Json<Value>, String), ApiError> {
         let mut guard = st2.graph.write();
         let loaded = guard.as_mut().ok_or_else(ApiError::no_graph)?;
         let g = &mut loaded.graph;
         check_id(g, id)?;
         let oid = g.oid(id).to_string();
+        let name = g.name(id).to_string();
         let ingest_t0 = {
             let mut base = st2.ingest_tier0.write();
             *base.entry(id).or_insert(g.has_flag(id, flags::TIER0))
         };
+        let mut detail = Vec::new();
         if let Some(o) = r.owned {
+            let was = g.has_flag(id, flags::OWNED);
             g.set_flag(id, flags::OWNED, o);
-        }
-        if let Some(t) = r.tier0 {
-            g.set_flag(id, flags::TIER0, t);
-            loaded.tier0_cache = None;
+            detail.push(format!("owned {was} -> {o}"));
         }
         let mut marks = st2.marks.lock();
         marks.mark(&oid, r.owned, r.tier0, ingest_t0);
+        if let Some(t) = r.tier0 {
+            let was = g.has_flag(id, flags::TIER0);
+            g.set_flag(id, flags::TIER0, t);
+            // Group members, containers and linked GPOs follow the mark.
+            let changed = reapply_tier0_marks(g, &marks);
+            loaded.tier0_cache = None;
+            detail.push(format!("tier0 {was} -> {t} ({changed} derived)"));
+        }
         marks.save(&st2.marks_path())?;
         crate::view::invalidate(&st2);
-        Ok(Json(node_json(&loaded.graph, id)))
+        let mut detail = format!("{name} ({oid}): {}", detail.join(", "));
+        if let Some(why) = r.reason.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+            detail.push_str(&format!("; reason: {}", why.chars().take(500).collect::<String>()));
+        }
+        Ok((Json(node_json(&loaded.graph, id)), detail))
     })
     .await
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -719,7 +773,26 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
         // Findings depend on Tier Zero membership; recompute (no new posture snapshot).
         crate::analysis::start_analysis(&st, false);
     }
-    res
+    let (body, detail) = res?;
+    let mut resp = body.into_response();
+    resp.extensions_mut().insert(crate::audit::AuditDetail(detail));
+    Ok(resp)
+}
+
+/// Redo derived Tier Zero (role holders, group members, containers, linked
+/// GPOs) from the current flags with the operator's marks: nodes marked Tier
+/// Zero stay so, nodes unmarked are neither Tier Zero nor propagated through.
+/// Returns how many nodes the derivation made Tier Zero.
+pub(crate) fn reapply_tier0_marks(g: &mut ch_store::Graph, marks: &crate::state::Marks) -> u64 {
+    let ids = |l: &[String]| -> ahash::AHashSet<u32> { l.iter().filter_map(|o| g.lookup(o)).collect() };
+    let (keep, block) = (ids(&marks.tier0_add), ids(&marks.tier0_remove));
+    for &b in &block {
+        g.set_flag(b, flags::TIER0, false);
+    }
+    for &k in &keep {
+        g.set_flag(k, flags::TIER0, true);
+    }
+    ch_ingest::postprocess::repropagate_tier0(g, &|i| keep.contains(&i), &|i| block.contains(&i))
 }
 
 // --------------------------------------------------------------- path
@@ -1035,6 +1108,8 @@ pub async fn query(State(st): St, axum::Extension(who): axum::Extension<crate::a
         let res = ch_query::run_opts(g, &r.query, r.limit.unwrap_or(1000), ch_query::MAX_LIMIT, &cancel, &opts).map_err(query_error)?;
         let mut v = graph_result(g, &res.nodes, &res.edges, &res.paths, res.truncated, Instant::now());
         let o = v.as_object_mut().expect("object");
+        // The query's own LIMIT, so a result cut by it is not shown as truncated.
+        o.insert("query_limit".into(), json!(ch_query::parse_syntax(&r.query).ok().and_then(|q| q.limit())));
         if !res.columns.is_empty() {
             o.insert("columns".into(), json!(res.columns));
             o.insert("rows".into(), json!(res.rows));

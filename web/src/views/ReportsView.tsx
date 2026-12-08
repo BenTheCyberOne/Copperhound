@@ -145,7 +145,7 @@ export function ReportsView() {
           </p>
           <p className="muted small-text">
             Both are self-contained: no scripts, nothing loaded from the network, safe to email. Scheduled reports can attach
-            either (Admin → Notifications → Schedules).
+            either (Admin → Notifications → Scheduled reports).
           </p>
         </section>
       </div>

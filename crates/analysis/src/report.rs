@@ -96,6 +96,16 @@ pub struct AcceptedRisk {
     pub expires_at: Option<String>,
 }
 
+/// ", N on paths": principals whose paths use the finding (when it differs
+/// from the ones it cuts off entirely).
+fn through(e: &crate::findings::Exposure) -> String {
+    if e.principals_through > e.principals_cut {
+        format!(", {} on paths", num(e.principals_through))
+    } else {
+        String::new()
+    }
+}
+
 fn sev_str(s: Severity) -> &'static str {
     match s {
         Severity::Critical => "critical",
@@ -375,7 +385,7 @@ pub fn render_html(r: &ReportInput) -> String {
             let impact = f
                 .exposure
                 .as_ref()
-                .map(|e| format!("{:.1}% <span class=\"muted\">({}){}</span>", e.percent_of_exposed, num(e.principals_cut), target_suffix(e.target)))
+                .map(|e| format!("{:.1}% <span class=\"muted\">({}){}{}</span>", e.percent_of_exposed, num(e.principals_cut), target_suffix(e.target), through(e)))
                 .unwrap_or_else(|| "—".into());
             let _ = write!(
                 h,
@@ -445,7 +455,7 @@ pub fn render_html(r: &ReportInput) -> String {
             let bars: Vec<(String, f64)> =
                 p.steps.iter().enumerate().map(|(i, s)| (format!("{}. {}", i + 1, g.name(s.node)), s.cumulative_reduction_percent)).collect();
             h.push_str(&bar_chart(&bars, "%"));
-            h.push_str("<table><thead><tr><th>#</th><th>Sever</th><th>Edges to remove</th><th class=\"n\">Cuts</th><th class=\"n\">Total cut</th></tr></thead><tbody>");
+            h.push_str("<table><thead><tr><th>#</th><th>Object to cut off</th><th>Edges to remove</th><th class=\"n\">Cuts</th><th class=\"n\">Total cut</th></tr></thead><tbody>");
             for (i, s) in p.steps.iter().enumerate() {
                 let edges: Vec<String> = s.edges.iter().take(4).map(|&e| esc(&edge_label(g, e))).collect();
                 let more = if s.edges.len() > 4 { format!("<br><span class=\"muted\">… and {} more</span>", s.edges.len() - 4) } else { String::new() };
@@ -476,7 +486,7 @@ pub fn render_html(r: &ReportInput) -> String {
         if c.plan.steps.is_empty() {
             h.push_str("<p>No remediation steps.</p>");
         } else {
-            h.push_str("<table><thead><tr><th>#</th><th>Sever</th><th>Cuts per zone</th><th class=\"n\">Weighted cut</th><th class=\"n\">Total cut</th></tr></thead><tbody>");
+            h.push_str("<table><thead><tr><th>#</th><th>Object to cut off</th><th>Cuts per zone</th><th class=\"n\">Weighted cut</th><th class=\"n\">Total cut</th></tr></thead><tbody>");
             for (i, s) in c.plan.steps.iter().enumerate() {
                 let _ = write!(
                     h,
@@ -635,12 +645,12 @@ pub fn render_markdown(r: &ReportInput) -> String {
         let impact = f
             .exposure
             .as_ref()
-            .map(|e| format!("{:.1}% ({}){}", e.percent_of_exposed, num(e.principals_cut), target_suffix(e.target)))
+            .map(|e| format!("{:.1}% ({}){}{}", e.percent_of_exposed, num(e.principals_cut), target_suffix(e.target), through(e)))
             .unwrap_or_else(|| "—".into());
         let _ = writeln!(m, "| {} | {} | {} | {} | {} |", sev_str(f.def.severity), md_cell(f.def.title), md_cell(f.def.category), num(f.items.len() as u64), impact);
     }
     if let Some(p) = r.plan.filter(|p| !p.steps.is_empty()) {
-        let _ = writeln!(m, "\n## Remediation plan\n\n| # | Sever | Cuts | Total cut |\n|---:|---|---:|---:|");
+        let _ = writeln!(m, "\n## Remediation plan\n\n| # | Object to cut off | Cuts | Total cut |\n|---:|---|---:|---:|");
         for (i, s) in p.steps.iter().enumerate() {
             let window = if s.needs_window { ", maintenance window" } else { "" };
             let _ = writeln!(m, "| {} | {} ({}{window}) | {} | {:.1}% |", i + 1, md_cell(g.name(s.node)), md_cell(g.kind_name(s.node)), num(s.principals_cut), s.cumulative_reduction_percent);
@@ -648,7 +658,7 @@ pub fn render_markdown(r: &ReportInput) -> String {
     }
     if let Some(c) = r.cross_zone_plan.filter(|c| !c.plan.steps.is_empty()) {
         let weights: Vec<String> = c.zones.iter().map(|(n, w)| format!("{} ×{w}", md_cell(n))).collect();
-        let _ = writeln!(m, "\n### Across all zones, by weight\n\nWeights: {}.\n\n| # | Sever | Cuts per zone | Weighted cut | Total cut |\n|---:|---|---|---:|---:|", weights.join(", "));
+        let _ = writeln!(m, "\n### Across all zones, by weight\n\nWeights: {}.\n\n| # | Object to cut off | Cuts per zone | Weighted cut | Total cut |\n|---:|---|---|---:|---:|", weights.join(", "));
         for (i, s) in c.plan.steps.iter().enumerate() {
             let window = if s.needs_window { ", maintenance window" } else { "" };
             let _ = writeln!(
@@ -734,7 +744,7 @@ fn csv_field(s: &str) -> String {
 /// One row per finding item.
 pub fn render_csv(r: &ReportInput) -> String {
     let g = r.graph;
-    let mut c = String::from("finding_id,severity,finding,category,item_type,source,source_kind,relationship,target,target_kind,object_id\n");
+    let mut c = String::from("finding_id,severity,finding,category,item_type,source,source_kind,relationship,target,target_kind,object_id,target_object_id\n");
     for f in r.findings {
         let head = format!("{},{},{},{}", csv_field(f.def.id), sev_str(f.def.severity), csv_field(f.def.title), csv_field(f.def.category));
         match &f.items {
@@ -742,19 +752,20 @@ pub fn render_csv(r: &ReportInput) -> String {
                 for &(s, d, k) in es {
                     let _ = writeln!(
                         c,
-                        "{head},edge,{},{},{},{},{},{}",
+                        "{head},edge,{},{},{},{},{},{},{}",
                         csv_field(g.name(s)),
                         g.kind(s).as_str(),
                         csv_field(g.edge_kind_name(k)),
                         csv_field(g.name(d)),
                         g.kind(d).as_str(),
-                        csv_field(g.oid(s))
+                        csv_field(g.oid(s)),
+                        csv_field(g.oid(d))
                     );
                 }
             }
             Items::Nodes(ns) => {
                 for &n in ns {
-                    let _ = writeln!(c, "{head},node,{},{},,,,{}", csv_field(g.name(n)), g.kind(n).as_str(), csv_field(g.oid(n)));
+                    let _ = writeln!(c, "{head},node,{},{},,,,{},", csv_field(g.name(n)), g.kind(n).as_str(), csv_field(g.oid(n)));
                 }
             }
         }
@@ -799,7 +810,7 @@ fn impact_cell(f: &FindingResult) -> Cell {
 
 fn plan_table(g: &Graph, p: &Plan) -> Table {
     Table {
-        cols: vec![Col::num("#"), Col::text("Sever"), Col::text("Edges to remove"), Col::num("Cuts"), Col::num("Total cut")],
+        cols: vec![Col::num("#"), Col::text("Object to cut off"), Col::text("Edges to remove"), Col::num("Cuts"), Col::num("Total cut")],
         rows: p
             .steps
             .iter()
@@ -966,7 +977,7 @@ pub fn full_doc(r: &ReportInput) -> Doc {
             b.push(Block::Para(vec![Span::plain("No remediation steps.")]));
         } else {
             b.push(Block::Table(Table {
-                cols: vec![Col::num("#"), Col::text("Sever"), Col::text("Cuts per zone"), Col::num("Weighted cut"), Col::num("Total cut")],
+                cols: vec![Col::num("#"), Col::text("Object to cut off"), Col::text("Cuts per zone"), Col::num("Weighted cut"), Col::num("Total cut")],
                 rows: c
                     .plan
                     .steps
@@ -1283,10 +1294,49 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
         }
     }
 
-    // First fixes.
+    // First fixes: whole findings with the largest measured cut, then the
+    // planner's smallest changes.
     b.push(Block::Heading("What to fix first".into()));
+    let mut by_cut: Vec<&FindingResult> = r
+        .findings
+        .iter()
+        .filter(|f| f.exposure.as_ref().is_some_and(|e| e.principals_cut > 0 && e.target == crate::findings::TIER0_LABEL))
+        .collect();
+    by_cut.sort_by_key(|f| std::cmp::Reverse(f.exposure.as_ref().map_or(0, |e| e.principals_cut)));
+    if by_cut.is_empty() {
+        if r.tier0.exposed_principals > 0 {
+            b.push(Block::Para(vec![Span::plain(
+                "No single finding, fixed on its own, takes away every path for anyone: most principals have several routes to Tier Zero. Fix the critical findings together, and start with the changes below.",
+            )]));
+        }
+    } else {
+        b.push(Block::Para(vec![Span::bold("Findings whose fix removes the most attack paths:")]));
+        let steps: Vec<Vec<Span>> = by_cut
+            .iter()
+            .take(3)
+            .map(|f| {
+                let e = f.exposure.as_ref().expect("filtered");
+                let n = f.items.len() as u64;
+                vec![
+                    Span::bold(f.def.title),
+                    Span::muted(format!(" ({}, {} item{})", sev_str(f.def.severity), num(n), if n == 1 { "" } else { "s" })),
+                    Span::plain(format!(
+                        ": fixing every item takes away every path to Tier Zero from {} principal{} ({:.1}% of those exposed).",
+                        num(e.principals_cut),
+                        if e.principals_cut == 1 { "" } else { "s" },
+                        e.percent_of_exposed
+                    )),
+                ]
+            })
+            .collect();
+        b.push(Block::Steps(steps));
+    }
     match r.plan.filter(|p| !p.steps.is_empty()) {
         Some(p) => {
+            b.push(Block::Para(vec![
+                Span::bold("Smallest changes with the most effect. "),
+                Span::muted("A stepping stone is an object many attack paths pass through; removing a few of its permissions cuts all of those paths. Percentages are running totals."),
+            ]));
             let steps: Vec<Vec<Span>> = p
                 .steps
                 .iter()
@@ -1303,7 +1353,7 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
                         )),
                         Span::muted(format!(" ({})", g.kind_name(s.node))),
                         Span::plain(format!(
-                            ": {} fewer principal{} can reach Tier Zero; {:.1}% of the exposure is gone after this step.",
+                            ": {} fewer principal{} can reach Tier Zero; {:.1}% of the exposure is gone after this step (running total).",
                             num(s.principals_cut),
                             if s.principals_cut == 1 { "" } else { "s" },
                             s.cumulative_reduction_percent

@@ -375,6 +375,9 @@ impl AppState {
             }
         }
         marks.apply(&mut g);
+        if !marks.tier0_add.is_empty() || !marks.tier0_remove.is_empty() {
+            crate::api::reapply_tier0_marks(&mut g, &marks);
+        }
         crate::extensions::apply(self, &mut g);
         *self.ingest_tier0.write() = base;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;

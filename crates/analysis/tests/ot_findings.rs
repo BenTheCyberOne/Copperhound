@@ -127,7 +127,8 @@ fn ot_findings_measured_against_controllers() {
     let e = remote.exposure.as_ref().expect("measured");
     assert_eq!(e.principals_cut, 0, "the HMI does not lead to a controller: {e:?}");
 
-    assert_eq!(items(&g, find(&res, "ot-legacy-os").unwrap()), ["HIST1.CORP.LOCAL"]);
+    // Server 2012 R2, and Windows 10 IoT Enterprise (not LTSC: support ended in October 2025).
+    assert_eq!(items(&g, find(&res, "ot-legacy-os").unwrap()), ["HIST1.CORP.LOCAL", "HMI1.CORP.LOCAL"]);
     assert_eq!(items(&g, find(&res, "ot-no-laps").unwrap()), ["EWS1.CORP.LOCAL", "HIST1.CORP.LOCAL", "HMI1.CORP.LOCAL"]);
     assert!(find(&res, "ot-vendor-accounts").is_none());
 

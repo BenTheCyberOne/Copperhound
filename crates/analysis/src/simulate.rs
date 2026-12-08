@@ -374,7 +374,7 @@ impl Planner {
             nodes
                 .iter()
                 .zip(&target)
-                .map(|(&v, &t)| v != UNDEF && !t && crate::is_principal(g.kind(v)) && !g.has_flag(v, ch_model::flags::TIER0))
+                .map(|(&v, &t)| v != UNDEF && !t && ch_engine::is_entry(g, v) && !g.has_flag(v, ch_model::flags::TIER0))
                 .collect();
         Some(Planner {
             nodes,
@@ -933,7 +933,7 @@ mod tests {
             if b == root {
                 continue;
             }
-            if !is_target[b as usize] && crate::is_principal(g.kind(b)) && !g.has_flag(b, flags::TIER0) {
+            if !is_target[b as usize] && ch_engine::is_entry(g, b) && !g.has_flag(b, flags::TIER0) {
                 cnt[b as usize] += 1;
                 exposed += 1;
             }
@@ -1032,9 +1032,9 @@ mod tests {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
         let kinds: Vec<u8> = (0..n).map(|_| [1u8, 1, 2, 3][r.below(4) as usize]).collect();
-        let mut fl = vec![0u32; n as usize];
+        let mut fl = vec![flags::ENABLED; n as usize];
         for _ in 0..tier0 {
-            fl[r.below(n as u64) as usize] = flags::TIER0;
+            fl[r.below(n as u64) as usize] |= flags::TIER0;
         }
         let ks = [ek::MEMBER_OF, ek::MEMBER_OF, ek::ADMIN_TO, ek::HAS_SESSION, ek::GENERIC_ALL, ek::GET_CHANGES];
         let edges: Vec<Edge> = (0..m)
@@ -1124,7 +1124,7 @@ mod tests {
                 let exp = crate::simulate::exposure_with(&g, &zone, &Removal::default(), 0);
                 let t0_reaching = {
                     let bfs = ch_engine::par_bfs(&g, &zone, ch_engine::Dir::Reverse, &|_, _, k| g.is_traversable(k));
-                    bfs.order.iter().filter(|&&v| !zone.contains(&v) && g.has_flag(v, flags::TIER0) && crate::is_principal(g.kind(v))).count()
+                    bfs.order.iter().filter(|&&v| !zone.contains(&v) && g.has_flag(v, flags::TIER0) && ch_engine::is_principal(g.kind(v))).count()
                 };
                 if !protect {
                     assert_eq!(p.baseline, exp.exposed_principals, "seed {seed}: planner and exposure agree");

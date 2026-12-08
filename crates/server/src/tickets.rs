@@ -239,10 +239,59 @@ fn items_for(g: &Graph, edges: &[EdgeRef]) -> (Vec<FixItem>, Vec<Value>) {
             dst: node_json(g, d),
             kind: e.kind.clone(),
             guidance: ch_model::edge_help(&e.kind).map(|h| h.remediation),
-            command: ch_model::fix_command(&e.kind, end(s), end(d)),
+            command: (e.kind == "DCSync").then(|| derived_dcsync(g, s, d)).flatten().or_else(|| ch_model::fix_command(&e.kind, end(s), end(d))),
         });
     }
     (items, missing)
+}
+
+/// DCSync that `s` gets from rights held by its groups: removing an ACE for
+/// `s` itself would change nothing. Lists each change that removes the edge
+/// (leave a group, or take the right away from the group) as a function and
+/// runs the first, the narrowest: removing `s` from a group affects only `s`.
+/// `None` when `s` holds the rights itself.
+fn derived_dcsync(g: &Graph, s: u32, d: u32) -> Option<String> {
+    use ch_model::ek;
+    let k = g.edge_kind_id("DCSync")?;
+    let c = ch_ingest::postprocess::explain::compose(g, s, d, k)?;
+    let rights: Vec<(u32, u32, u16)> =
+        c.edges.iter().copied().filter(|e| e.1 == d && (e.2 == ek::GET_CHANGES || e.2 == ek::GET_CHANGES_ALL)).collect();
+    if rights.is_empty() || rights.iter().all(|e| e.0 == s) {
+        return None;
+    }
+    let end = |n: u32| ch_model::FixEnd { oid: g.oid(n), name: g.name(n), kind: g.kind_name(n) };
+    let line = |n: &str| n.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let mut options: Vec<(String, String)> = Vec::new();
+    for e in c.edges.iter().filter(|e| e.0 == s && e.2 == ek::MEMBER_OF) {
+        if let Some(cmd) = ch_model::fix_command("MemberOf", end(e.0), end(e.1)) {
+            options.push((format!("remove {} from {} (affects only this account)", line(g.name(s)), line(g.name(e.1))), cmd));
+        }
+    }
+    for &(h, _, kind) in rights.iter().filter(|e| e.0 != s) {
+        let right = g.edge_kind_name(kind);
+        if let Some(cmd) = ch_model::fix_command(right, end(h), end(d)) {
+            options.push((format!("remove {right} on {} from {} (affects every member)", line(g.name(d)), line(g.name(h))), cmd));
+        }
+    }
+    if options.is_empty() {
+        return None;
+    }
+    let mut out = format!("# {} can DCSync {} through rights held by groups:
+", line(g.name(s)), line(g.name(d)));
+    for &(a, b, kind) in &c.edges {
+        out.push_str(&format!("#   {} -[{}]-> {}
+", line(g.name(a)), g.edge_kind_name(kind), line(g.name(b))));
+    }
+    out.push_str("# Any one of the changes below removes it. Option 1 runs; to use another, run that function instead.
+");
+    for (i, (label, cmd)) in options.iter().enumerate() {
+        out.push_str(&format!("function Fix-Option{} {{ # {label}
+{cmd}
+}}
+", i + 1));
+    }
+    out.push_str("Fix-Option1");
+    Some(out)
 }
 
 async fn with_items(st: &std::sync::Arc<AppState>, who: &Principal, edges: Vec<EdgeRef>) -> Result<(Vec<FixItem>, Vec<Value>), ApiError> {

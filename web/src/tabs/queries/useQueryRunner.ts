@@ -4,6 +4,7 @@ import type { CompareNode, GraphResult, HistoryGraph, QueryCompare } from "../..
 import { readLocal, writeLocal } from "../../hooks/localStore";
 import { useSettings } from "../../settings/SettingsContext";
 import { useApp } from "../../state/AppContext";
+import { ownLimitReached } from "../../util/queryLimit";
 
 const RECENT_KEY = "copperhound.recentQueries";
 const RECENT_MAX = 20;
@@ -86,7 +87,7 @@ const newQueryId = () => `q-${Date.now().toString(36)}-${Math.random().toString(
 
 /** Runs CHQL with timeout + cancel support and routes results to the canvas / table. */
 export function useQueryRunner() {
-  const { loadResult, setTable, track } = useApp();
+  const { loadResult, setTable, track, store, select, addToCanvas, notify } = useApp();
   const { settings } = useSettings();
   const [running, setRunning] = useState(false);
   const [failure, setFailure] = useState<QueryFailure | null>(null);
@@ -138,8 +139,18 @@ export function useQueryRunner() {
           return;
         }
         if (res.columns && res.rows) {
-          setTable({ title: opts.title ?? q, columns: res.columns, rows: res.rows, truncated: res.truncated });
+          const own = ownLimitReached(res);
+          setTable({ title: opts.title ?? q, columns: res.columns, rows: res.rows, truncated: res.truncated && own === null, ...(own !== null ? { limit: own } : {}) });
           parts.push(`${res.rows.length} rows`);
+        }
+        if (res.nodes.length === 0 && res.columns && store.graph.order > 0) {
+          // A table-only answer: an older, unrelated drawing should not sit above it unnoticed.
+          if (addToCanvas) {
+            notify("This query returned a table only; the canvas still shows earlier results.");
+          } else {
+            store.clear();
+            select(null);
+          }
         }
         if (res.nodes.length > 0) {
           const isPath = (res.paths?.length ?? 0) > 0;
@@ -148,7 +159,8 @@ export function useQueryRunner() {
           if (isPath) parts.push(`${res.paths!.length} paths`);
         }
         if (parts.length === 0) parts.push("no results");
-        setSummary(`${parts.join(" · ")} · ${res.elapsed_ms.toFixed(1)} ms${res.truncated ? " · truncated" : ""}`);
+        const limit = ownLimitReached(res);
+        setSummary(`${parts.join(" · ")} · ${res.elapsed_ms.toFixed(1)} ms${limit !== null ? ` · LIMIT ${limit} reached` : res.truncated ? " · truncated" : ""}`);
         setResult(res);
       } catch (e) {
         if (e instanceof ApiError && (e.code === "timeout" || e.status === 408)) {
@@ -165,7 +177,7 @@ export function useQueryRunner() {
         setRunning(false);
       }
     },
-    [loadResult, remember, setTable, settings.queryTimeoutMs, track],
+    [addToCanvas, loadResult, notify, remember, select, setTable, settings.queryTimeoutMs, store, track],
   );
 
   const compare = useCallback(

@@ -27,7 +27,7 @@ use crate::emit::{DynNodeKinds, Emitted, EndRef, NameEdge, ObsRef, Shared};
 use ch_store::SessionMeta;
 use crate::{IngestOptions, IngestReport, MergePolicy};
 use ahash::{AHashMap, AHashSet};
-use ch_model::{ek, ek_of, flags, is_default_tier0, NodeKind, DOMAIN_CONTROLLERS_SUFFIX};
+use ch_model::{ek, ek_of, flags, is_default_tier0, is_domain_controllers_group, NodeKind};
 use ch_store::{Edge, GraphParts};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -139,7 +139,8 @@ pub struct SourceInfo {
     /// Where the collection time came from: `snapshot` (AD Explorer header),
     /// `meta` (collector `meta` block), `filename` (`YYYYMMDDHHMMSS_` prefix),
     /// `zip-entry` (archive entry time), `whenchanged` (latest LDAP
-    /// `whenChanged`, a lower bound).
+    /// `whenChanged`, a lower bound), `events` (newest event of a logon
+    /// export, a lower bound).
     pub collected_at_source: Option<&'static str>,
     /// File modification time (informational; never used for ordering).
     pub file_mtime: Option<String>,
@@ -190,6 +191,9 @@ impl SourceInfo {
         ]
         .into_iter()
         .find_map(|(t, s)| t.map(|t| (t, s)));
+        // Logon exports: the bound is the newest event, not an LDAP whenChanged.
+        let logons = matches!(self.format, "logons" | "defender" | "defender-csv");
+        let pick = pick.map(|(t, s)| (t, if s == "whenchanged" && logons { "events" } else { s }));
         self.collected_at_unix = pick.map(|p| p.0);
         self.collected_at = pick.map(|p| rfc3339(p.0));
         self.collected_at_source = pick.map(|p| p.1);
@@ -239,9 +243,14 @@ fn civil_secs(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<i64> {
 }
 
 /// `YYYYMMDDHHMMSS_…` file name prefix (SharpHound, bloodhound-python, and the
-/// documented way to date any input) → unix seconds, read as UTC.
+/// documented way to date any input) → unix seconds, read as UTC. A date-only
+/// `YYYYMMDD_` prefix counts as midnight UTC of that day.
 pub fn filename_time(base: &str) -> Option<i64> {
     let b = base.as_bytes();
+    if b.len() >= 9 && b[..8].iter().all(u8::is_ascii_digit) && matches!(b[8], b'_' | b'-' | b'.') {
+        let n = |r: std::ops::Range<usize>| base[r].parse::<i64>().ok();
+        return civil_secs(n(0..4)?, n(4..6)?, n(6..8)?, 0, 0, 0);
+    }
     if b.len() < 15 || !b[..14].iter().all(u8::is_ascii_digit) || b.get(14).is_some_and(u8::is_ascii_digit) {
         return None;
     }
@@ -714,7 +723,7 @@ pub(crate) fn merge(
             fl[i] |= flags::TIER0;
         }
     }
-    let dc_groups: AHashSet<u32> = (0..n as u32).filter(|&i| oids[i as usize].ends_with(DOMAIN_CONTROLLERS_SUFFIX)).collect();
+    let dc_groups: AHashSet<u32> = (0..n as u32).filter(|&i| kinds[i as usize] == NodeKind::Group as u8 && is_domain_controllers_group(&oids[i as usize])).collect();
     let hosts_ca = ek_of("HostsCAService");
     let promoted: Vec<u32> = chunks
         .par_iter()
@@ -1093,6 +1102,9 @@ mod tests {
         assert_eq!(filename_time("202401020304051_x.json"), None);
         assert_eq!(filename_time("20241302030405_x.json"), None);
         assert_eq!(filename_time("users.json"), None);
+        assert_eq!(filename_time("20261109_gpos.json"), Some(1_794_182_400), "date-only prefix: midnight UTC");
+        assert_eq!(filename_time("20261309_gpos.json"), None);
+        assert_eq!(filename_time("123456789_x.json"), None);
         assert_eq!(parse_rfc3339("2024-01-02T03:04:05Z"), Some(1_704_164_645));
         assert_eq!(parse_rfc3339("2024-01-02T04:04:05.123+01:00"), Some(1_704_164_645));
         assert_eq!(rfc3339(1_704_164_645), "2024-01-02T03:04:05Z");

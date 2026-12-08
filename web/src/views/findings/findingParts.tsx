@@ -1,5 +1,6 @@
 import type { Severity } from "../../api/types";
 import { pctText } from "../../util/format";
+import { GLOSSARY, mitreHref, mitreTitle } from "../../util/glossary";
 
 export const SEVERITY_LABEL: Record<Severity, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
 export const SEVERITY_RANK: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -18,10 +19,10 @@ export function MitreChips({ ids }: { ids: string[] }) {
         <a
           key={id}
           className="chip mitre"
-          href={`https://attack.mitre.org/techniques/${id.replace(".", "/")}/`}
+          href={mitreHref(id)}
           target="_blank"
           rel="noreferrer noopener"
-          title={`MITRE ATT&CK ${id}`}
+          title={mitreTitle(id)}
           onClick={(e) => e.stopPropagation()}
         >
           {id}
@@ -61,9 +62,22 @@ export function RichText({ text }: { text: string }) {
 }
 
 /** "fixing removes N principals' paths" meter for edge findings. */
-export function ImpactBar({ cut, percent, target = "Tier Zero" }: { cut: number; percent: number; target?: string }) {
+export function ImpactBar({ cut, percent, target = "Tier Zero", through }: { cut: number; percent: number; target?: string; through?: number }) {
   const other = target !== "Tier Zero";
-  if (cut === 0) return <span className="muted small-text">no principal loses its path{other ? ` to ${target}` : ""}</span>;
+  const using =
+    through !== undefined ? (
+      <span className="muted small-text impact-through" title={`${through.toLocaleString()} principals have a path to ${target} that uses this finding`}>
+        {through.toLocaleString()} can use it
+      </span>
+    ) : null;
+  if (cut === 0) {
+    return (
+      <span className="impact-zero small-text" title={GLOSSARY.exposureImpact}>
+        <span className="muted">0 — other paths remain{other ? ` to ${target}` : ""}</span>
+        {using && <> · {using}</>}
+      </span>
+    );
+  }
   return (
     <div className="impact" title={`Fixing removes ${cut.toLocaleString()} principals' paths to ${target}, ${pctText(percent)} of exposure`}>
       <div className="impact-track" role="presentation">
@@ -71,6 +85,7 @@ export function ImpactBar({ cut, percent, target = "Tier Zero" }: { cut: number;
       </div>
       <span className="small-text">
         −{cut.toLocaleString()} <span className="muted">({pctText(percent)}){other ? ` to ${target}` : ""}</span>
+        {using && <> · {using}</>}
       </span>
     </div>
   );

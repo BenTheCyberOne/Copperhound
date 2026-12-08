@@ -16,7 +16,15 @@ export function stopForceLayout(): void {
   running = null;
 }
 
-/** Runs ForceAtlas2 in a worker; duration comes from settings, scaled up for big graphs. */
+/** Up to this many nodes ForceAtlas2 runs synchronously for a fixed number of iterations. */
+const SYNC_MAX_NODES = 1000;
+
+/**
+ * ForceAtlas2. Small and medium graphs run a fixed number of iterations on the
+ * main thread, so the same objects always end up in the same places (initial
+ * positions are seeded by node id). Big graphs run in a worker for a time
+ * budget from settings, scaled up with the graph.
+ */
 function runForceLayout(graph: CanvasGraph, fa2: Fa2Settings, onDone: () => void): void {
   if (graph.order < 2) {
     onDone();
@@ -31,6 +39,14 @@ function runForceLayout(graph: CanvasGraph, fa2: Fa2Settings, onDone: () => void
     adjustSizes: graph.order < 1500,
     slowDown: 3,
   };
+  if (graph.order <= SYNC_MAX_NODES) {
+    // About 100 iterations per second of the configured run time, capped by graph size.
+    const wanted = Math.round(fa2.durationMs / 10);
+    const iterations = Math.max(50, Math.min(wanted, Math.floor(400_000 / graph.order)));
+    forceAtlas2.assign(graph, { iterations, settings });
+    onDone();
+    return;
+  }
   const layout = new FA2Layout(graph, { settings });
   layout.start();
   const ms = Math.min(30000, fa2.durationMs + graph.order * 2);
@@ -142,15 +158,25 @@ function layeredLayout(graph: CanvasGraph, nodeIds: NodeId[], paths: NodeId[][],
   for (const k of keys) if (!rank.has(k)) rank.set(k, 0);
 
   const columns = new Map<number, string[]>();
-  for (const [k, r] of rank) columns.set(r, [...(columns.get(r) ?? []), k]);
+  for (const [k, r] of rank) {
+    const col = columns.get(r);
+    if (col) col.push(k);
+    else columns.set(r, [k]);
+  }
 
   const ranks = [...columns.keys()].sort((a, b) => a - b);
   const tallest = Math.max(...[...columns.values()].map((c) => c.length));
+  // Big results (e.g. hundreds of paths of the same length) would make each layer one
+  // very long line; wrap layers into several sub-layers so the drawing stays readable.
+  const perLine = wrapSize([...columns.values()].map((c) => c.length), vertical);
+  const lines = (n: number) => Math.ceil(n / perLine);
+  const tallestLine = Math.min(tallest, perLine);
 
   let offsetX = 0;
   let offsetY = 0;
   // When merging, scale spacing to the existing drawing so the block is not dwarfed by it.
   let scale = 1;
+  const alongSpan = ranks.reduce((a, r) => a + lines(columns.get(r)!.length), 0) - 1;
   if (besideExisting) {
     let minX = Infinity;
     let maxX = -Infinity;
@@ -162,40 +188,80 @@ function layeredLayout(graph: CanvasGraph, nodeIds: NodeId[], paths: NodeId[][],
       minY = Math.min(minY, a.y);
     });
     if (Number.isFinite(minY)) {
-      scale = Math.max(1, (maxX - minX) / Math.max(1, (ranks.length - 1) * LAYER_GAP));
+      scale = Math.max(1, (maxX - minX) / Math.max(1, alongSpan * LAYER_GAP));
       // Centre the block horizontally under the existing drawing (sigma's y axis points up).
       if (vertical) {
         offsetX = (minX + maxX) / 2;
         offsetY = minY - ROW_GAP * 2 * scale;
       } else {
-        offsetX = (minX + maxX) / 2 - ((ranks.length - 1) * LAYER_GAP * scale) / 2;
-        offsetY = minY - (ROW_GAP * 2 + (tallest * ROW_GAP) / 2) * scale;
+        offsetX = (minX + maxX) / 2 - (alongSpan * LAYER_GAP * scale) / 2;
+        offsetY = minY - (ROW_GAP * 2 + (tallestLine * ROW_GAP) / 2) * scale;
       }
     }
   }
   const layerGap = LAYER_GAP * scale;
   const rowGap = ROW_GAP * scale;
+  // Sub-layers of one wrapped layer sit closer together than layers do.
+  const subGap = layerGap * 0.55;
 
   // Order each column by the mean row of its predecessors to reduce crossings.
   const row = new Map<string, number>();
-  for (const r of ranks) {
+  let along = 0;
+  ranks.forEach((r, ri) => {
     const col = columns.get(r)!;
     const bary = (k: string) => {
       const ys = graph.inNeighbors(k).flatMap((n) => (row.has(n) ? [row.get(n)!] : []));
       return ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : 0;
     };
-    col.sort((a, b) => bary(a) - bary(b));
+    // Ties (e.g. the first layer) keep a stable order: by label, then key.
+    const label = (k: string) => graph.getNodeAttribute(k, "label");
+    col.sort((a, b) => bary(a) - bary(b) || label(a).localeCompare(label(b)) || a.localeCompare(b));
+    if (ri > 0) along += layerGap;
+    const n = col.length;
+    const sub = lines(n);
+    const rows = Math.min(n, perLine);
     // Single-node columns zig-zag slightly so neighbouring labels do not collide.
     const zig = tallest === 1 && !vertical ? (r % 2 === 0 ? -0.4 : 0.4) * rowGap : 0;
     col.forEach((k, i) => {
-      const y = (i - (col.length - 1) / 2) * rowGap + zig;
+      const line = Math.floor(i / perLine);
+      const inLine = i % perLine;
+      const lineLen = line === sub - 1 ? n - line * perLine : rows;
+      // Offset alternate sub-layers by half a row so their labels interleave.
+      const stagger = sub > 1 && line % 2 === 1 ? 0.5 : 0;
+      const y = (inLine - (lineLen - 1) / 2 + stagger) * rowGap + zig;
       row.set(k, y);
+      const a = (along + line * subGap) * (vertical ? 0.6 : 1);
       // Sigma's y axis points up; negate so the first row is at the top.
-      const along = r * layerGap * (vertical ? 0.6 : 1);
-      graph.mergeNodeAttributes(
-        k,
-        vertical ? { x: offsetX + y * 2.2, y: offsetY - along } : { x: offsetX + along, y: offsetY - y },
-      );
+      graph.mergeNodeAttributes(k, vertical ? { x: offsetX + y * 2.2, y: offsetY - a } : { x: offsetX + a, y: offsetY - y });
     });
+    along += (sub - 1) * subGap;
+  });
+}
+
+/** Most layers at or below this size are drawn as one line. */
+const WRAP_MIN = 14;
+
+/**
+ * Nodes per line (column, or row when vertical) so a layered drawing of layers
+ * with these sizes comes out roughly as wide as a screen, not one long line.
+ */
+function wrapSize(sizes: number[], vertical: boolean): number {
+  const tallest = Math.max(...sizes);
+  if (tallest <= WRAP_MIN) return tallest;
+  // Target aspect (extent along the layers / across them), in graph units.
+  const target = vertical ? 0.7 : 1.6;
+  let best = tallest;
+  let bestScore = Infinity;
+  for (let per = WRAP_MIN; per <= tallest; per++) {
+    const sub = sizes.reduce((a, n) => a + Math.ceil(n / per), 0);
+    const alongLen = (sizes.length - 1) * LAYER_GAP + (sub - sizes.length) * LAYER_GAP * 0.55 + LAYER_GAP;
+    const acrossLen = per * ROW_GAP * (vertical ? 2.2 : 1);
+    const aspect = vertical ? acrossLen / (alongLen * 0.6) : alongLen / acrossLen;
+    const score = Math.abs(Math.log(aspect / target));
+    if (score < bestScore) {
+      bestScore = score;
+      best = per;
+    }
   }
+  return best;
 }

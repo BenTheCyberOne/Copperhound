@@ -626,7 +626,7 @@ impl<'s> Parser<'s> {
                     Some(p) => p,
                     // Matches nothing; only used for syntax checks.
                     None if self.lenient => LabelPred::Raw(u8::MAX),
-                    None => return Err(QueryError::at(format!("unknown label '{l}'"), pos)),
+                    None => return Err(QueryError::sem_at(format!("unknown label '{l}'"), pos)),
                 };
                 any.push(pred);
                 if self.peek() == &Tok::Pipe {
@@ -1073,6 +1073,10 @@ impl<'s> Parser<'s> {
                     }
                     "case" => return self.case_expr(),
                     _ => {}
+                }
+                if matches!(lower.as_str(), "exists" | "count" | "collect") && self.peek_at(1) == &Tok::LBrace {
+                    let with = if lower == "exists" { "exists((a)-[:X]->(b))" } else { "size((a)-[:X]->(b))" };
+                    return Err(QueryError::at(format!("{} {{ … }} subqueries (Neo4j 5) are not supported; use a pattern predicate such as {with}", s.to_uppercase()), pos));
                 }
                 if self.peek_at(1) != &Tok::LParen {
                     self.bump();

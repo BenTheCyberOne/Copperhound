@@ -736,6 +736,17 @@ impl<'g> B<'g> {
                                 self.edge_if(ip, d, "OIDGroupLink");
                                 let msg = format!("Certificates from {} carry an issuance policy linked to {}: logging on with one grants the group's rights.", self.name(t), self.name(d));
                                 self.note(msg);
+                                // AD only links an issuance policy to an empty universal group.
+                                let g = self.g;
+                                let (ss, ks) = g.in_edges(d);
+                                let members = ss.iter().zip(ks).filter(|(_, &k)| k == ek::MEMBER_OF).count();
+                                if members > 0 {
+                                    let msg = format!(
+                                        "{} has {members} member(s) in the collected data, but Active Directory only links an issuance policy to an empty universal group: check that the link is still in place (msDS-OIDToGroupLink) before acting on this edge.",
+                                        self.name(d)
+                                    );
+                                    self.note(msg);
+                                }
                             }
                             None => {
                                 let msg = format!("an issuance policy of {} linked to {}", self.name(t), self.name(d));

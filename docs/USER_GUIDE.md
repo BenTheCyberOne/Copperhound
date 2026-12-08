@@ -325,7 +325,9 @@ graph, follow paths and read findings for you. Everything it can do is read-only
 2. Add CopperHound to the assistant. If it supports remote MCP servers, use
    `https://<your server>/api/v1/mcp` with the header `Authorization: Bearer <token>`.
    Otherwise let it start `copperhound mcp --server https://<your server>`, with the
-   token in the `COPPERHOUND_TOKEN` environment variable.
+   token in the `COPPERHOUND_TOKEN` environment variable. The `copperhound` binary
+   comes with each release download; on a laptop that only talks to the server,
+   that one file is all you need.
 
 Then just ask: "Which users can reach Domain Admins in two steps?" or "What should
 we fix first?". The tools are listed in [API.md](API.md#mcp-server-for-ai-assistants).

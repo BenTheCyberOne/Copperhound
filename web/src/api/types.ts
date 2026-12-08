@@ -88,6 +88,8 @@ export interface GraphResult {
   generation?: number;
   /** POST /query on a past graph: its snapshot id (node ids are that graph's). */
   snapshot?: string;
+  /** POST /query: the query's own LIMIT, if it has one. */
+  query_limit?: number | null;
 }
 
 /** GET /history/graphs entry; counts are absent for accounts limited to environments. */
@@ -183,7 +185,12 @@ export interface Stats {
 
 export interface NodeDetail extends Node {
   properties: Record<string, unknown>;
+  /** May include "tier0_derived" (Tier Zero through membership or control). */
   flags: string[];
+  /** Why the object is Tier Zero, in words (newer servers; null when not Tier Zero). */
+  tier0_reason?: string | null;
+  /** An operator removed its Tier Zero mark. */
+  tier0_unmarked?: boolean;
   in_degree: number;
   out_degree: number;
   edge_counts: { out: Record<string, number>; in: Record<string, number> };
@@ -194,6 +201,8 @@ export type Direction = "out" | "in";
 export interface MarksRequest {
   owned?: boolean;
   tier0?: boolean;
+  /** Why the mark changed (optional, kept in the audit log). */
+  reason?: string;
 }
 
 export interface PathRequest {
@@ -270,6 +279,11 @@ export interface ExposureRow {
   kind: string;
   with_path: number;
   total: number;
+  /**
+   * Counted in the headline (enabled accounts outside Tier Zero). Other kinds
+   * (groups, OUs, GPOs…) are listed but not counted. Absent on older servers.
+   */
+  counted?: boolean;
 }
 
 export interface ChokePoint {
@@ -465,6 +479,15 @@ export interface QualityResponse {
   advice?: Record<string, string>;
   /** Findings that can't run on this data, by the data they need. */
   not_checked?: NotChecked[];
+  /** Node kinds that shrank sharply between the last two snapshots. */
+  data_drops?: DataDrop[];
+}
+
+/** A node kind whose collected objects fell sharply between two snapshots. */
+export interface DataDrop {
+  kind: string;
+  before: number;
+  after: number;
 }
 
 export interface NotChecked {
@@ -619,7 +642,7 @@ export interface UploadInfo {
 export type MergePolicy = "newest" | "union";
 
 /** Where a source's collection time came from (null = undated). */
-export type CollectedAtSource = "snapshot" | "meta" | "filename" | "zip-entry" | "whenchanged";
+export type CollectedAtSource = "snapshot" | "meta" | "filename" | "zip-entry" | "whenchanged" | "events";
 
 /** One input file or zip entry of the loaded graph. */
 export interface Source {
@@ -933,6 +956,8 @@ export interface FindingExposure {
   percent_of_exposed: number;
   /** What the principals lose their paths to: "Tier Zero", "OT controllers". */
   target: string;
+  /** Principals with at least one path through this finding's edges (newer servers). */
+  principals_through?: number;
 }
 
 export interface Finding {
@@ -950,6 +975,8 @@ export interface Finding {
   query: string;
   /** Accepted as a risk (absent on older servers). */
   accepted?: RiskAcceptance | null;
+  /** GET /findings: items accepted one by one. */
+  accepted_items?: number;
 }
 
 export interface FindingHistory {
@@ -988,7 +1015,11 @@ export interface FindingsResponse {
   findings: Finding[];
 }
 
-export type FindingItem = { src: Node; dst: Node; kind: string } | { node: Node };
+/** `key` (stable item id) and `accepted` come from newer servers. */
+export type FindingItem = ({ src: Node; dst: Node; kind: string } | { node: Node }) & {
+  key?: string;
+  accepted?: RiskAcceptance | null;
+};
 
 export interface FindingDetail extends Finding {
   items: FindingItem[];
@@ -1254,12 +1285,15 @@ export interface FindingDiff {
   removed: number;
   added_items: ItemLabel[];
   removed_items: ItemLabel[];
+  /** Data the finding needs shrank: its removed items may be gone from the data, not fixed. */
+  unmeasurable?: string;
 }
 
 export interface PostureDiff {
   from: string;
   to: string;
   findings: FindingDiff[];
+  data_drops?: DataDrop[];
 }
 
 // ---------------------------------------------------------------------------

@@ -80,7 +80,7 @@ export function Planner() {
   };
   const addToFix = (s: PlanStep[]) => {
     const n = fix.addEdges(s.flatMap((st) => st.edges));
-    notify(n > 0 ? `Added ${n} edge${n === 1 ? "" : "s"} to the fix list.` : "Those edges are already in the fix list.");
+    notify(n > 0 ? `Added ${n} edge${n === 1 ? "" : "s"} to the fix list (Remediation).` : "Those edges are already in the fix list.");
   };
   const zoneName = (id: string) => plan?.zones?.find((z) => z.id === id)?.name ?? id;
   const perZone = (s: PlanStep) =>
@@ -264,7 +264,7 @@ export function Planner() {
               Export CSV
             </button>
             <button type="button" onClick={() => setHandOff({ steps: plan.steps, title: `Remediation plan: ${plan.steps.length} steps` })}>
-              Hand off…
+              Fix commands & tickets…
             </button>
           </div>
 
@@ -306,7 +306,7 @@ export function Planner() {
                       Add to fix list
                     </button>
                     <button type="button" className="small" onClick={() => setHandOff({ steps: [s], title: `Remediation step ${i + 1}: ${s.node.name}` })}>
-                      Hand off…
+                      Fix commands & tickets…
                     </button>
                   </div>
                 </div>

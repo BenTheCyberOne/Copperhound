@@ -106,8 +106,10 @@ export function parseValue(raw: string, type: ColumnType | undefined): FilterSca
   return v;
 }
 
-function predicateFilter(p: Predicate, types: Map<string, ColumnType>): Filter {
+function predicateFilter(p: Predicate, types: Map<string, ColumnType>): Filter | null {
   const key = p.key.trim();
+  // A row left completely empty is no condition at all (e.g. the blank first row).
+  if (!key && p.value.trim() === "") return null;
   if (!key) throw new BuildError("A condition has no property");
   switch (p.op) {
     case "is_null":

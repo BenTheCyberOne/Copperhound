@@ -104,6 +104,8 @@ pub fn score_all(g: &Graph, f: &EdgeFilter, findings: &[FindingResult], accepted
         par_bfs(g, &targets, Dir::Reverse, &|s, d, k| f.permits(g, s, d, k)).dist
     };
 
+    let dcsync = g.edge_kind_id("DCSync");
+
     // Open findings per identity, once each: (node, finding index).
     let mut hits: Vec<(u32, u32)> = Vec::new();
     for (fi, r) in findings.iter().enumerate() {
@@ -142,16 +144,21 @@ pub fn score_all(g: &Graph, f: &EdgeFilter, findings: &[FindingResult], accepted
         let mut priv_f: Vec<(&'static str, Cow<'static, str>, u32)> = Vec::new();
         if x & flags::TIER0 != 0 {
             priv_f.push(("tier0", "Tier Zero".into(), PRIVILEGE_MAX));
+        } else if dcsync.is_some_and(|k| g.out_edges(i).1.contains(&k)) {
+            priv_f.push(("dcsync", "Can DCSync a domain: as good as Tier Zero".into(), PRIVILEGE_MAX));
         } else if dist[i as usize] != u32::MAX {
             let d = dist[i as usize];
             let label = if d == 1 { "Path to Tier Zero in 1 step".into() } else { format!("Path to Tier Zero in {d} steps").into() };
             priv_f.push(("path", label, path_points(d)));
         }
+        let computer = g.kind(i) == ch_model::NodeKind::Computer;
         if x & flags::TIER1 != 0 {
-            priv_f.push(("tier1", "Administers servers (Tier 1)".into(), 25));
+            let label = if computer { "Is a server (Tier 1)" } else { "Administers servers (Tier 1)" };
+            priv_f.push(("tier1", label.into(), 25));
         }
         if x & flags::TIER2 != 0 {
-            priv_f.push(("tier2", "Administers workstations (Tier 2)".into(), 10));
+            let label = if computer { "Is a workstation (Tier 2)" } else { "Administers workstations (Tier 2)" };
+            priv_f.push(("tier2", label.into(), 10));
         }
         // Largest first; only it counts.
         priv_f.sort_by_key(|p| std::cmp::Reverse(p.2));

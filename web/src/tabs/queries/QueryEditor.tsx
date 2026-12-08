@@ -70,7 +70,7 @@ function FailureView({ failure, query }: { failure: QueryFailure; query: string 
       return (
         <p className="notice warn" role="alert">
           <span>
-            <strong>Timed out.</strong> {failure.message} Raise the timeout in Settings → Behaviour or narrow the query.
+            <strong>Timed out.</strong> {failure.message} Raise the timeout in Preferences → Behaviour or narrow the query.
           </span>
         </p>
       );

@@ -14,7 +14,7 @@ export function ResultTable({ table, tabs, onClose }: { table: TableData; tabs?:
         )}
         <span className="muted">
           {table.rows.length} row{table.rows.length === 1 ? "" : "s"}
-          {table.truncated ? " (truncated)" : ""}
+          {table.limit !== undefined ? ` (LIMIT ${table.limit} reached)` : table.truncated ? " (truncated)" : ""}
         </span>
         <span className="spacer" />
         <button type="button" className="small" onClick={() => downloadCsv("copperhound-query.csv", table.columns, table.rows)}>

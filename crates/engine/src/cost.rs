@@ -342,7 +342,7 @@ mod tests {
         Graph::build(GraphParts {
             sessions,
             kinds: vec![1; n],
-            flags: vec![0; n],
+            flags: vec![ch_model::flags::ENABLED; n],
             names: (0..n).map(|i| Some(format!("N{i}"))).collect(),
             oids: (0..n).map(|i| format!("S-1-5-21-9-{i}")).collect(),
             props: vec![None; n],

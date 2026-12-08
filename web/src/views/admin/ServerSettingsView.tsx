@@ -205,8 +205,8 @@ function IngestPanel({ data, onSaved }: { data: SettingsResponse; onSaved: (r: S
           />
           <strong>Union</strong>
           <span className="muted small-text">
-            Every edge from every file is kept, flags are OR&apos;d and the last record&apos;s properties win (behaviour before
-            v1.5). Stale rights from old dumps stay in the graph.
+            Every edge from every file is kept, flags are OR&apos;d and the last record&apos;s properties win (the
+            older behaviour). Stale rights from old dumps stay in the graph.
           </span>
         </label>
       </fieldset>

@@ -2056,3 +2056,107 @@ async fn mcp_endpoint() {
     assert_eq!(s, StatusCode::FORBIDDEN, "upload-only accounts can't use MCP");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// Fixes from usability testing: Tier Zero reasons, marks that re-derive
+/// Tier Zero and say what changed in the audit log, actionable DCSync fixes,
+/// item-level risk acceptance and the server-side fix list.
+#[tokio::test(flavor = "multi_thread")]
+async fn persona_fixes_api() {
+    let data = std::env::temp_dir().join(format!("ch-server-persona-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(data.join("uploads")).unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ingest/tests/fixtures/corp/sharphound");
+    for f in std::fs::read_dir(&fixtures).unwrap() {
+        let f = f.unwrap().path();
+        std::fs::copy(&f, data.join("uploads").join(f.file_name().unwrap())).unwrap();
+    }
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let t = t.as_str();
+    ingest_and_wait(&app, t).await;
+    wait_findings(&app, t).await;
+    let node_id = |name: &'static str| {
+        let app = app.clone();
+        async move {
+            let (_, v) = call(&app, get(&format!("/api/v1/search?q={}", name.replace(' ', "%20")), t)).await;
+            v.as_array().unwrap().iter().find(|n| n["name"] == name).unwrap_or_else(|| panic!("{name}: {v}"))["id"].as_u64().unwrap()
+        }
+    };
+    let da = node_id("DOMAIN ADMINS@CORP.LOCAL").await;
+    let alice = node_id("ALICE@CORP.LOCAL").await;
+
+    // Why Tier Zero.
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{da}"), t)).await;
+    assert_eq!(v["tier0_reason"], "Built-in Tier Zero group (Domain Admins).");
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{alice}"), t)).await;
+    assert_eq!(v["tier0"], true);
+    assert!(v["tier0_reason"].as_str().unwrap().starts_with("Member of the Tier Zero group"), "{v}");
+
+    let helpdesk0 = node_id("HELPDESK@CORP.LOCAL").await;
+    let (_, h) = call(&app, get(&format!("/api/v1/nodes/{helpdesk0}"), t)).await;
+    assert!(h["flags"].as_array().unwrap().contains(&json!("tier0_derived")), "{h}");
+    // Unmarking Domain Admins takes its members along, and the audit log says so.
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{alice}"), t)).await;
+    let helpdesk = node_id("HELPDESK@CORP.LOCAL").await;
+    let (_, h) = call(&app, get(&format!("/api/v1/nodes/{helpdesk}"), t)).await;
+    assert_eq!(v["tier0"], false, "{v}
+{h}");
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{da}"), t)).await;
+    assert_eq!((v["tier0"].clone(), v["tier0_unmarked"].clone()), (json!(false), json!(true)));
+    let (s, _) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": "MATCH (n:User) RETURN n LIMIT 1"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, get("/api/v1/audit", t)).await;
+    let entries = v["entries"].as_array().unwrap();
+    let mark = entries.iter().find(|e| e["action"] == "POST /nodes/{id}/marks").expect("mark audited");
+    let detail = mark["detail"].as_str().unwrap();
+    assert!(detail.starts_with("DOMAIN ADMINS@CORP.LOCAL (S-1-5-21-1000-2000-3000-512): tier0 true -> false") && detail.ends_with("; reason: lab test"), "{detail}");
+    assert!(!entries.iter().any(|e| e["action"] == "POST /query"), "read-only calls are not audited");
+    let (_, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": true}))).await;
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{alice}"), t)).await;
+    assert_eq!(v["tier0"], true, "back with the mark");
+    wait_findings(&app, t).await;
+
+    // CAROL's DCSync comes from two groups: the fix acts on the groups, not on CAROL's own ACEs.
+    let (s, v) = call(&app, json_req("POST", "/api/v1/remediation/commands", Some(t), json!({"edges": [{"src": "CAROL@CORP.LOCAL", "kind": "DCSync", "dst": "CORP.LOCAL"}]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let cmd = v["items"][0]["command"].as_str().unwrap();
+    assert!(cmd.contains("function Fix-Option1") && cmd.contains("Remove-ADGroupMember") && cmd.trim_end().ends_with("Fix-Option1"), "{cmd}");
+
+    // Item-level risk acceptance: one item, then all of them.
+    let (_, f) = call(&app, get("/api/v1/findings/dcsync-non-tier0", t)).await;
+    let keys: Vec<String> = f["items"].as_array().unwrap().iter().map(|i| i["key"].as_str().unwrap().to_string()).collect();
+    assert_eq!(keys.len(), 2, "{f}");
+    let (s, v) = call(&app, json_req("PUT", "/api/v1/findings/dcsync-non-tier0/acceptance", Some(t), json!({"reason": "sync account", "items": [keys[0]]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, f) = call(&app, get("/api/v1/findings/dcsync-non-tier0", t)).await;
+    let accepted: Vec<bool> = f["items"].as_array().unwrap().iter().map(|i| !i["accepted"].is_null()).collect();
+    assert_eq!(accepted.iter().filter(|a| **a).count(), 1, "{f}");
+    let (_, list) = call(&app, get("/api/v1/findings", t)).await;
+    let row = |l: &Value| l["findings"].as_array().unwrap().iter().find(|x| x["id"] == "dcsync-non-tier0").unwrap().clone();
+    assert_eq!(row(&list)["accepted_items"], 1);
+    assert!(row(&list)["accepted"].is_null(), "one item left open");
+    let (_, _) = call(&app, json_req("PUT", "/api/v1/findings/dcsync-non-tier0/acceptance", Some(t), json!({"reason": "also expected", "items": [keys[1]]}))).await;
+    let (_, list) = call(&app, get("/api/v1/findings", t)).await;
+    assert!(row(&list)["accepted"]["reason"].as_str().unwrap().starts_with("Every item accepted one by one"), "{}", row(&list));
+    let (s, _) = call(&app, json_req("DELETE", &format!("/api/v1/findings/dcsync-non-tier0/acceptance?item={}", keys[1].replace('|', "%7C")), Some(t), json!({}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, list) = call(&app, get("/api/v1/findings", t)).await;
+    assert!(row(&list)["accepted"].is_null());
+
+    // The fix list lives on the server, per user.
+    let (_, v) = call(&app, get("/api/v1/me/fixlist", t)).await;
+    assert!(v.is_null());
+    let list = json!({"zone": "tier0", "edges": [], "kinds": ["HasSession"], "nodes": [], "generation": 1});
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), list.clone())).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, get("/api/v1/me/fixlist", t)).await;
+    assert_eq!(v, list);
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), json!([1, 2]))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let _ = std::fs::remove_dir_all(&data);
+}

@@ -2,6 +2,7 @@ import { api } from "../../api/client";
 import { EmptyState, StatusView } from "../../components/StatusView";
 import { useAnalysis } from "../../hooks/useAnalysis";
 import { routeHref } from "../../hooks/useRoute";
+import { DataDropsNotice } from "./DataDropsNotice";
 import { SEVERITY_RANK, SeverityBadge } from "../findings/findingParts";
 
 /** Findings that changed between two snapshots; added items in red, resolved in green. */
@@ -11,7 +12,9 @@ export function PostureDiffView({ from, to }: { from: string; to: string }) {
     (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || b.added - a.added,
   );
   const added = findings.reduce((n, f) => n + f.added, 0);
-  const removed = findings.reduce((n, f) => n + f.removed, 0);
+  // Removed items of a finding whose data shrank are not counted as fixed.
+  const removed = findings.reduce((n, f) => n + (f.unmeasurable ? 0 : f.removed), 0);
+  const unmeasurable = findings.reduce((n, f) => n + (f.unmeasurable ? f.removed : 0), 0);
 
   return (
     <section className="card" aria-labelledby="diff-title">
@@ -22,10 +25,12 @@ export function PostureDiffView({ from, to }: { from: string; to: string }) {
         {state.data && (
           <span className="small-text">
             <span className="diff-added">+{added} new</span> · <span className="diff-removed">−{removed} resolved</span>
+            {unmeasurable > 0 && <span className="warn-text"> · {unmeasurable} no longer measurable</span>}
           </span>
         )}
       </div>
       <StatusView state={state} what="the comparison" />
+      {state.data?.data_drops && <DataDropsNotice drops={state.data.data_drops} what="between these snapshots" />}
       {state.data && findings.length === 0 && <EmptyState title="No finding changed between these snapshots" />}
       <ul className="diff-list">
         {findings.map((f) => (
@@ -35,7 +40,14 @@ export function PostureDiffView({ from, to }: { from: string; to: string }) {
                 <SeverityBadge severity={f.severity} />
                 <span className="diff-title">{f.title}</span>
                 {f.added > 0 && <span className="diff-added">+{f.added}</span>}
-                {f.removed > 0 && <span className="diff-removed">−{f.removed}</span>}
+                {f.removed > 0 &&
+                  (f.unmeasurable ? (
+                    <span className="warn-text" title={f.unmeasurable}>
+                      {f.removed} no longer measurable
+                    </span>
+                  ) : (
+                    <span className="diff-removed">−{f.removed}</span>
+                  ))}
                 <a className="small-text" href={routeHref("findings", f.id)} onClick={(e) => e.stopPropagation()}>
                   open finding
                 </a>
@@ -56,10 +68,17 @@ export function PostureDiffView({ from, to }: { from: string; to: string }) {
                 )}
                 {f.removed_items.length > 0 && (
                   <div>
-                    <h4 className="diff-removed">Resolved</h4>
+                    {f.unmeasurable ? (
+                      <>
+                        <h4 className="warn-text">No longer measurable</h4>
+                        <p className="small-text warn-text">{f.unmeasurable}</p>
+                      </>
+                    ) : (
+                      <h4 className="diff-removed">Resolved</h4>
+                    )}
                     <ul>
                       {f.removed_items.map((i) => (
-                        <li key={i.key} className="diff-removed">
+                        <li key={i.key} className={f.unmeasurable ? "muted" : "diff-removed"}>
                           − {i.label}
                         </li>
                       ))}

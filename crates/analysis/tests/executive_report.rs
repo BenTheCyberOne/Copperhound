@@ -51,6 +51,7 @@ fn snapshot(id: &str, at: &str, exposure: f64, exposed: u64, sev: &[(&str, u64)]
         findings: sev.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
         finding_counts: counts.iter().map(|(k, v)| (k.to_string(), *v)).collect::<BTreeMap<_, _>>(),
         scores: BTreeMap::new(),
+        kinds: BTreeMap::new(),
     }
 }
 
@@ -143,15 +144,18 @@ fn change_since_previous_snapshot() {
     assert!(change.contains(&format!("Resolved: {}.", title("kerberoastable-privileged"))), "{change}");
     assert!(!change.contains(title("asrep-roastable")), "accepted is not resolved: {change}");
     assert!(d.blocks.iter().any(|b| matches!(b, Block::Line { points, .. } if points.len() == 3)));
-    let steps = d.blocks.iter().find_map(|b| if let Block::Steps(s) = b { Some(s.len()) } else { None }).unwrap();
+    // The planner's steps come last; findings with a measured cut, if any, are listed before them.
+    let steps = d.blocks.iter().filter_map(|b| if let Block::Steps(s) = b { Some(s.len()) } else { None }).next_back().unwrap();
     assert_eq!(steps, p.steps.len().min(5));
+    let with_cut = findings.iter().filter(|f| f.exposure.as_ref().is_some_and(|e| e.principals_cut > 0)).count();
+    assert_eq!(ps.iter().any(|p| p == "Findings whose fix removes the most attack paths:"), with_cut > 0, "{ps:#?}");
     assert!(ps.iter().any(|p| p == "1 finding is accepted as risk and left out above. The acceptance expires within 30 days."), "{ps:#?}");
 
     // The same content in every format, with collected names escaped.
     let html = String::from_utf8(render_executive(&input, "html")).unwrap();
     // Names are upper-cased on ingest; U0 is a plan step.
     assert!(!html.contains("<SCRIPT>") && html.contains("&lt;SCRIPT&gt;X&lt;/SCRIPT&gt;"), "escaped in HTML");
-    let first = d.blocks.iter().find_map(|b| if let Block::Steps(s) = b { Some(text(&s[0])) } else { None }).unwrap();
+    let first = d.blocks.iter().filter_map(|b| if let Block::Steps(s) = b { Some(text(&s[0])) } else { None }).next_back().unwrap();
     assert!(first.starts_with("Remove 1 permission that makes ") && first.contains(": 1 fewer principal can reach"), "{first}");
     assert!(html.contains(&format!("New: </b>{}", title("tier0-control"))));
     let md = String::from_utf8(render_executive(&input, "md")).unwrap();

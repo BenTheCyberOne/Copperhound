@@ -75,6 +75,23 @@ fn host(c: &FixEnd) -> String {
 
 const HEADER_AD: &str = "Import-Module ActiveDirectory";
 
+/// Save the object's current security descriptor (SDDL) before `Set-Acl`, so
+/// the change can be undone. Expects `$target` (an AD object) and `$acl`.
+const BACKUP_ACL: &str = "$backup = Join-Path $env:TEMP ('copperhound-acl-{0}-{1}.sddl' -f $target.ObjectGUID, (Get-Date -Format 'yyyyMMddHHmmss'))
+$acl.Sddl | Set-Content -Path $backup -Encoding ascii
+\"Previous ACL saved to $backup (undo: $a = Get-Acl $path; $a.SetSecurityDescriptorSddlForm((Get-Content $backup)); Set-Acl $path $a)\"";
+
+/// Run each command in its own script block, stopping at the first error, so
+/// variables of one command never leak into the next when several are pasted
+/// into one script, and a failed lookup cannot act on a previous object.
+fn scoped(body: String) -> String {
+    format!("& {{\n$ErrorActionPreference = 'Stop'\n{body}\n}}")
+}
+
+/// DNS name of the domain holding the object with distinguished name `$dn`
+/// (PowerShell expression).
+const DN_DOMAIN: &str = "(($target.DistinguishedName -split ',' | Where-Object { $_ -like 'DC=*' } | ForEach-Object { $_.Substring(3) }) -join '.')";
+
 /// Remove explicit Allow ACEs that grant `src` the edge's right on `dst`.
 /// `rights` is an ActiveDirectoryRights name; `exact` requires all its bits
 /// (GenericAll), otherwise any overlap counts. `types`: ObjectType GUIDs the
@@ -103,13 +120,47 @@ $acl = Get-Acl -Path $path
 $r = [System.DirectoryServices.ActiveDirectoryRights]{rights}
 function Get-AceSid($ref) {{ try {{ $ref.Translate([System.Security.Principal.SecurityIdentifier]).Value }} catch {{ $ref.Value }} }}
 $aces = @($acl.Access | Where-Object {{ $_.AccessControlType -eq 'Allow' -and -not $_.IsInherited -and (Get-AceSid $_.IdentityReference) -eq {sid} -and {rights_test}{type_test} }})
+if ($aces.Count -eq 0) {{
+  # Nothing to remove here: the right may be inherited (fix it on the parent container) or come from a group.
+  'No matching explicit ACE found; nothing changed.'
+  return
+}}
+{BACKUP_ACL}
 $aces | ForEach-Object {{ [void]$acl.RemoveAccessRule($_) }}
 Set-Acl -Path $path -AclObject $acl
-\"Removed $($aces.Count) ACE(s)\"
-# Nothing removed? The right may be inherited (fix it on the parent container) or come from a group.",
+\"Removed $($aces.Count) ACE(s)\"",
         src_name = src.name,
         dst_name = dst.name,
         rights = q(rights),
+        sid = q(s),
+    ))
+}
+
+/// GPO permissions live in two places: the AD object (groupPolicyContainer)
+/// and the policy folder in SYSVOL. `Set-GPPermission` changes both.
+fn gpo_permission(src: &FixEnd, dst: &FixEnd) -> Option<String> {
+    let s = sid(src.oid)?;
+    // The node id is the groupPolicyContainer's objectGUID; the GPO id is its cn.
+    let gpo = ad_object(dst.oid)?;
+    let target_type = match src.kind {
+        "User" => "User",
+        "Computer" => "Computer",
+        "Group" => "Group",
+        _ => return None,
+    };
+    let domain = dst.name.rsplit_once('@').map(|(_, d)| d).filter(|d| d.contains('.'));
+    let domain_arg = domain.map(|d| format!(" -DomainName {}", q(d))).unwrap_or_default();
+    Some(format!(
+        "Import-Module GroupPolicy, ActiveDirectory
+# Remove the GPO permissions of {src_name} on {dst_name} (AD object and SYSVOL folder together)
+$gpo = {gpo} -Properties cn
+$guid = $gpo.cn.Trim('{{}}')
+$who = ([System.Security.Principal.SecurityIdentifier]{sid}).Translate([System.Security.Principal.NTAccount]).Value
+Get-GPPermission -Guid $guid{domain_arg} -TargetName $who -TargetType {target_type}
+Set-GPPermission -Guid $guid{domain_arg} -TargetName $who -TargetType {target_type} -PermissionLevel None -Replace
+# A custom permission (shown as 'Custom' in GPMC) may survive this: remove it in GPMC, Delegation > Advanced, which also updates SYSVOL.",
+        src_name = src.name,
+        dst_name = dst.name,
         sid = q(s),
     ))
 }
@@ -177,6 +228,10 @@ const CERT_ENROLL: &str = "0e10c968-78fb-11d2-90d4-00c04f79dc55";
 /// Suggested PowerShell that removes the edge `src -[kind]-> dst`, or `None`
 /// when there is no single scripted fix.
 pub fn fix_command(kind: &str, src: FixEnd, dst: FixEnd) -> Option<String> {
+    command(kind, src, dst).map(scoped)
+}
+
+fn command(kind: &str, src: FixEnd, dst: FixEnd) -> Option<String> {
     // Names come from collected data and end up in comments and quoted
     // strings: keep them on one line.
     let clean = |n: &str| n.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
@@ -260,12 +315,22 @@ Set-ADObject -Identity $o.DistinguishedName -Remove @{{sIDHistory = {}}}",
 # Stop {} from retrieving the managed password of {}
 $sa = Get-ADServiceAccount -Identity {} -Properties PrincipalsAllowedToRetrieveManagedPassword
 $keep = @($sa.PrincipalsAllowedToRetrieveManagedPassword | Where-Object {{ (Get-ADObject -Identity $_ -Properties objectSid).objectSid.Value -ne {} }})
-$keep  # the hosts that keep using this gMSA must stay in the list
+'Principals that will still retrieve the password:'
+$keep
+if ($keep.Count -eq 0) {{
+  'No principal would be left: every host running this gMSA would stop working. Nothing changed.'
+  return
+}}{host_note}
 Set-ADServiceAccount -Identity $sa -PrincipalsAllowedToRetrieveManagedPassword $keep",
                 src.name,
                 dst.name,
                 q(d),
-                q(s)
+                q(s),
+                host_note = if src.kind == "Computer" {
+                    format!("\n# {} is a computer: if it runs a service as this gMSA, that service stops working after this change.", src.name)
+                } else {
+                    String::new()
+                }
             ))
         }
         "GPLink" => {
@@ -284,15 +349,29 @@ Remove-GPLink -Guid $gpo.cn.Trim('{{}}') -Target $target.DistinguishedName",
             let obj = ad_object(dst.oid)?;
             Some(format!(
                 "{HEADER_AD}
-# {} owns {}: hand ownership to Domain Admins
+# {} owns {}: hand ownership to Domain Admins of the object's domain
 $target = {obj}
 $path = \"AD:$($target.DistinguishedName)\"
 $acl = Get-Acl -Path $path
-$acl.SetOwner([System.Security.Principal.SecurityIdentifier]((Get-ADDomain).DomainSID.Value + '-512'))
+$da = [System.Security.Principal.SecurityIdentifier]((Get-ADDomain -Identity {DN_DOMAIN}).DomainSID.Value + '-512')
+$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+if ($owner -eq $da) {{
+  'Domain Admins already own this object; nothing changed.'
+  return
+}}
+if ($owner.Value -ne {}) {{
+  \"The owner is now $($owner.Value), not the collected one; review before changing it.\"
+  return
+}}
+{BACKUP_ACL}
+$acl.SetOwner($da)
 Set-Acl -Path $path -AclObject $acl",
-                src.name, dst.name
+                src.name,
+                dst.name,
+                q(sid(src.oid)?)
             ))
         }
+        "GenericAll" | "GenericWrite" | "WriteDacl" | "WriteOwner" if dst.kind == "GPO" => gpo_permission(src, dst),
         "GenericAll" => ace_removal(src, dst, "full control (GenericAll)", "GenericAll", true, &[]),
         "GenericWrite" => ace_removal(src, dst, "write access to all properties (GenericWrite)", "WriteProperty", false, &["00000000-0000-0000-0000-000000000000"]),
         "WriteDacl" => ace_removal(src, dst, "WriteDacl", "WriteDacl", false, &[]),
@@ -311,6 +390,26 @@ Set-Acl -Path $path -AclObject $acl",
         "GetChangesInFilteredSet" => ace_removal(src, dst, "Replicating Directory Changes In Filtered Set", "ExtendedRight", false, &[GET_CHANGES_FILTERED]),
         "DCSync" => ace_removal(src, dst, "directory replication rights (DCSync)", "ExtendedRight", false, &[GET_CHANGES, GET_CHANGES_ALL]),
         "Enroll" if dst.kind == "CertTemplate" => ace_removal(src, dst, "the Enroll right", "ExtendedRight", false, &[CERT_ENROLL]),
+
+        // ------------------------------------------------------------ trusts
+        // Attack direction: src is the trusted domain, dst the trusting one.
+        "SpoofSIDHistory" if dst.kind == "Domain" && src.kind == "Domain" => Some(format!(
+            "# {trusting} trusts {trusted} without SID filtering. On a DC of {trusting}, run the line for the trust's type
+# (Get-ADTrust -Identity {q_trusted} shows it: ForestTransitive = forest trust):
+# Forest trust:
+#   netdom trust {trusting} /domain:{trusted} /enablesidhistory:no
+# External trust:
+#   netdom trust {trusting} /domain:{trusted} /quarantine:yes",
+            trusting = dst.name,
+            trusted = src.name,
+            q_trusted = q(src.name),
+        )),
+        "AbuseTGTDelegation" if dst.kind == "Domain" && src.kind == "Domain" => Some(format!(
+            "# {trusting} trusts {trusted} with TGT delegation. On a DC of {trusting}:
+netdom trust {trusting} /domain:{trusted} /EnableTGTDelegation:No",
+            trusting = dst.name,
+            trusted = src.name,
+        )),
 
         // ---------------------------------------------------------- Entra ID
         "AZMemberOf" if is_guid(dst.oid) && is_guid(src.oid) => Some(format!(
@@ -435,6 +534,36 @@ mod tests {
         assert!(fix_command("ADCSESC1", u, g).is_none());
         // A member of an Entra group is not an AD membership.
         assert!(fix_command("MemberOf", u, end("x", "y", "AZGroup")).is_none());
+    }
+
+    #[test]
+    fn safety_rails() {
+        let u = end("S-1-5-21-1-2-3-1105", "BOB@CORP.LOCAL", "User");
+        let g = end("S-1-5-21-1-2-3-512", "DOMAIN ADMINS@CORP.LOCAL", "Group");
+        // Every command runs in its own scope and stops at the first error.
+        let ga = fix_command("GenericAll", u, g).unwrap();
+        assert!(ga.starts_with("& {\n$ErrorActionPreference = 'Stop'\n") && ga.ends_with("\n}"), "{ga}");
+        // ACL changes: nothing is written when no ACE matches, and the old ACL is saved first.
+        let no_op = ga.find("if ($aces.Count -eq 0)").unwrap();
+        let backup = ga.find("$acl.Sddl | Set-Content").unwrap();
+        let set = ga.find("Set-Acl -Path $path").unwrap();
+        assert!(no_op < backup && backup < set, "{ga}");
+        // Ownership goes to Domain Admins of the object's own domain, and only when it changes.
+        let o = fix_command("Owns", u, g).unwrap();
+        assert!(o.contains("Get-ADDomain -Identity ((") && o.contains("if ($owner -eq $da)") && !o.contains("(Get-ADDomain).DomainSID"), "{o}");
+        // GPO rights: Set-GPPermission (AD and SYSVOL), not an AD-only ACL edit.
+        let gpo = end("6A1B2C3D-0000-0000-0000-0000000000C1", "DEFAULT DOMAIN POLICY@CORP.LOCAL", "GPO");
+        for k in ["GenericAll", "GenericWrite", "WriteDacl", "WriteOwner"] {
+            let c = fix_command(k, u, gpo).unwrap();
+            assert!(c.contains("Set-GPPermission -Guid $guid -DomainName 'CORP.LOCAL' -TargetName $who -TargetType User -PermissionLevel None -Replace"), "{k}: {c}");
+            assert!(!c.contains("Set-Acl"), "{k}: {c}");
+        }
+        // gMSA: never empties the list, and warns when the reader is a host.
+        let ws = end("S-1-5-21-1-2-3-1201", "WS01.CORP.LOCAL", "Computer");
+        let gmsa = end("S-1-5-21-1-2-3-1300", "GMSA_WEB$@CORP.LOCAL", "User");
+        let r = fix_command("ReadGMSAPassword", ws, gmsa).unwrap();
+        assert!(r.contains("if ($keep.Count -eq 0)") && r.contains("WS01.CORP.LOCAL is a computer"), "{r}");
+        assert!(!fix_command("ReadGMSAPassword", u, gmsa).unwrap().contains("is a computer"));
     }
 
     #[test]

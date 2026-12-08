@@ -6,7 +6,7 @@ import { CATEGORY_ORDER, kindColor as defaultKindColor, kindShort } from "../gra
 import { useApp, type SettingsSection } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
 import { CanvasFilters } from "./CanvasFilters";
-import { NODE_CAP_DEFAULT, NODE_CAP_MAX, type LabelMode, type LayoutMode, type PathHighlight } from "./settings";
+import { EDGE_LABELS_AUTO_MAX, NODE_CAP_DEFAULT, NODE_CAP_MAX, type EdgeLabelMode, type LabelMode, type LayoutMode, type PathHighlight } from "./settings";
 import { useSettings } from "./SettingsContext";
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
@@ -93,6 +93,13 @@ function Appearance() {
           <option value="off">Off</option>
         </select>
 
+        <label htmlFor="set-edge-labels">Edge labels</label>
+        <select id="set-edge-labels" value={settings.edgeLabels} onChange={(e) => update({ edgeLabels: e.target.value as EdgeLabelMode })}>
+          <option value="auto">Automatic (up to {EDGE_LABELS_AUTO_MAX} edges)</option>
+          <option value="on">Always</option>
+          <option value="off">Off</option>
+        </select>
+
         <label htmlFor="set-path">Path highlight</label>
         <select id="set-path" value={settings.pathHighlight} onChange={(e) => update({ pathHighlight: e.target.value as PathHighlight })}>
           <option value="accent">Accent colour</option>
@@ -100,10 +107,6 @@ function Appearance() {
           <option value="thick">Thick only</option>
         </select>
       </div>
-      <label className="toggle">
-        <input type="checkbox" checked={settings.edgeLabels} onChange={(e) => update({ edgeLabels: e.target.checked })} />
-        Show edge labels
-      </label>
       <label className="toggle">
         <input type="checkbox" checked={settings.edgeCurves} onChange={(e) => update({ edgeCurves: e.target.checked })} />
         Curved edges (separates parallel edges)
@@ -133,7 +136,10 @@ function Layout() {
         <input type="checkbox" checked={settings.autoLayout} onChange={(e) => update({ autoLayout: e.target.checked })} />
         Lay out automatically when results are added
       </label>
-      <p className="muted small-text">Path results always use a hierarchical layout (top → bottom when that is selected).</p>
+      <p className="muted small-text">
+        Path results always use a hierarchical layout (top → bottom when that is selected). Graphs up to 1,000 nodes are laid out
+        the same way every time.
+      </p>
       <details className="advanced">
         <summary>Advanced: ForceAtlas2</summary>
         <div className="form-grid">
@@ -206,8 +212,9 @@ function Behaviour() {
         </p>
       )}
       <label className="toggle">
-        <input type="checkbox" checked={settings.replaceByDefault} onChange={(e) => update({ replaceByDefault: e.target.checked })} />
-        Results replace the canvas by default (applies at next sign-in)
+        <input type="checkbox" checked={settings.addToCanvas} onChange={(e) => update({ addToCanvas: e.target.checked })} />
+        Add query, path and “Show on canvas” results to the canvas instead of replacing it (same as “Add to canvas” on the
+        canvas toolbar)
       </label>
       <label className="toggle">
         <input type="checkbox" checked={settings.confirmClear} onChange={(e) => update({ confirmClear: e.target.checked })} />
@@ -224,7 +231,7 @@ export function SettingsDialog() {
   const close = () => openSettings(null);
   return (
     <Modal
-      title="Settings"
+      title="Preferences"
       onClose={close}
       wide
       footer={
@@ -233,7 +240,7 @@ export function SettingsDialog() {
             type="button"
             className="danger"
             onClick={() => {
-              if (window.confirm("Reset all settings to their defaults?")) reset();
+              if (window.confirm("Reset all preferences to their defaults?")) reset();
             }}
           >
             Reset to defaults

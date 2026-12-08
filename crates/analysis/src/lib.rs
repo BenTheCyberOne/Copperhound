@@ -38,7 +38,6 @@ pub fn edge_label(g: &Graph, (s, d, k): EdgeKey) -> String {
     format!("{} -[{}]-> {}", g.name(s), g.edge_kind_name(k), g.name(d))
 }
 
-pub(crate) use ch_engine::is_principal;
 
 /// Edges, edge kinds and nodes removed in a what-if scenario.
 #[derive(Default, Clone)]

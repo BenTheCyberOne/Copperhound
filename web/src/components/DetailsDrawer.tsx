@@ -14,11 +14,14 @@ import { KindBadge } from "./KindBadge";
 import { PropertySections } from "./PropertySections";
 import { Section } from "./Section";
 import { useNodeActions } from "./useNodeActions";
+import { GLOSSARY } from "../util/glossary";
 import { routeHref } from "../hooks/useRoute";
 import { SeverityBadge } from "../views/findings/findingParts";
 import { FactorList, ScoreBar } from "../views/identities/IdentitiesView";
 
 const SCORED_KINDS = new Set(["User", "Computer", "AZUser", "AZServicePrincipal", "AZDevice"]);
+/** Kinds that can be disabled; for the rest (groups, GPOs, domains…) "enabled" means nothing. */
+const ENABLEABLE_KINDS = SCORED_KINDS;
 
 /** Identity risk score of an enabled account or computer (GET /nodes/{id}/risk). */
 function RiskSection({ detail, open, onToggle }: { detail: NodeDetail; open: boolean; onToggle: () => void }) {
@@ -278,12 +281,28 @@ export function DetailsDrawer() {
                     {copied ? "copied" : "copy"}
                   </button>
                 </dd>
-                <dt>Status</dt>
-                <dd className="tags">
-                  <span className={`tag ${detail.enabled ? "ok" : "off"}`}>{detail.enabled ? "enabled" : "disabled"}</span>
-                  {detail.tier0 && <span className="tag tier0">Tier Zero</span>}
-                  {detail.owned && <span className="tag owned">owned</span>}
-                </dd>
+                {(ENABLEABLE_KINDS.has(detail.kind) || detail.tier0 || detail.owned || detail.tier0_unmarked) && (
+                  <>
+                    <dt>Status</dt>
+                    <dd className="tags">
+                      {ENABLEABLE_KINDS.has(detail.kind) && (
+                        <span className={`tag ${detail.enabled ? "ok" : "off"}`}>{detail.enabled ? "enabled" : "disabled"}</span>
+                      )}
+                      {detail.tier0 && (
+                        <span className="tag tier0" title={GLOSSARY.tier0}>
+                          Tier Zero
+                        </span>
+                      )}
+                      {detail.owned && (
+                        <span className="tag owned" title={GLOSSARY.owned}>
+                          owned
+                        </span>
+                      )}
+                      {detail.tier0 && detail.tier0_reason && <div className="muted small-text tag-note">{detail.tier0_reason}</div>}
+                      {detail.tier0_unmarked && <div className="muted small-text tag-note">Unmarked as Tier Zero by an operator</div>}
+                    </dd>
+                  </>
+                )}
                 <SeenIn ids={seenIn} />
                 {detail.flags.length > 0 && (
                   <>

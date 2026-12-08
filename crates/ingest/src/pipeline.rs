@@ -113,11 +113,9 @@ pub fn build_graph_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progr
             post.tier0_added += 1;
         }
     }
-    // Members of Tier Zero groups are Tier Zero (after every other rule).
-    for id in crate::postprocess::tier0_members(&graph) {
-        graph.set_flag(id, ch_model::flags::TIER0, true);
-        post.tier0_added += 1;
-    }
+    // Tier Zero that follows from Tier Zero (role holders, group members,
+    // containers and linked GPOs), after every other rule.
+    post.tier0_added += crate::postprocess::propagate_tier0(&mut graph, &|_| false);
     // Tier 1 / Tier 2 once Tier Zero is final.
     for (id, bits) in crate::postprocess::tiers(&graph) {
         for f in [ch_model::flags::TIER1, ch_model::flags::TIER2] {

@@ -3,6 +3,7 @@ import { api, errorMessage } from "../api/client";
 import type { Node } from "../api/types";
 import { useDebounced } from "../hooks/useDebounced";
 import { KindBadge } from "./KindBadge";
+import { MiddleName } from "./MiddleName";
 
 /**
  * How a result matched, mirroring the server's ranking (exact name / object ID, then
@@ -100,9 +101,7 @@ export function NodePicker({ label, placeholder, value, onSelect, onClear, clear
     return (
       <div className={`picker-chip ${className ?? ""}`}>
         <KindBadge kind={value.kind} />
-        <span className="picker-chip-name" title={value.name}>
-          {value.name}
-        </span>
+        <MiddleName name={value.name} className="picker-chip-name" />
         {onClear && (
           <button type="button" className="icon-btn" aria-label={`Clear ${label}`} onClick={onClear}>
             ×
@@ -157,7 +156,7 @@ export function NodePicker({ label, placeholder, value, onSelect, onClear, clear
               onMouseEnter={() => setActive(i)}
             >
               <KindBadge kind={n.kind} />
-              <span className="picker-name">{n.name}</span>
+              <MiddleName name={n.name} className="picker-name" />
               <MatchType q={q} node={n} />
               {n.tier0 && <span className="tag tier0">T0</span>}
               {n.owned && <span className="tag owned">owned</span>}

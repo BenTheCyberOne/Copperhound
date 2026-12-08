@@ -163,7 +163,7 @@ export function IdentitiesView() {
             <summary>How scores work</summary>
             <p>
               <strong>Privilege</strong> (up to 50) is the largest of: Tier Zero 50, a path to Tier Zero 45 (5 less per
-              extra step, at least 20), server admin (Tier 1) 25, workstation admin (Tier 2) 10.{" "}
+              extra step, at least 20), admin on Tier 1 (servers) 25, admin on Tier 2 (workstations) 10.{" "}
               <strong>Exposure</strong> (up to 50) adds 25, 15, 8 or 3 for each open critical, high, medium or low
               finding the identity is in. Accepted findings don't count. Bands: critical 80+, high 60+, medium 40+.
             </p>
@@ -207,7 +207,7 @@ export function IdentitiesView() {
                           <td className="num wide-only">{r.privilege}</td>
                           <td className="num wide-only">{r.exposure}</td>
                           <td>
-                            <span className="small-text">{main.map((f) => f.label).join(" · ")}</span>{" "}
+                            <span className="small-text reasons-text">{main.map((f) => f.label).join(" · ")}</span>{" "}
                             <button type="button" className="link-btn small-text" aria-expanded={isOpen} onClick={() => toggle(r.id)}>
                               {isOpen ? "hide" : `all ${r.factors.length}`}
                             </button>

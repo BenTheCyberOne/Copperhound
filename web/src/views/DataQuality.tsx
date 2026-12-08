@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { QualityResponse } from "../api/types";
+import { DataDropsNotice } from "./posture/DataDropsNotice";
 
 function Pct({ v }: { v: number | null | undefined }) {
   if (v === null || v === undefined) return <span className="muted">—</span>;
@@ -21,10 +22,15 @@ function Age({ at, days, exact }: { at: string | null; days: number | null; exac
   );
 }
 
-export function DataQuality({ generation }: { generation: number | null }) {
+export function DataQuality({ generation, loaded }: { generation: number | null; loaded: boolean }) {
   const [q, setQ] = useState<QualityResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    // Nothing to measure without a graph (the server answers 409).
+    if (!loaded) {
+      setQ(null);
+      return;
+    }
     let live = true;
     api.quality().then(
       (r) => live && setQ(r),
@@ -33,10 +39,11 @@ export function DataQuality({ generation }: { generation: number | null }) {
     return () => {
       live = false;
     };
-  }, [generation]);
-  if (error) return null;
+  }, [generation, loaded]);
+  if (error || !loaded) return null;
   const gaps = q?.not_checked ?? [];
-  if (!q || (q.domains.length === 0 && q.tenants.length === 0 && gaps.length === 0)) return null;
+  const drops = q?.data_drops ?? [];
+  if (!q || (q.domains.length === 0 && q.tenants.length === 0 && gaps.length === 0 && drops.length === 0)) return null;
   // Tenants can share a display name: label them with the start of their id.
   const tenantNames = new Map<string, number>();
   for (const t of q.tenants) tenantNames.set(t.name, (tenantNames.get(t.name) ?? 0) + 1);
@@ -56,6 +63,7 @@ export function DataQuality({ generation }: { generation: number | null }) {
     <section className="card data-quality">
       <h2>Data quality</h2>
       <p className="muted small-text">How complete the collection is. Low coverage means attack paths of that type may be missing, not absent.</p>
+      <DataDropsNotice drops={drops} what="since the previous ingest" />
       {q.domains.length > 0 && (
         <table className="data-table compact">
           <thead>

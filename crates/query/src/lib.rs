@@ -386,6 +386,22 @@ mod tests {
     }
 
     #[test]
+    fn subquery_hint() {
+        let e = parse("MATCH (u:User) WHERE EXISTS { MATCH (u)-[:AdminTo]->(c) } RETURN u").unwrap_err();
+        assert!(e.message.contains("exists((a)-[:X]->(b))"), "{}", e.message);
+        let e = parse("MATCH (u:User) RETURN COUNT { (u)-->() }").unwrap_err();
+        assert!(e.message.contains("size((a)-[:X]->(b))"), "{}", e.message);
+        assert!(parse("MATCH (u:User) WHERE exists((u)-[:AdminTo]->()) RETURN u").is_ok());
+    }
+
+    #[test]
+    fn os_end_of_support_function() {
+        let g = graph();
+        let r = run(&g, "RETURN os_end_of_support('Windows 10 Pro') AS a, os_end_of_support('Windows 11 Pro', '10.0 (22631)') AS b, os_end_of_support('Ubuntu') AS c", 10).unwrap();
+        assert_eq!(r.rows[0], [serde_json::json!(1_760_400_000), serde_json::json!(1_762_819_200), serde_json::Value::Null]);
+    }
+
+    #[test]
     fn limit_truncates() {
         let g = graph();
         let r = run(&g, "MATCH (n) RETURN n LIMIT 2", 100).unwrap();

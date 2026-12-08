@@ -3907,3 +3907,263 @@ body.col-resizing {
 .detection-table td:first-child {
   min-width: 200px;
 }
+
+/* ---------- usability round: glossary, names, summaries, phone nav ---------- */
+
+/* A term with a hover explanation. */
+.term {
+  text-decoration: underline dotted;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+
+/* Long names shortened in the middle: the "@DOMAIN" end stays visible. */
+.mid-name {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.mid-head {
+  min-width: 2ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mid-tail {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.picker-name.mid-name,
+.picker-chip-name.mid-name {
+  display: flex;
+}
+
+/* Findings headline. */
+.summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.summary-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text);
+  text-decoration: none;
+}
+.summary-item:hover .summary-label {
+  color: var(--text);
+}
+.summary-value {
+  font-size: 22px;
+  font-weight: 700;
+}
+.summary-label {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.summary-strip .spacer {
+  flex: 1;
+}
+
+/* A short explanation in place of empty numbers or a dead end. */
+.notice-card {
+  border-left: 3px solid var(--accent);
+}
+.notice-card h2 {
+  margin-top: 0;
+}
+.notice-card p {
+  max-width: 85ch;
+}
+.path-hint {
+  margin-top: -4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-3);
+}
+.impact-through {
+  white-space: nowrap;
+}
+
+/* Collapsed card sections (finding CHQL, risk acceptance). */
+details.disclosure > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+details.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+details.disclosure > summary::before {
+  content: "▸";
+  color: var(--text-muted);
+}
+details.disclosure[open] > summary::before {
+  content: "▾";
+}
+details.disclosure > summary h2 {
+  margin: 0;
+  font-size: 15px;
+}
+details.disclosure[open] > summary {
+  margin-bottom: 8px;
+}
+
+/* Data page: deletions apart from everything else. */
+.danger-zone {
+  margin-top: 28px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--danger, #e5484d) 55%, transparent);
+  border-radius: 10px;
+}
+.danger-zone > h2 {
+  margin: 0 0 2px;
+  color: var(--danger, #e5484d);
+}
+
+/* Columns that give way on narrow screens. */
+@media (max-width: 700px) {
+  .data-table .wide-only {
+    display: none;
+  }
+  .findings-table .impact {
+    min-width: 0;
+  }
+  .findings-table td,
+  .identities-table td {
+    overflow-wrap: anywhere;
+  }
+  .identities-table th:first-child,
+  .identities-table td:first-child {
+    display: none;
+  }
+  .identities-table td:nth-child(6) {
+    min-width: 0;
+  }
+  /* The reasons stay one tap away ("all N"). */
+  .identities-table .reasons-text {
+    display: none;
+  }
+  .identities-table .score-bar {
+    min-width: 72px;
+  }
+  .identities-table .score-track {
+    min-width: 30px;
+  }
+}
+
+/* Phone navigation: a few views in the bottom bar, the rest under "More". */
+.rail-more {
+  display: none;
+}
+@media (max-width: 900px) {
+  .rail {
+    justify-content: space-around;
+  }
+  .rail .rail-secondary {
+    display: none;
+  }
+  .rail-more {
+    display: flex;
+  }
+  .rail.more-open {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    max-height: 75vh;
+    overflow-y: auto;
+    padding: 8px;
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+  }
+  .rail.more-open .rail-secondary {
+    display: flex;
+  }
+  .rail.more-open .rail-item {
+    width: 25%;
+    min-width: 0;
+  }
+  .rail.more-open .rail-group {
+    flex-wrap: wrap;
+    width: 100%;
+    margin: 6px 0;
+    padding: 6px 0 0;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+  .rail.more-open .rail-group-label {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding-left: 6px;
+  }
+  .rail.more-open .rail-group .rail-item {
+    width: 25%;
+  }
+  .rail.more-open .rail-more {
+    margin-left: auto;
+  }
+}
+.path-export {
+  align-self: flex-start;
+}
+.x-scroll {
+  overflow-x: auto;
+}
+/* Phones: search suggestions as wide as the screen, so names (and their domain) fit. */
+@media (max-width: 900px) {
+  .topbar {
+    position: relative;
+  }
+  .global-search .picker {
+    position: static;
+  }
+  .global-search .picker-list {
+    left: 8px;
+    right: 8px;
+    top: calc(100% + 2px);
+  }
+}
+.tag-note {
+  flex-basis: 100%;
+  margin-top: 2px;
+}
+.bars-head {
+  margin: 4px 0 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: help;
+}
+.bars-other {
+  margin: 6px 0 10px;
+}
+.bars-other > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.pick-col {
+  width: 28px;
+}
+.accepted-row td:not(.row-actions) {
+  opacity: 0.6;
+}
+.accept-items {
+  margin: 0 0 8px;
+}

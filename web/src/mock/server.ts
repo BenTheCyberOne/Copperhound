@@ -54,6 +54,7 @@ import {
   zoneObjects,
   findingDetail,
   acceptances,
+  itemAcceptances,
   findingsResponse,
   identityList,
   nodeRisk,
@@ -605,9 +606,13 @@ function routeV12(
   }
   if ((m = /^\/findings\/([^/]+)\/acceptance$/.exec(p))) {
     const id = decodeURIComponent(m[1]!);
+    const item = str("item");
+    if (method === "DELETE" && typeof item === "string") {
+      return itemAcceptances.get(id)?.delete(item) ? ok({ id, item, acceptance: null }) : fail(404, "item not accepted");
+    }
     if (method === "DELETE") return acceptances.delete(id) ? ok({ id, acceptance: null }) : fail(404, "not accepted");
     if (method === "PUT") {
-      const r = (body ?? {}) as { reason?: string; expires_days?: number };
+      const r = (body ?? {}) as { reason?: string; expires_days?: number; items?: string[] };
       if (!r.reason?.trim()) return fail(400, "a reason (1-2000 characters) is required");
       const a = {
         reason: r.reason.trim(),
@@ -615,6 +620,12 @@ function routeV12(
         accepted_at: new Date().toISOString(),
         ...(r.expires_days ? { expires_at: new Date(Date.now() + r.expires_days * 86400_000).toISOString() } : {}),
       };
+      if (r.items) {
+        const m2 = itemAcceptances.get(id) ?? new Map();
+        for (const k of r.items) m2.set(k, a);
+        itemAcceptances.set(id, m2);
+        return ok({ id, items: r.items, acceptance: a });
+      }
       acceptances.set(id, a);
       return ok({ id, acceptance: a });
     }
@@ -724,6 +735,8 @@ let mockEntra: Record<string, unknown>[] = [];
 
 /** Mock two-factor state of the signed-in account. */
 const mockMfa = { enabled: false, pending: false };
+/** GET/PUT /me/fixlist */
+let mockFixList: Record<string, unknown> | null = null;
 
 /** Mock collector clients (in memory). */
 const mockCollectors: CollectorInfo[] = [
@@ -827,6 +840,11 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
     const i = mockCollectors.findIndex((c) => c.id === m![1]);
     if (i < 0) return fail(404, "no such collector");
     mockCollectors.splice(i, 1);
+    return ok({});
+  }
+  if (p === "/me/fixlist" && method === "GET") return ok(mockFixList);
+  if (p === "/me/fixlist" && method === "PUT") {
+    mockFixList = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
     return ok({});
   }
   if (p === "/me/mfa" && method === "GET") return ok({ enabled: mockMfa.enabled, pending: mockMfa.pending, recovery_codes_left: mockMfa.enabled ? 10 : 0 });

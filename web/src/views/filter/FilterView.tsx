@@ -215,6 +215,8 @@ export function FilterView() {
   const [ranFilter, setRanFilter] = useState<Filter | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  /** Problems in the conditions are shown once the user edits them or tries to run. */
+  const [touched, setTouched] = useState(false);
 
   useEffect(() => writeLocal(STORE_KEY, state), [state]);
 
@@ -313,7 +315,7 @@ export function FilterView() {
     <div className="view-page">
       <header className="view-head">
         <div>
-          <h1>Object filter</h1>
+          <h1>Property search</h1>
           <p className="muted">
             Find objects by kind and properties without writing a query. Runs on the server's typed property columns, so it is
             fast even on very large graphs.
@@ -326,7 +328,10 @@ export function FilterView() {
               value=""
               onChange={(e) => {
                 const ex = EXAMPLES[Number(e.target.value)];
-                if (ex) setState(ex.state());
+                if (ex) {
+                  setState(ex.state());
+                  setTouched(false);
+                }
               }}
             >
               <option value="">Choose…</option>
@@ -337,7 +342,13 @@ export function FilterView() {
               ))}
             </select>
           </label>
-          <button type="button" onClick={() => setState({ kinds: [], root: newGroup("and", [newPredicate()]) })}>
+          <button
+            type="button"
+            onClick={() => {
+              setState({ kinds: [], root: newGroup("and", [newPredicate()]) });
+              setTouched(false);
+            }}
+          >
             Reset
           </button>
         </div>
@@ -345,7 +356,15 @@ export function FilterView() {
 
       <section className="card form-stack">
         <KindPicker selected={state.kinds} onChange={(kinds) => setState((s) => ({ ...s, kinds }))} />
-        <GroupEditor g={state.root} listId={listId} depth={0} onChange={(root) => setState((s) => ({ ...s, root }))} />
+        <GroupEditor
+          g={state.root}
+          listId={listId}
+          depth={0}
+          onChange={(root) => {
+            setTouched(true);
+            setState((s) => ({ ...s, root }));
+          }}
+        />
         <datalist id={listId}>
           {keyOptions.map((k) => (
             <option key={k.key} value={k.key} label={k.label} />
@@ -361,9 +380,21 @@ export function FilterView() {
           Strings compare case-insensitively, numeric strings compare as numbers, and a list property matches if any element
           does. Timestamps are Unix seconds; type e.g. <code>90 days ago</code> as a value.
         </p>
-        {built.error && <p className="warn-text small-text">{built.error}</p>}
+        {built.error && touched && (
+          <p className="warn-text small-text" role="alert">
+            {built.error}
+          </p>
+        )}
         <div className="row gap wrap">
-          <button type="button" className="primary" disabled={!built.filter || running} onClick={() => built.filter && void run(built.filter, 0)}>
+          <button
+            type="button"
+            className="primary"
+            disabled={running}
+            onClick={() => {
+              setTouched(true);
+              if (built.filter) void run(built.filter, 0);
+            }}
+          >
             {running ? "Filtering…" : "Find objects"}
           </button>
           <label className="inline-field">

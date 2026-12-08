@@ -177,8 +177,9 @@ fn hybrid_and_trust_end_to_end() {
     // Hybrid paths to Tier Zero.
     let f = EdgeFilter::traversable(g);
     let tier0 = g.nodes_with_flag(flags::TIER0);
+    // The synced cloud account holds Global Administrator, so it is Tier Zero itself.
     let p = shortest_path(g, &[dave], &tier0, &f).expect("AD dave → synced GA");
-    assert_eq!(p.kinds.len(), 2);
+    assert_eq!(p.kinds.len(), 1);
     assert_eq!(g.edge_kind_name(p.kinds[0]), "SyncedToEntraUser");
     let p = shortest_path(g, &[alice], &[tenant], &f).expect("alice → tenant");
     assert_eq!(g.edge_kind_name(p.kinds[0]), "AddSelf", "AddSelf → synced Helpdesk → AADC01 / cloud roles");

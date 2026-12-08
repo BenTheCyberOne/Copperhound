@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ch_analysis::findings::{baseline, evaluate_one, sort_results, FindingResult, Items, CATALOG};
-use ch_analysis::posture::{diff, snapshot_items, Snapshot, SnapshotItems};
+use ch_analysis::posture::{snapshot_items, Snapshot, SnapshotItems};
 use ch_analysis::simulate::{exposure_with, fix_costs, plan, plan_weighted, simulate, PlanOptions, WeightedZone};
 use ch_analysis::Removal;
 use ch_model::flags;
@@ -122,6 +122,7 @@ fn record(st: &AppState, g: &Graph, snapshot_id: &str, tier0: &[u32], findings: 
             let (counts, accepted, not_checked) = score_inputs(st, g, findings);
             ch_analysis::frameworks::scores(&ch_analysis::frameworks::Inputs { counts: &counts, accepted: &accepted, not_checked: &not_checked })
         },
+        kinds: ch_analysis::posture::collected_kind_counts(g),
     });
     store_json(&st.snapshot_items_path(snapshot_id), &snapshot_items(g, findings))?;
     store_json(&st.posture_path(), &history)?;
@@ -289,6 +290,15 @@ pub async fn findings(State(st): St, Extension(who): Extension<Principal>, Query
             };
             let acc = crate::risk::active(&st);
             let open: Vec<FindingResult> = list.iter().filter(|f| !acc.contains_key(f.def.id)).cloned().collect();
+            let items = crate::risk::active_items(&st);
+            let rows: Vec<Value> = list
+                .iter()
+                .map(|f| {
+                    let mut v = finding_json(f, acc.get(f.def.id));
+                    v["accepted_items"] = json!(items.get(f.def.id).map_or(0, |m| m.len()));
+                    v
+                })
+                .collect();
             Json(json!({
                 "status": "ready",
                 "snapshot_id": a.snapshot_id,
@@ -297,7 +307,7 @@ pub async fn findings(State(st): St, Extension(who): Extension<Principal>, Query
                 "summary": severity_counts(&open),
                 "summary_all": severity_counts(&list),
                 "accepted_count": list.len() - open.len(),
-                "findings": list.iter().map(|f| finding_json(f, acc.get(f.def.id))).collect::<Vec<_>>(),
+                "findings": rows,
             }))
             .into_response()
         }
@@ -343,11 +353,14 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
         };
         let g = &l.graph;
         let mut v = finding_json(&f, crate::risk::active(&st2).get(f.def.id));
+        let item_acc = crate::risk::active_items(&st2).remove(f.def.id).unwrap_or_default();
+        let accepted_item = |key: &str| item_acc.get(key).map(|a| json!(a)).unwrap_or(Value::Null);
         type Drawn = (Vec<Value>, Vec<u32>, Vec<(u32, u32, u16)>);
         let (items, gnodes, gedges): Drawn = match &f.items {
             Items::Edges(es) => {
                 let page = es.iter().skip(offset).take(limit).map(|&(s, d, k)| {
-                    json!({"src": node_json(g, s), "dst": node_json(g, d), "kind": g.edge_kind_name(k)})
+                    let key = ch_analysis::edge_key(g, (s, d, k));
+                    json!({"src": node_json(g, s), "dst": node_json(g, d), "kind": g.edge_kind_name(k), "key": key, "accepted": accepted_item(&key)})
                 });
                 let drawn: Vec<_> = es.iter().take(500).copied().collect();
                 let mut ns: Vec<u32> = drawn.iter().flat_map(|e| [e.0, e.1]).collect();
@@ -356,7 +369,7 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
                 (page.collect(), ns, drawn)
             }
             Items::Nodes(ns) => {
-                let page = ns.iter().skip(offset).take(limit).map(|&n| json!({"node": node_json(g, n)}));
+                let page = ns.iter().skip(offset).take(limit).map(|&n| json!({"node": node_json(g, n), "key": g.oid(n), "accepted": accepted_item(g.oid(n))}));
                 (page.collect(), ns.iter().take(500).copied().collect(), Vec::new())
             }
         };
@@ -1079,7 +1092,10 @@ pub async fn posture_diff(State(st): St, Query(q): Query<DiffQ>) -> Result<Json<
         Ok(load_json(&p))
     };
     let (a, b) = (load(&q.from)?, load(&q.to)?);
-    Ok(Json(json!({"from": q.from, "to": q.to, "findings": diff(&a, &b, 200)})))
+    let history: Vec<Snapshot> = load_json(&st.posture_path());
+    let kinds = |id: &str| history.iter().find(|s| s.snapshot_id == id).map(|s| s.kinds.clone()).unwrap_or_default();
+    let drops = ch_analysis::posture::data_drops(&kinds(&q.from), &kinds(&q.to));
+    Ok(Json(json!({"from": q.from, "to": q.to, "data_drops": drops, "findings": ch_analysis::posture::diff_with_data(&a, &b, &drops, 200)})))
 }
 
 /// One finding over the posture history: item count per snapshot (oldest

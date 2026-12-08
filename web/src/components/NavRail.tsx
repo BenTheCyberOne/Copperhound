@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Role } from "../api/types";
 import { routeHref, type Route, type View } from "../hooks/useRoute";
 import { useApp } from "../state/AppContext";
 import { useFixList } from "../state/FixListContext";
 import { useSession } from "../state/SessionContext";
 
-type IconName = View | "settings" | "users" | "audit" | "server" | "sso" | "notifications" | "collectors";
+type IconName = View | "settings" | "users" | "audit" | "server" | "sso" | "notifications" | "collectors" | "more";
 
 const ICONS: Record<IconName, ReactNode> = {
   reports: (
@@ -128,6 +128,13 @@ const ICONS: Record<IconName, ReactNode> = {
       <path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5" />
     </>
   ),
+  more: (
+    <>
+      <circle cx="5.5" cy="12" r="1.4" />
+      <circle cx="12" cy="12" r="1.4" />
+      <circle cx="18.5" cy="12" r="1.4" />
+    </>
+  ),
   settings: (
     <>
       <circle cx="12" cy="12" r="3" />
@@ -136,14 +143,17 @@ const ICONS: Record<IconName, ReactNode> = {
   ),
 };
 
-/** `global`: graph-wide pages, closed to accounts limited to some environments. */
-const ITEMS: { view: View; label: string; need?: Role; global?: boolean }[] = [
-  { view: "explore", label: "Explore" },
-  { view: "filter", label: "Filter" },
-  { view: "findings", label: "Findings" },
-  { view: "identities", label: "Identities" },
+/**
+ * `global`: graph-wide pages, closed to accounts limited to some environments.
+ * `primary`: kept in the bottom bar on phones; the rest go under "More".
+ */
+const ITEMS: { view: View; label: string; need?: Role; global?: boolean; primary?: boolean; title?: string }[] = [
+  { view: "explore", label: "Explore", primary: true },
+  { view: "filter", label: "Property search", title: "Find objects by kind and properties, without writing a query" },
+  { view: "findings", label: "Findings", primary: true },
+  { view: "identities", label: "Identities", primary: true },
   { view: "detection", label: "Detection" },
-  { view: "remediation", label: "Remediation" },
+  { view: "remediation", label: "Remediation", primary: true },
   { view: "posture", label: "Posture", global: true },
   { view: "zones", label: "Zones" },
   { view: "data", label: "Data", global: true },
@@ -160,6 +170,9 @@ const ADMIN_ITEMS: { id: string; label: string; icon: IconName }[] = [
   { id: "settings", label: "Server", icon: "server" },
 ];
 
+/** Phone layout: the rail becomes a bottom bar with a "More" sheet. */
+const PHONE = "(max-width: 900px)";
+
 function Icon({ name }: { name: IconName }) {
   return (
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" className="rail-icon">
@@ -173,11 +186,30 @@ export function NavRail({ route }: { route: Route }) {
   const { openSettings } = useApp();
   const { size } = useFixList();
   const { atLeast, scoped } = useSession();
+  const [more, setMore] = useState(false);
   const current = route.view;
+  // Close the "More" sheet on navigation and when leaving the phone layout.
+  useEffect(() => setMore(false), [route]);
+  useEffect(() => {
+    const mq = window.matchMedia?.(PHONE);
+    if (!mq) return;
+    const onChange = () => !mq.matches && setMore(false);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  const items = ITEMS.filter((i) => (!i.need || atLeast(i.need)) && !(scoped && i.global));
+  const adminActive = current === "admin";
+  const secondaryActive = items.some((i) => !i.primary && i.view === current) || adminActive;
   return (
-    <nav className="rail" aria-label="Views">
-      {ITEMS.filter((i) => (!i.need || atLeast(i.need)) && !(scoped && i.global)).map((i) => (
-        <a key={i.view} href={routeHref(i.view)} className={`rail-item ${current === i.view ? "active" : ""}`} aria-current={current === i.view ? "page" : undefined}>
+    <nav className={`rail ${more ? "more-open" : ""}`} aria-label="Views">
+      {items.map((i) => (
+        <a
+          key={i.view}
+          href={routeHref(i.view)}
+          className={`rail-item ${i.primary ? "" : "rail-secondary"} ${current === i.view ? "active" : ""}`}
+          aria-current={current === i.view ? "page" : undefined}
+          title={i.title}
+        >
           <Icon name={i.view} />
           <span className="rail-label">{i.label}</span>
           {i.view === "remediation" && size > 0 && (
@@ -189,7 +221,7 @@ export function NavRail({ route }: { route: Route }) {
       ))}
       {/* Admin pages are hidden for other roles; the server refuses them anyway. */}
       {atLeast("admin") && (
-        <div className="rail-group" role="group" aria-label="Administration">
+        <div className="rail-group rail-secondary" role="group" aria-label="Administration">
           <span className="rail-group-label">Admin</span>
           {ADMIN_ITEMS.map((i) => {
             const active = current === "admin" && (route.id ?? "users") === i.id;
@@ -203,9 +235,26 @@ export function NavRail({ route }: { route: Route }) {
         </div>
       )}
       <span className="spacer" />
-      <button type="button" className="rail-item" onClick={() => openSettings("appearance")}>
+      <button
+        type="button"
+        className="rail-item rail-secondary"
+        onClick={() => {
+          setMore(false);
+          openSettings("appearance");
+        }}
+        title="Your own display and canvas preferences (this browser only)"
+      >
         <Icon name="settings" />
-        <span className="rail-label">Settings</span>
+        <span className="rail-label">Preferences</span>
+      </button>
+      <button
+        type="button"
+        className={`rail-item rail-more ${secondaryActive && !more ? "active" : ""}`}
+        aria-expanded={more}
+        onClick={() => setMore((m) => !m)}
+      >
+        <Icon name="more" />
+        <span className="rail-label">More</span>
       </button>
     </nav>
   );

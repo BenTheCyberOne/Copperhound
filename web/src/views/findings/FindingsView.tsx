@@ -10,14 +10,51 @@ import { NotCheckedNote } from "./NotCheckedNote";
 import { ImpactBar, MitreChips, SEVERITY_LABEL, SEVERITY_RANK, SeverityBadge } from "./findingParts";
 import { EnvironmentSelect } from "../../components/EnvironmentSelect";
 import { useEnvironment } from "../../hooks/useEnvironment";
+import { Term } from "../../components/Term";
+import { pctText } from "../../util/format";
+import { GLOSSARY } from "../../util/glossary";
+
+/** The headline above the list: hygiene, share of principals that reach Tier Zero, report link. */
+function SummaryStrip() {
+  const { generation } = useCatalog();
+  const posture = useAnalysis(api.posture, `posture|${generation}`);
+  const last = posture.data?.[posture.data.length - 1];
+  if (!last) return null;
+  const hygiene = last.scores?.hygiene;
+  return (
+    <div className="summary-strip" role="group" aria-label="Summary">
+      {hygiene !== undefined && (
+        <a className="summary-item" href={routeHref("posture")} title="Hygiene score: share of checked findings with nothing open, weighted by severity (Posture)">
+          <span className="summary-value">{Math.round(hygiene)}</span>
+          <span className="summary-label">hygiene score /100</span>
+        </a>
+      )}
+      <a className="summary-item" href={routeHref("zones", "tier0")} title="See who can reach Tier Zero and the choke points (Zones)">
+        <span className={`summary-value ${last.exposure_percent > 0 ? "warn-text" : "ok-text"}`}>{pctText(last.exposure_percent)}</span>
+        <span className="summary-label">
+          of <Term k="principals">principals</Term> can reach <Term k="tier0">Tier Zero</Term>
+          <span className="muted"> · {last.exposed_principals.toLocaleString()} of {last.total_principals.toLocaleString()}</span>
+        </span>
+      </a>
+      <span className="spacer" />
+      <a className="button-link primary" href={routeHref("reports")}>
+        Get report
+      </a>
+    </div>
+  );
+}
 
 type SortKey = "severity" | "title" | "count" | "exposure" | "category";
 
+const cut = (f: Finding) => f.exposure?.principals_cut ?? -1;
+const through = (f: Finding) => f.exposure?.principals_through ?? -1;
+
+/** The server's ranking: severity, then principals cut off, then principals that can use the finding. */
 const compare: Record<SortKey, (a: Finding, b: Finding) => number> = {
-  severity: (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || b.count - a.count,
+  severity: (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || cut(b) - cut(a) || through(b) - through(a) || b.count - a.count,
   title: (a, b) => a.title.localeCompare(b.title),
   count: (a, b) => a.count - b.count,
-  exposure: (a, b) => (a.exposure?.principals_cut ?? -1) - (b.exposure?.principals_cut ?? -1),
+  exposure: (a, b) => cut(a) - cut(b) || through(a) - through(b),
   category: (a, b) => a.category.localeCompare(b.category),
 };
 
@@ -60,9 +97,9 @@ function FindingsList() {
       return next;
     });
 
-  const th = (key: SortKey, label: string, className = "") => (
+  const th = (key: SortKey, label: string, className = "", title?: string) => (
     <th className={className} aria-sort={sort.key === key ? (sort.desc ? "descending" : "ascending") : "none"}>
-      <button type="button" className="th-btn" onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== "severity" && key !== "title" && key !== "category" }))}>
+      <button type="button" className="th-btn" title={title} onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== "severity" && key !== "title" && key !== "category" }))}>
         {label} {sort.key === key ? (sort.desc ? "▼" : "▲") : ""}
       </button>
     </th>
@@ -74,20 +111,18 @@ function FindingsList() {
         <div>
           <h1>Findings</h1>
           <p className="muted">
-            Misconfigurations detected in the loaded graph, ranked by severity and by how much attack-path exposure fixing
-            them removes.
+            Misconfigurations detected in the loaded graph, ranked by severity, then by how many principals would lose every path
+            to Tier Zero if fixed, then by how many can use them.
           </p>
         </div>
         <div className="head-actions">
-          <a className="button-link" href={routeHref("reports")}>
-            Export report
-          </a>
           <button type="button" onClick={state.reload} disabled={state.loading}>
             Refresh
           </button>
         </div>
       </header>
 
+      <SummaryStrip />
       <StatusView state={state} what="findings" />
       {state.data && (
         <>
@@ -144,9 +179,9 @@ function FindingsList() {
                   <tr>
                     {th("severity", "Severity")}
                     {th("title", "Finding")}
-                    {th("category", "Category")}
+                    {th("category", "Category", "wide-only")}
                     {th("count", "Count", "num")}
-                    {th("exposure", "Exposure impact")}
+                    {th("exposure", "Exposure impact ⓘ", "", GLOSSARY.exposureImpact)}
                   </tr>
                 </thead>
                 <tbody>
@@ -164,17 +199,27 @@ function FindingsList() {
                             accepted risk
                           </span>
                         )}
+                        {!f.accepted && (f.accepted_items ?? 0) > 0 && (
+                          <span className="tag off small-tag" title="Items accepted one by one; the rest are still open">
+                            {f.accepted_items} item{f.accepted_items === 1 ? "" : "s"} accepted
+                          </span>
+                        )}
                         <div>
                           <MitreChips ids={f.mitre} />
                         </div>
                       </td>
-                      <td className="nowrap">
+                      <td className="nowrap wide-only">
                         {f.category} <span className="muted small-text">· {f.kind}</span>
                       </td>
                       <td className="num">{f.count.toLocaleString()}</td>
                       <td className="impact-cell">
                         {f.exposure ? (
-                          <ImpactBar cut={f.exposure.principals_cut} percent={f.exposure.percent_of_exposed} target={f.exposure.target} />
+                          <ImpactBar
+                            cut={f.exposure.principals_cut}
+                            percent={f.exposure.percent_of_exposed}
+                            target={f.exposure.target}
+                            through={f.exposure.principals_through}
+                          />
                         ) : (
                           <span className="muted small-text">—</span>
                         )}

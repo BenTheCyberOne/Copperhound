@@ -391,6 +391,9 @@ export const api = {
     // The server signs out every session of this user.
     setSession(null);
   },
+  /** Own fix list (null when none is stored); 404 on older servers. */
+  fixList: () => call<Record<string, unknown> | null>("GET", "/me/fixlist"),
+  saveFixList: (list: Record<string, unknown>) => call<object>("PUT", "/me/fixlist", { body: list }),
   myTokens: () => call<{ tokens: ApiTokenInfo[] }>("GET", "/me/tokens"),
   createToken: (name: string, expires_days?: number) =>
     call<CreatedToken>("POST", "/me/tokens", { body: { name, ...(expires_days ? { expires_days } : {}) } }),
@@ -632,11 +635,14 @@ export const api = {
 
   findings: (env?: string) => call<FindingsResponse>("GET", "/findings", { query: { env: env || undefined } }),
   environments: () => call<Environment[]>("GET", "/environments"),
-  acceptFinding: (id: string, reason: string, expires_days?: number) =>
+  /** Accepts the whole finding, or only the items with these keys. */
+  acceptFinding: (id: string, reason: string, expires_days?: number, items?: string[]) =>
     call<{ id: string; acceptance: RiskAcceptance }>("PUT", `/findings/${encodeURIComponent(id)}/acceptance`, {
-      body: { reason, ...(expires_days ? { expires_days } : {}) },
+      body: { reason, ...(expires_days ? { expires_days } : {}), ...(items ? { items } : {}) },
     }),
-  revokeAcceptance: (id: string) => call<object>("DELETE", `/findings/${encodeURIComponent(id)}/acceptance`),
+  /** Revokes the finding's acceptance, or one item's. */
+  revokeAcceptance: (id: string, item?: string) =>
+    call<object>("DELETE", `/findings/${encodeURIComponent(id)}/acceptance`, { query: { item } }),
   findingHistory: (id: string) => call<FindingHistory>("GET", `/findings/${encodeURIComponent(id)}/history`),
   finding: (id: string, offset = 0, limit = 100, env?: string) =>
     call<FindingDetail>("GET", `/findings/${encodeURIComponent(id)}`, { query: { offset, limit, env: env || undefined } }),

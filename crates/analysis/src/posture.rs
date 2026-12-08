@@ -24,6 +24,45 @@ pub struct Snapshot {
     /// [`crate::frameworks::scores`]). Empty in snapshots from before 1.0.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scores: BTreeMap<String, u8>,
+    /// Collected objects per node kind ([`collected_kind_counts`]), to tell
+    /// "fixed" from "no longer collected" between snapshots. Empty in
+    /// snapshots from before 1.0.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kinds: BTreeMap<String, u64>,
+}
+
+/// Objects per node kind that a collector described (placeholders created
+/// for objects only referenced by id carry no properties and don't count).
+pub fn collected_kind_counts(g: &Graph) -> BTreeMap<String, u64> {
+    let mut m = BTreeMap::new();
+    for i in 0..g.node_count() as u32 {
+        if g.props(i).len() > 2 {
+            *m.entry(g.kind_name(i).to_string()).or_default() += 1;
+        }
+    }
+    m
+}
+
+/// A node kind whose collected objects fell sharply between two snapshots.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DataDrop {
+    pub kind: String,
+    pub before: u64,
+    pub after: u64,
+}
+
+/// Kinds that lost at least half their collected objects (and at least 5).
+/// Empty when either side has no counts (snapshots from before 1.0).
+pub fn data_drops(from: &BTreeMap<String, u64>, to: &BTreeMap<String, u64>) -> Vec<DataDrop> {
+    if from.is_empty() || to.is_empty() {
+        return Vec::new();
+    }
+    from.iter()
+        .filter_map(|(k, &before)| {
+            let after = to.get(k).copied().unwrap_or(0);
+            (before >= 5 && after * 2 <= before).then(|| DataDrop { kind: k.clone(), before, after })
+        })
+        .collect()
 }
 
 /// Finding items per snapshot, for diffs: finding id → (key → label).
@@ -59,10 +98,20 @@ pub struct FindingDiff {
     pub removed: usize,
     pub added_items: Vec<ItemLabel>,
     pub removed_items: Vec<ItemLabel>,
+    /// Set when data the finding needs shrank between the snapshots: its
+    /// removed items may be gone from the data rather than fixed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unmeasurable: Option<String>,
 }
 
 /// Findings whose items changed between `from` and `to` (up to `sample` labels per side).
 pub fn diff(from: &SnapshotItems, to: &SnapshotItems, sample: usize) -> Vec<FindingDiff> {
+    diff_with_data(from, to, &[], sample)
+}
+
+/// [`diff`], marking findings that need a node kind listed in `drops` as
+/// no longer measurable.
+pub fn diff_with_data(from: &SnapshotItems, to: &SnapshotItems, drops: &[DataDrop], sample: usize) -> Vec<FindingDiff> {
     let mut ids: Vec<&String> = from.findings.keys().chain(to.findings.keys()).collect();
     ids.sort();
     ids.dedup();
@@ -90,14 +139,48 @@ pub fn diff(from: &SnapshotItems, to: &SnapshotItems, sample: usize) -> Vec<Find
             removed: removed.len(),
             added_items: to_labels(&added),
             removed_items: to_labels(&removed),
+            unmeasurable: def.filter(|_| !removed.is_empty()).and_then(|d| dropped_need(d.query, drops)),
         });
     }
     out
 }
 
+/// "GPO data shrank from 12 to 0 objects" when `query` needs a dropped kind.
+fn dropped_need(query: &str, drops: &[DataDrop]) -> Option<String> {
+    if drops.is_empty() {
+        return None;
+    }
+    let q = ch_query::parse(query).ok()?;
+    let labels: Vec<String> = ch_query::needs(&q)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|n| if let ch_query::Need::Label(l) = n { Some(l) } else { None })
+        .collect();
+    let d = drops.iter().find(|d| labels.iter().any(|l| l.eq_ignore_ascii_case(&d.kind)))?;
+    Some(format!("{} data shrank from {} to {} objects: these items may no longer be collected rather than fixed.", d.kind, d.before, d.after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_data_is_not_resolved() {
+        let mut a = SnapshotItems::default();
+        let b = SnapshotItems::default();
+        a.findings.insert("gpo-control".into(), [("k1".into(), "BOB -GenericWrite-> GPO".into())].into());
+        a.findings.insert("asrep-roastable".into(), [("u1".into(), "U1".into())].into());
+        let before: BTreeMap<String, u64> = [("GPO".to_string(), 12), ("User".to_string(), 100)].into();
+        let after: BTreeMap<String, u64> = [("User".to_string(), 99)].into();
+        let drops = data_drops(&before, &after);
+        assert_eq!(drops, [DataDrop { kind: "GPO".into(), before: 12, after: 0 }]);
+        let d = diff_with_data(&a, &b, &drops, 10);
+        let gpo = d.iter().find(|x| x.id == "gpo-control").unwrap();
+        assert!(gpo.unmeasurable.as_deref().is_some_and(|m| m.starts_with("GPO data shrank from 12 to 0")), "{gpo:?}");
+        assert!(d.iter().find(|x| x.id == "asrep-roastable").unwrap().unmeasurable.is_none());
+        assert!(data_drops(&BTreeMap::new(), &after).is_empty(), "old snapshots have no counts");
+    }
 
     #[test]
     fn diff_reports_added_and_removed() {

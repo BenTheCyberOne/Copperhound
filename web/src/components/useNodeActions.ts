@@ -17,7 +17,7 @@ export interface NodeAction {
 
 /** Actions shared by the canvas context menu and the details drawer. */
 export function useNodeActions(node: Node | null, opts: { includeRemove: boolean }): NodeAction[] {
-  const { expand, setMarks, setPathFrom, setPathTo, setTab, store, select, selectedId, notify } = useApp();
+  const { expand, setMarks, setPathFrom, setPathTo, setTab, store, select, selectedId, notify, requestPath, requestTier0Unmark } = useApp();
   const fixList = useFixList();
   const { gate } = useSession();
   const { openAddToZone } = useZones();
@@ -28,9 +28,15 @@ export function useNodeActions(node: Node | null, opts: { includeRemove: boolean
     { id: "out", label: "Expand outbound", run: () => void expand(node.id, "out") },
     { id: "in", label: "Expand inbound", run: () => void expand(node.id, "in") },
     {
+      id: "path-t0",
+      label: "Path to Tier Zero",
+      title: "Shortest path from this object to any Tier Zero object",
+      separatorBefore: true,
+      run: () => requestPath({ from: node, mode: "hops" }),
+    },
+    {
       id: "from",
       label: "Set as path start",
-      separatorBefore: true,
       run: () => {
         setPathFrom(node);
         setTab("path");
@@ -54,20 +60,22 @@ export function useNodeActions(node: Node | null, opts: { includeRemove: boolean
     {
       id: "tier0",
       label: node.tier0 ? "Unmark Tier Zero" : "Mark Tier Zero",
-      run: () => void setMarks(node.id, { tier0: !node.tier0 }),
+      // Unmarking changes findings and exposure for everyone: confirm first.
+      run: () => (node.tier0 ? requestTier0Unmark(node) : void setMarks(node.id, { tier0: true })),
       ...markGate,
     },
     { id: "zone", label: "Add to zone…", run: () => openAddToZone([node]), ...markGate },
   ];
   actions.push({
     id: "simulate",
-    label: inSimulation ? "Keep node in simulation" : "Remove node in simulation",
+    label: inSimulation ? "Take out of fix list" : "Add to fix list (remove object)",
+    title: "The fix list (Remediation) simulates removing edges and objects",
     separatorBefore: true,
     run: () => {
       if (inSimulation) fixList.removeNode(node);
       else {
         fixList.addNode(node);
-        notify(`${node.name} will be removed in what-if simulations (Remediation view).`);
+        notify(`Added ${node.name} to the fix list (Remediation).`);
       }
     },
   });

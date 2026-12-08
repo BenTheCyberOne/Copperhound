@@ -54,6 +54,8 @@ import {
   findingDetail,
   acceptances,
   findingsResponse,
+  identityList,
+  nodeRisk,
   installSnapshot,
   listZones,
   complianceResponse,
@@ -569,6 +571,15 @@ function routeV12(
     return targets ? ok(exposureReport(targets, num("top", 25))) : fail(404, "zone not found");
   }
   if (method === "GET" && p === "/findings") return ok(findingsResponse());
+  if (method === "GET" && p === "/identities") {
+    const band = str("band") ?? "";
+    if (band && !["low", "medium", "high", "critical"].includes(band)) return fail(400, `unknown band '${band}'`);
+    return ok(identityList({ kind: str("kind"), band, q: str("q"), offset: num("offset", 0), limit: Math.min(1000, num("limit", 100)) }));
+  }
+  if (method === "GET" && (m = /^\/nodes\/(\d+)\/risk$/.exec(p))) {
+    const r = nodeRisk(Number(m[1]));
+    return r ? ok(r) : fail(404, "no such node");
+  }
   if (method === "GET" && (m = /^\/findings\/([^/]+)\/history$/.exec(p))) {
     const id = decodeURIComponent(m[1]!);
     const f = findingsResponse().findings.find((x) => x.id === id);

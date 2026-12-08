@@ -268,6 +268,12 @@ code{font:12px ui-monospace,Consolas,monospace}
 @media print{main{padding:0;max-width:none}h2{break-after:avoid}.finding,.kpis,table{break-inside:avoid}a{color:inherit;text-decoration:none}}
 "#;
 
+/// Identity risk section blocks for `r` (`None` when nothing scores).
+fn identities(r: &ReportInput) -> Option<Vec<Block>> {
+    let accepted: Vec<&str> = r.accepted.iter().map(|a| a.id.as_str()).collect();
+    crate::identity::section(r.graph, r.findings, &accepted)
+}
+
 /// Hygiene and framework section blocks for `r`.
 fn compliance(r: &ReportInput) -> Vec<Block> {
     let accepted: Vec<&str> = r.accepted.iter().map(|a| a.id.as_str()).collect();
@@ -534,6 +540,11 @@ pub fn render_html(r: &ReportInput) -> String {
         let _ = write!(h, "<h2>{sec}. Post-quantum readiness</h2>");
         h.push_str(&crate::doc::blocks_html(&pq));
     }
+    if let Some(ids) = identities(r) {
+        sec += 1;
+        let _ = write!(h, "<h2>{sec}. Riskiest identities</h2>");
+        h.push_str(&crate::doc::blocks_html(&ids));
+    }
     sec += 1;
     let _ = write!(h, "<h2>{sec}. Hygiene and frameworks</h2>");
     h.push_str(&crate::doc::blocks_html(&compliance(r)));
@@ -685,6 +696,10 @@ pub fn render_markdown(r: &ReportInput) -> String {
     if let Some(pq) = crate::crypto::section(g) {
         let _ = writeln!(m, "\n## Post-quantum readiness\n");
         m.push_str(&crate::doc::blocks_md(&pq));
+    }
+    if let Some(ids) = identities(r) {
+        let _ = writeln!(m, "\n## Riskiest identities\n");
+        m.push_str(&crate::doc::blocks_md(&ids));
     }
     let _ = writeln!(m, "\n## Hygiene and frameworks\n");
     m.push_str(&crate::doc::blocks_md(&compliance(r)));
@@ -1024,6 +1039,11 @@ pub fn full_doc(r: &ReportInput) -> Doc {
         sec += 1;
         b.push(Block::Heading(format!("{sec}. Post-quantum readiness")));
         b.extend(pq);
+    }
+    if let Some(ids) = identities(r) {
+        sec += 1;
+        b.push(Block::Heading(format!("{sec}. Riskiest identities")));
+        b.extend(ids);
     }
     sec += 1;
     b.push(Block::Heading(format!("{sec}. Hygiene and frameworks")));

@@ -89,6 +89,13 @@ const ICONS: Record<IconName, ReactNode> = {
       <path d="M12 8v5M12 16v.5" />
     </>
   ),
+  identities: (
+    <>
+      <circle cx="10" cy="8" r="3.5" />
+      <path d="M3.5 20c.8-4 3.3-6 6.5-6 1.4 0 2.6.4 3.6 1.1" />
+      <path d="M18 12.5l3 1.2v2.6c0 2-1.3 3.4-3 3.9-1.7-.5-3-1.9-3-3.9v-2.6z" />
+    </>
+  ),
   remediation: (
     <>
       <path d="M4 20l7-7" />
@@ -128,6 +135,7 @@ const ITEMS: { view: View; label: string; need?: Role; global?: boolean }[] = [
   { view: "explore", label: "Explore" },
   { view: "filter", label: "Filter" },
   { view: "findings", label: "Findings" },
+  { view: "identities", label: "Identities" },
   { view: "remediation", label: "Remediation" },
   { view: "posture", label: "Posture", global: true },
   { view: "zones", label: "Zones" },

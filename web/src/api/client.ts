@@ -48,6 +48,8 @@ import type {
   SimulateResponse,
   PqcReport,
   TiersReport,
+  IdentityList,
+  IdentityRisk,
   ComplianceReport,
   Snapshot,
   ReviewStatus,
@@ -642,6 +644,11 @@ export const api = {
   posture: () => call<Snapshot[]>("GET", "/posture"),
   pqc: () => call<PqcReport>("GET", "/pqc"),
   tiers: () => call<TiersReport>("GET", "/tiers"),
+  identities: (q: { kind?: string; band?: string; q?: string; env?: string; offset?: number; limit?: number }) =>
+    call<IdentityList>("GET", "/identities", {
+      query: { kind: q.kind || undefined, band: q.band || undefined, q: q.q || undefined, env: q.env || undefined, offset: q.offset, limit: q.limit },
+    }),
+  nodeRisk: (id: NodeId) => call<IdentityRisk>("GET", `/nodes/${id}/risk`),
   compliance: () => call<ComplianceReport>("GET", "/compliance"),
   postureDiff: (from: string, to: string) => call<PostureDiff>("GET", "/posture/diff", { query: { from, to } }),
   deleteSnapshot: (id: string) => call<object>("DELETE", `/posture/${encodeURIComponent(id)}`),

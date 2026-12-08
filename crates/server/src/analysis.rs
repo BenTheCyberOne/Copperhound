@@ -206,7 +206,7 @@ fn start_view_analysis(v: &Arc<crate::view::View>) {
 
 /// `202 {"status":"computing"}` until analysis of what `who` sees is ready.
 #[allow(clippy::result_large_err)] // the error is the HTTP response itself
-fn ready(st: &AppState, who: &Principal) -> Result<Arc<AnalysisResult>, Response> {
+pub(crate) fn ready(st: &AppState, who: &Principal) -> Result<Arc<AnalysisResult>, Response> {
     if who.scoped() {
         let l = crate::view::loaded(st, who).map_err(IntoResponse::into_response)?;
         let v = l.view().expect("scoped principals get a view").clone();

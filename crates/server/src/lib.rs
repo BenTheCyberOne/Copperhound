@@ -44,6 +44,7 @@ pub mod tls;
 pub mod users;
 pub mod view;
 pub mod history;
+pub mod identity;
 pub mod watch;
 pub mod zonereview;
 
@@ -93,6 +94,8 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/nodes/{id}", get(api::node))
         .route("/nodes/{id}/edges", get(api::node_edges))
         .route("/nodes/{id}/marks", post(api::mark))
+        .route("/nodes/{id}/risk", get(identity::one))
+        .route("/identities", get(identity::list))
         .route("/path", post(api::path))
         .route("/tier0", get(api::tier0))
         .route("/query", post(api::query))

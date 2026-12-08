@@ -1750,3 +1750,76 @@ async fn web_ui_cache_headers() {
     assert_eq!(cache("/api/v1/health").await.1, None, "API responses unchanged");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn identity_risk_api() {
+    let data = std::env::temp_dir().join(format!("ch-server-identity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(data.join("uploads")).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    ch_synth::generate(&ch_synth::SynthConfig { users: 400, computers: 80, groups: 40, seed: 5 }, &data.join("uploads")).unwrap();
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let t = t.as_str();
+    ingest_and_wait(&app, t).await;
+    wait_findings(&app, t).await;
+
+    let (s, v) = call(&app, get("/api/v1/identities?limit=1000", t)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let items = v["items"].as_array().unwrap();
+    let scored = v["scored"].as_u64().unwrap();
+    assert!(scored > 0 && items.len() as u64 == scored.min(1000), "{}", v["scored"]);
+    let b = &v["bands"];
+    assert_eq!(["critical", "high", "medium", "low"].iter().map(|k| b[k].as_u64().unwrap()).sum::<u64>(), scored);
+    let scores: Vec<u64> = items.iter().map(|x| x["score"].as_u64().unwrap()).collect();
+    assert!(scores.windows(2).all(|w| w[0] >= w[1]), "sorted");
+    for x in items {
+        let counted: u64 = x["factors"].as_array().unwrap().iter().map(|f| f["counted"].as_u64().unwrap()).sum();
+        assert_eq!(counted, x["score"].as_u64().unwrap(), "{x}");
+        assert!(x["enabled"] == true && x["score"].as_u64().unwrap() <= 100);
+    }
+    let top = &items[0];
+    let (s, one) = call(&app, get(&format!("/api/v1/nodes/{}/risk", top["id"]), t)).await;
+    assert_eq!(s, StatusCode::OK, "{one}");
+    assert_eq!((one["score"].clone(), one["rank"].clone(), one["factors"].clone()), (top["score"].clone(), json!(1), top["factors"].clone()));
+
+    // Filters.
+    let (_, hi) = call(&app, get("/api/v1/identities?band=high&limit=1000", t)).await;
+    assert_eq!(hi["total"].as_u64().unwrap(), b["critical"].as_u64().unwrap() + b["high"].as_u64().unwrap());
+    assert!(hi["items"].as_array().unwrap().iter().all(|x| x["score"].as_u64().unwrap() >= 60));
+    let (_, comp) = call(&app, get("/api/v1/identities?kind=computer&limit=5&offset=1", t)).await;
+    assert!(comp["items"].as_array().unwrap().iter().all(|x| x["kind"] == "Computer"), "{comp}");
+    assert_eq!(comp["offset"], 1);
+    let (_, envs) = call(&app, get("/api/v1/environments", t)).await;
+    let mut in_envs = 0;
+    for e in envs.as_array().unwrap() {
+        let (s, v) = call(&app, get(&format!("/api/v1/identities?env={}&limit=1", e["id"].as_str().unwrap()), t)).await;
+        assert_eq!((s, &v["environment"]["id"]), (StatusCode::OK, &e["id"]), "{v}");
+        in_envs += v["scored"].as_u64().unwrap();
+    }
+    assert!(in_envs > 0 && in_envs <= scored, "{in_envs} of {scored}");
+    let (s, _) = call(&app, get("/api/v1/identities?env=nope", t)).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = call(&app, get("/api/v1/identities?band=severe", t)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call(&app, get("/api/v1/nodes/999999999/risk", t)).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // The report lists the riskiest identities.
+    let resp = app.clone().oneshot(get("/api/v1/report?format=md", t)).await.unwrap();
+    let md = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let sec = md.split("## Riskiest identities").nth(1).expect("identity section");
+    assert!(sec.contains(top["name"].as_str().unwrap()), "{}", &sec[..sec.len().min(600)]);
+
+    // Accepting a finding removes its points.
+    let fid = top["factors"].as_array().unwrap().iter().find(|f| f["part"] == "exposure" && f["counted"].as_u64() > Some(0)).map(|f| f["id"].as_str().unwrap().to_string());
+    if let Some(fid) = fid {
+        let (s, _) = call(&app, json_req("PUT", &format!("/api/v1/findings/{fid}/acceptance"), Some(t), json!({"reason": "test"}))).await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, after) = call(&app, get(&format!("/api/v1/nodes/{}/risk", top["id"]), t)).await;
+        assert!(after["factors"].as_array().unwrap().iter().all(|f| f["id"] != fid.as_str()), "{after}");
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}

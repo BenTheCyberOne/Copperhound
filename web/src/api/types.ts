@@ -1124,6 +1124,42 @@ export interface ComplianceReport {
   frameworks: FrameworkResult[];
 }
 
+/** A factor of an identity risk score. `counted` is what it adds to the score. */
+export interface IdentityFactor {
+  part: "privilege" | "exposure";
+  /** `tier0`, `path`, `tier1`, `tier2`, `owned`, or a finding id. */
+  id: string;
+  label: string;
+  points: number;
+  counted: number;
+  severity?: Severity;
+}
+
+/** An identity with its risk score (`GET /identities`, `GET /nodes/{id}/risk`). */
+export interface IdentityRisk extends Node {
+  /** `null` for objects that aren't scored (groups, disabled accounts). */
+  score: number | null;
+  band?: Severity;
+  privilege?: number;
+  exposure?: number;
+  factors: IdentityFactor[];
+  /** 1 is the riskiest (`/nodes/{id}/risk` only, when scored above 0). */
+  rank?: number;
+  /** Identities with a score above 0. */
+  scored?: number;
+}
+
+export interface IdentityList {
+  environment: Environment | null;
+  scored: number;
+  bands: SeverityCounts;
+  kinds: { kind: string; count: number }[];
+  total: number;
+  offset: number;
+  items: IdentityRisk[];
+  computed_ms: number;
+}
+
 /** `GET /tiers`: computers and enabled accounts per tier. */
 export interface TiersReport {
   /** False until computers have operating systems (and a graph built with tiers). */

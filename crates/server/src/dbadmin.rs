@@ -53,6 +53,7 @@ fn unload_graph(st: &AppState) -> usize {
     drop(old); // unmap before deleting
     *st.analysis.write() = Analysis::Idle;
     st.zone_cache.lock().clear();
+    st.identity_cache.clear();
     st.past.clear();
     let mut n = 0;
     if let Ok(rd) = std::fs::read_dir(st.graphs_dir()) {
@@ -143,6 +144,7 @@ pub async fn clear(State(st): St, Extension(who): Extension<Principal>, Json(r):
         if r.zones {
             st.zones.lock().clear();
             st.zone_cache.lock().clear();
+            st.identity_cache.clear();
             store_json::<[ZoneDef]>(&st.zones_path(), &[]).map_err(ApiError::from)?;
             let _ = std::fs::remove_file(st.data_dir.join("zone_reviews.json"));
             st.zone_weights.lock().clear();

@@ -15,6 +15,7 @@ All screenshots use **fabricated data**: "Hollowbrook" (`HOLLOWBROOK.LOCAL`, ten
 - [Queries (CHQL)](#queries-chql)
 - [Object filter](#object-filter)
 - [Findings](#findings)
+- [Identities](#identities)
 - [Remediation: simulate and plan](#remediation-simulate-and-plan)
 - [Zones](#zones)
 - [Posture and alerts](#posture-and-alerts)
@@ -183,7 +184,7 @@ stays fast on very large graphs. Pick one of the **Examples** to start.
 
 ![Findings](screenshots/findings.png)
 
-**Findings** lists detected misconfigurations: 66 types across AD, ADCS,
+**Findings** lists detected misconfigurations: 81 types across AD, ADCS,
 Entra ID, hybrid, OT, SCCM and SQL Server. Each row shows its severity, MITRE ATT&CK techniques and **exposure
 impact**: how many principals lose their path to Tier Zero if you fix it, measured by
 re-running the analysis without those edges.
@@ -194,6 +195,17 @@ Open a finding to see its items, guidance and history across snapshots. From the
 - add items to the **fix list**;
 - **Accept risk** with a reason and an optional expiry date. Accepted findings move from
   the **Open** list to **Accepted risks**.
+
+## Identities
+
+**Identities** ranks enabled accounts and computers by a risk score from 0 to 100.
+Half of it is privilege: Tier Zero, how few steps away from Tier Zero the identity
+is, or admin rights over servers or workstations. The other half is exposure: the
+open findings it appears in, more for severe ones. Open a row to see every point.
+
+Start with the critical and high ones: they are privileged *and* exposed. Accepting
+a finding as a risk removes its points. The same score shows in an object's details
+panel, and the report lists the ten riskiest identities.
 
 ## Remediation: simulate and plan
 

@@ -3779,7 +3779,7 @@ body.col-resizing {
   margin: 12px 0 6px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .compliance-table td {
@@ -3792,4 +3792,85 @@ body.col-resizing {
 }
 .compliance-findings li {
   padding: 1px 0;
+}
+
+/* identity risk scores */
+.identities-help {
+  margin: 0 0 12px;
+}
+.identities-help p {
+  margin: 0 0 4px;
+  max-width: 80ch;
+}
+.score-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 120px;
+}
+.score-num {
+  min-width: 2ch;
+  text-align: right;
+  font-weight: 600;
+}
+.score-track {
+  flex: 1;
+  height: 8px;
+  min-width: 60px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.score-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--sev);
+}
+.identities-table .detail-row td {
+  background: var(--surface-2);
+}
+.factor-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 24px;
+}
+.factor-cols h4 {
+  margin: 4px 0;
+  font-size: 0.85em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.factors {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.factor {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  align-items: baseline;
+}
+.factor-points {
+  min-width: 3ch;
+  text-align: right;
+  font-weight: 600;
+}
+.risk-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.risk-head .score-bar {
+  flex: 1;
+}
+.identities-table td:nth-child(6) {
+  min-width: 220px;
+}
+@media (max-width: 700px) {
+  .identities-table .wide-only {
+    display: none;
+  }
 }

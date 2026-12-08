@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, errorMessage } from "../api/client";
-import type { Direction, NodeDetail } from "../api/types";
+import { api, ComputingError, errorMessage } from "../api/client";
+import type { Direction, IdentityRisk, NodeDetail } from "../api/types";
 import { CATEGORY_ORDER } from "../graph/kinds";
 import { useCollapsed } from "../hooks/useCollapsed";
 import { useSources } from "../hooks/useSources";
@@ -14,6 +14,64 @@ import { KindBadge } from "./KindBadge";
 import { PropertySections } from "./PropertySections";
 import { Section } from "./Section";
 import { useNodeActions } from "./useNodeActions";
+import { routeHref } from "../hooks/useRoute";
+import { SeverityBadge } from "../views/findings/findingParts";
+import { FactorList, ScoreBar } from "../views/identities/IdentitiesView";
+
+const SCORED_KINDS = new Set(["User", "Computer", "AZUser", "AZServicePrincipal", "AZDevice"]);
+
+/** Identity risk score of an enabled account or computer (GET /nodes/{id}/risk). */
+function RiskSection({ detail, open, onToggle }: { detail: NodeDetail; open: boolean; onToggle: () => void }) {
+  const [risk, setRisk] = useState<IdentityRisk | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const scored = detail.enabled && SCORED_KINDS.has(detail.kind);
+  useEffect(() => {
+    setRisk(null);
+    setNote(null);
+    if (!scored || !open) return;
+    let live = true;
+    api.nodeRisk(detail.id).then(
+      (r) => live && setRisk(r),
+      (e: unknown) => live && setNote(e instanceof ComputingError ? "Findings are still being computed." : errorMessage(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [detail.id, scored, open]);
+  if (!scored) return null;
+  return (
+    <Section
+      title={
+        <>
+          Risk score {risk?.score != null && <span className="muted num">{risk.score}</span>}
+        </>
+      }
+      open={open}
+      onToggle={onToggle}
+    >
+      {note && <p className="muted small-text">{note}</p>}
+      {!risk && !note && <p className="muted small-text">Loading…</p>}
+      {risk && (
+        <>
+          <div className="risk-head">
+            <ScoreBar r={risk} />
+            {risk.band && risk.score ? <SeverityBadge severity={risk.band} /> : null}
+          </div>
+          <p className="muted small-text">
+            {risk.rank ? (
+              <>
+                Number {risk.rank.toLocaleString()} of {risk.scored?.toLocaleString()} identities. <a href={routeHref("identities")}>All identities</a>
+              </>
+            ) : (
+              "Not privileged and in no open finding."
+            )}
+          </p>
+          {risk.factors.length > 0 && <FactorList factors={risk.factors} />}
+        </>
+      )}
+    </Section>
+  );
+}
 
 const COLLAPSE_KEY = "copperhound.drawerSections";
 
@@ -202,6 +260,7 @@ export function DetailsDrawer() {
             toggle={toggle}
             afterOverview={
               <>
+                <RiskSection detail={detail} open={isOpen("risk")} onToggle={() => toggle("risk")} />
                 <EdgeCounts detail={detail} dir="out" open={isOpen("out")} onToggle={() => toggle("out")} />
                 <EdgeCounts detail={detail} dir="in" open={isOpen("in")} onToggle={() => toggle("in")} />
               </>

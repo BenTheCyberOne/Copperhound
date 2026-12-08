@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 
-export const VIEWS = ["explore", "filter", "findings", "remediation", "posture", "zones", "alerts", "data", "reports", "account", "admin"] as const;
+export const VIEWS = ["explore", "filter", "findings", "identities", "remediation", "posture", "zones", "alerts", "data", "reports", "account", "admin"] as const;
 export type View = (typeof VIEWS)[number];
 
 export interface Route {

@@ -18,10 +18,10 @@ import type {
   Snapshot,
   ZoneReviewDecision,
   Zone,
-  ZoneInput, ZoneObjectsResponse, RiskAcceptance } from "../api/types";
+  ZoneInput, ZoneObjectsResponse, RiskAcceptance, IdentityFactor, IdentityList, IdentityRisk } from "../api/types";
 import { edges, nodes, type MockNode } from "./data";
 import { computeExposure, edgeId, exposureState, tier0Targets, type Removal } from "./exposure";
-import { edgeAllowed, outAdj, publicNode, resultFrom } from "./graph";
+import { edgeAllowed, outAdj, publicNode, resultFrom, shortestPath } from "./graph";
 import { parseChql, ChqlError, runChql } from "./chql";
 
 // --- shared snapshot state ------------------------------------------------------
@@ -869,4 +869,94 @@ export function complianceResponse() {
   for (const d of FINDINGS) counts[d.id] = d.detect().length;
   const active = new Set([...acceptances.keys()]);
   return { snapshot_id: state.snapshotId, ...assessMock(counts, active) };
+}
+
+// ------------------------------------------------------------ identity risk
+
+const SCORED = new Set(["User", "Computer", "AZUser", "AZServicePrincipal", "AZDevice"]);
+const FINDING_POINTS: Record<Severity, number> = { critical: 25, high: 15, medium: 8, low: 3 };
+
+function bandOf(score: number): Severity {
+  return score >= 80 ? "critical" : score >= 60 ? "high" : score >= 40 ? "medium" : "low";
+}
+
+/** Same rules as the server (`ch_analysis::identity`), with hop counts from the mock graph. */
+export function identityScores(): IdentityRisk[] {
+  const hits = new Map<NodeId, FindingDef[]>();
+  for (const def of FINDINGS) {
+    if (acceptances.has(def.id)) continue;
+    const ids = new Set<NodeId>();
+    for (const i of def.detect()) {
+      if ("node" in i) ids.add(i.node.id);
+      else {
+        ids.add(i.src.id);
+        ids.add(i.dst.id);
+      }
+    }
+    for (const id of ids) hits.set(id, [...(hits.get(id) ?? []), def]);
+  }
+  const out: IdentityRisk[] = [];
+  for (const n of nodes) {
+    if (!n.enabled || !SCORED.has(n.kind)) continue;
+    const priv: IdentityFactor[] = [];
+    if (n.tier0) priv.push({ part: "privilege", id: "tier0", label: "Tier Zero", points: 50, counted: 0 });
+    else {
+      const path = shortestPath(n.id, (id) => nodes[id]!.tier0, { exclude: new Set<string>(), allEdges: false });
+      if (path && path.length > 0) {
+        const d = path.length;
+        priv.push({ part: "privilege", id: "path", label: `Path to Tier Zero in ${d} step${d === 1 ? "" : "s"}`, points: Math.max(20, 45 - 5 * (d - 1)), counted: 0 });
+      }
+    }
+    priv.sort((a, b) => b.points - a.points);
+    if (priv[0]) priv[0].counted = priv[0].points;
+    const exp: IdentityFactor[] = (hits.get(n.id) ?? []).map((d) => ({ part: "exposure", id: d.id, label: d.title, points: FINDING_POINTS[d.severity], counted: 0, severity: d.severity }));
+    if (n.owned) exp.unshift({ part: "exposure", id: "owned", label: "Marked as owned", points: 50, counted: 0 });
+    exp.sort((a, b) => b.points - a.points);
+    let left = 50;
+    for (const e of exp) {
+      e.counted = Math.min(e.points, left);
+      left -= e.counted;
+    }
+    const privilege = priv[0]?.points ?? 0;
+    const exposure = 50 - left;
+    const score = privilege + exposure;
+    if (score === 0) continue;
+    out.push({ ...publicNode(n), score, band: bandOf(score), privilege, exposure, factors: [...priv, ...exp] });
+  }
+  return out.sort((a, b) => b.score! - a.score! || a.id - b.id);
+}
+
+export function identityList(q: { kind?: string; band?: string; q?: string; offset: number; limit: number }): IdentityList {
+  const all = identityScores();
+  const order: Severity[] = ["critical", "high", "medium", "low"];
+  const lowest = order.indexOf((q.band || "low") as Severity);
+  const needle = (q.q ?? "").toLowerCase();
+  const shown = all.filter(
+    (r) => order.indexOf(r.band!) <= lowest && (!q.kind || r.kind.toLowerCase() === q.kind.toLowerCase()) && (!needle || r.name.toLowerCase().includes(needle)),
+  );
+  const bands: SeverityCounts = { critical: 0, high: 0, medium: 0, low: 0 };
+  const kinds = new Map<string, number>();
+  for (const r of all) {
+    bands[r.band!]++;
+    kinds.set(r.kind, (kinds.get(r.kind) ?? 0) + 1);
+  }
+  return {
+    environment: null,
+    scored: all.length,
+    bands,
+    kinds: [...kinds].sort().map(([kind, count]) => ({ kind, count })),
+    total: shown.length,
+    offset: q.offset,
+    items: shown.slice(q.offset, q.offset + q.limit),
+    computed_ms: 6,
+  };
+}
+
+export function nodeRisk(id: NodeId): IdentityRisk | null {
+  const n = nodes[id];
+  if (!n) return null;
+  const all = identityScores();
+  const i = all.findIndex((r) => r.id === id);
+  if (i >= 0) return { ...all[i]!, rank: i + 1, scored: all.length };
+  return { ...publicNode(n), score: n.enabled && SCORED.has(n.kind) ? 0 : null, factors: [], scored: all.length };
 }

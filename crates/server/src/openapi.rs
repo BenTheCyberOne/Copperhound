@@ -198,6 +198,8 @@ const OPS: &[Op] = &[
     op("GET", "/api/v1/posture/diff", "Posture", "What changed between two snapshots", "posture", &["from", "to", "env"], Empty, Json),
     op("DELETE", "/api/v1/posture/{id}", "Posture", "Delete a posture snapshot", "posture", &[], Empty, Any),
     op("GET", "/api/v1/compliance", "Posture", "Hygiene score and CIS Controls v8 / NIST SP 800-53 / ANSSI control status", "compliance", &["env"], Empty, Json),
+    op("GET", "/api/v1/identities", "Findings", "Identity risk scores, highest first: privilege plus exposure from open findings (202 while findings compute)", "identity-risk-scores", &["kind", "band", "q", "env", "offset:integer", "limit:integer"], Empty, Json),
+    op("GET", "/api/v1/nodes/{id}/risk", "Findings", "One identity's risk score, rank and the factors behind it", "identity-risk-scores", &[], Empty, Json),
     op("GET", "/api/v1/tiers", "Posture", "Computers and enabled accounts per tier (Tier Zero, Tier 1 servers, Tier 2 workstations)", "tiers", &[], Empty, Json),
     op("GET", "/api/v1/pqc", "Posture", "CA keys against the NIST IR 8547 post-quantum deadlines", "posture", &[], Empty, Json),
     op("GET", "/api/v1/report", "Posture", "Assessment report (HTML, PDF, Markdown or CSV; full or executive)", "reports", &["format", "kind", "title", "plan_steps:integer", "items:integer", "download:boolean", "env"], Empty, Bytes("text/html")),

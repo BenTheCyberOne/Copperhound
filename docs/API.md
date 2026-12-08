@@ -12,7 +12,7 @@ The web UI (served from `/`) is built on this API, and scripts can use it too. P
 3. [Paths and queries](#3-paths-and-queries)
    - [Shortest paths](#shortest-paths) · [CHQL queries](#chql-queries) · [Past snapshots](#past-snapshots) · [CHQL language summary](#chql-language-summary) · [Prebuilt queries](#prebuilt-queries) · [Saved queries](#saved-custom-queries)
 4. [Risk analysis](#4-risk-analysis)
-   - [Background analysis](#background-analysis) · [Tier Zero exposure and choke points](#tier-zero-exposure-and-choke-points) · [Findings](#findings) · [Finding history](#finding-history) · [Risk acceptance](#risk-acceptance) · [Zones](#zones-privilege-zones) · [Zone review](#zone-review) · [What-if simulation](#what-if-simulation) · [Remediation planner](#remediation-planner) · [Remediation hand-off](#remediation-hand-off-commands-and-tickets) · [Posture](#posture) · [Data quality](#data-quality)
+   - [Background analysis](#background-analysis) · [Tier Zero exposure and choke points](#tier-zero-exposure-and-choke-points) · [Findings](#findings) · [Finding history](#finding-history) · [Risk acceptance](#risk-acceptance) · [Identity risk scores](#identity-risk-scores) · [Zones](#zones-privilege-zones) · [Zone review](#zone-review) · [What-if simulation](#what-if-simulation) · [Remediation planner](#remediation-planner) · [Remediation hand-off](#remediation-hand-off-commands-and-tickets) · [Posture](#posture) · [Data quality](#data-quality)
 5. [Reports, notifications, schedules and alerts](#5-reports-notifications-schedules-and-alerts)
    - [Reports](#reports) · [Notification channels](#notification-channels-admin) · [Scheduled reports](#scheduled-reports-admin) · [Change alerts](#change-alerts)
 6. [Administration](#6-administration)
@@ -238,6 +238,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET | `/findings/{id}/history` | viewer | [Finding history](#finding-history) |
 | PUT, DELETE | `/findings/{id}/acceptance` | analyst | [Risk acceptance](#risk-acceptance) |
 | GET | `/findings/accepted` | viewer | [Risk acceptance](#risk-acceptance) |
+| GET | `/identities`, `/nodes/{id}/risk` | viewer | [Identity risk scores](#identity-risk-scores) |
 | GET, POST | `/zones` | viewer, analyst | [Zones](#zones-privilege-zones) |
 | PUT, DELETE | `/zones/{id}` | analyst | [Zones](#zones-privilege-zones) |
 | PUT | `/zones/{id}/weight` | analyst | [Zones](#zones-privilege-zones) |
@@ -774,6 +775,37 @@ Accepted findings are still computed and returned by `/findings` (with `"accepte
 new-finding alerts skip them; the report lists them under "Accepted risks" instead of the findings tables,
 and its grade uses open findings. Posture snapshots keep measuring every finding. An acceptance lapses at
 `expires_at`. Stored in `<data>/accepted_risks.json`.
+
+### Identity risk scores
+
+Every enabled identity (AD users and computers, Entra users, service principals and devices) gets a
+score from 0 to 100, the sum of two parts:
+
+- **Privilege**, up to 50: the largest of Tier Zero (50), a path to Tier Zero (45 for one step, 5 fewer
+  per extra step, at least 20), administering servers (Tier 1, 25) or workstations (Tier 2, 10).
+- **Exposure**, up to 50: each open finding the identity appears in, as an object or at either end of an
+  edge, adds 25 (critical), 15 (high), 8 (medium) or 3 (low), once per finding. Accepted findings add
+  nothing. An identity marked as owned gets the full 50.
+
+Bands: critical 80+, high 60+, medium 40+, low below. Identities scoring 0 aren't listed. Scores use the
+findings of the current snapshot, so both endpoints answer `202 {"status": "computing"}` until they are
+ready, like `/findings`.
+
+- `GET /identities?kind=&band=&q=&env=&offset=&limit=` → `{"environment", "scored", "bands": {"critical",
+  "high", "medium", "low"}, "kinds": [{"kind", "count"}], "total", "offset", "items": [identity],
+  "computed_ms"}`. `band` is the lowest band shown (`high` lists critical and high); `kind` a node kind
+  (`User`, `Computer`, `AZUser`…); `q` a name substring; `env` a domain or tenant (see
+  [Environments](#environments-scope-by-domain--tenant)): only its identities are listed and counted,
+  though their scores still count paths through other environments. `limit` defaults to 100 (at most
+  1,000).
+- `GET /nodes/{id}/risk` → one identity with its `rank` (1 is the riskiest); `"score": 0` when nothing
+  applies, `null` for objects that aren't scored (groups, disabled accounts).
+
+An identity is a node (`id`, `objectid`, `name`, `kind`, `tier0`, `owned`, `enabled`) plus `score`,
+`band`, `privilege`, `exposure` and `factors`: `[{"part": "privilege"|"exposure", "id", "label",
+"points", "counted", "severity"?}]`. `id` is `tier0`, `path`, `tier1`, `tier2`, `owned` or a finding id.
+`counted` is what the factor adds to the score: only the largest privilege factor counts, and exposure
+stops at 50; the `counted` values add up to `score`.
 
 ### Zones (privilege zones)
 

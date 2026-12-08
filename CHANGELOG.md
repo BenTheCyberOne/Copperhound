@@ -22,6 +22,10 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
 
 ### Added
 
+- **Identity risk scores**: a new Identities page ranks enabled accounts and computers from 0 to 100,
+  privilege (Tier Zero, steps to Tier Zero, Tier 1 / Tier 2 admin) plus the open findings each one is in,
+  with every point listed. Also in the details panel, the report ("Riskiest identities") and the API
+  (`GET /identities`, `GET /nodes/{id}/risk`).
 - **Getting started**: with no data loaded, Explore, Findings and the other analysis views show three short
   steps (collect, upload, rebuild) instead of an error.
 - **Not checked**: Data quality lists the findings the loaded data can't support (no sessions, no AD CS, no

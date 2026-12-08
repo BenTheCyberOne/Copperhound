@@ -3227,6 +3227,101 @@
         "x-min-role": "viewer"
       }
     },
+    "/api/v1/identities": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#identity-risk-scores"
+        },
+        "operationId": "getIdentities",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "band",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "env",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Identity risk scores, highest first: privilege plus exposure from open findings (202 while findings compute)",
+        "tags": [
+          "Findings"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
     "/api/v1/ingest": {
       "post": {
         "externalDocs": {
@@ -4634,6 +4729,61 @@
           "Graph"
         ],
         "x-min-role": "analyst"
+      }
+    },
+    "/api/v1/nodes/{id}/risk": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#identity-risk-scores"
+        },
+        "operationId": "getNodesByIdRisk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "One identity's risk score, rank and the factors behind it",
+        "tags": [
+          "Findings"
+        ],
+        "x-min-role": "viewer"
       }
     },
     "/api/v1/notify/channels": {

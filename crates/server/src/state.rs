@@ -190,6 +190,8 @@ pub struct AppState {
     /// Bumped when the loaded graph's flags change, retiring every view.
     pub view_epoch: AtomicU64,
     pub view_seq: std::sync::atomic::AtomicU32,
+    /// Identity risk scores ([`crate::identity`]).
+    pub identity_cache: crate::identity::Cache,
 }
 
 /// Zone members keyed by (graph generation, zone id).
@@ -341,6 +343,7 @@ impl AppState {
             past: Default::default(),
             view_epoch: AtomicU64::new(0),
             view_seq: std::sync::atomic::AtomicU32::new(0),
+            identity_cache: Default::default(),
         });
         if let Some(dir) = latest_graph_dir(&st.graphs_dir()) {
             match Graph::open(&dir) {

@@ -14,6 +14,7 @@ pub mod crypto;
 pub mod doc;
 pub mod findings;
 pub mod frameworks;
+pub mod identity;
 pub mod network;
 pub mod pdf;
 pub mod posture;

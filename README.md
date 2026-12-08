@@ -58,13 +58,16 @@ and single sign-on (OpenID Connect, SAML 2.0): [docs/DEPLOYMENT.md](docs/DEPLOYM
 
 Computed in the background after every ingest:
 
-- **Attack-path findings** — 66 finding types across AD, ADCS, Entra ID,
+- **Attack-path findings** — 81 finding types across AD, ADCS, Entra ID,
   hybrid, OT, SCCM and SQL Server (DCSync outside Tier Zero, control of Tier Zero, rights of broad groups,
   delegation to Tier Zero, ESC escalations, NTLM relay, tenant-takeover Graph permissions,
   synced accounts holding Entra Tier Zero roles, …), each with severity,
   impact, remediation guidance and MITRE ATT&CK techniques. Every edge finding
   is **measured**: "fixing this removes N principals' paths to Tier Zero",
   computed by re-running the exposure analysis without its edges.
+- **Identity risk scores** — every enabled account and computer scored 0–100:
+  privilege (Tier Zero, steps to Tier Zero, admin rights) plus the open findings
+  it appears in, with each point explained.
 - **NTLM relay** — coercion-and-relay paths to SMB, LDAP, LDAPS and AD CS
   (ESC8 web enrollment, ESC11 RPC), modelled like BloodHound CE, plus ESC5
   (rogue CA trust), ESC7 (CA managers), ESC12 (YubiHSM CA keys, read by the agent), ESC14, ESC15 (opt-in,

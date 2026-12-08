@@ -157,6 +157,7 @@ pub fn scoped_may(method: &axum::http::Method, path: &str) -> bool {
         "/identities",
         "/detection",
         "/detection/export",
+        "/mcp",
         "/tier0",
         "/queries",
         "/saved-queries",
@@ -194,6 +195,7 @@ pub fn scoped_may(method: &axum::http::Method, path: &str) -> bool {
         "/remediation-plan",
         "/zones/membership",
         "/remediation/commands",
+        "/mcp",
     ];
     match *method {
         Method::GET => READ.contains(&p),
@@ -320,6 +322,7 @@ mod tests {
             (Method::GET, "/history/graphs", true),
             (Method::GET, "/identities", true),
             (Method::GET, "/detection/export", true),
+            (Method::POST, "/mcp", true),
             (Method::PUT, "/detection/coverage", false),
             (Method::GET, "/nodes/{id}/risk", true),
             (Method::POST, "/query/compare", true),

@@ -146,6 +146,16 @@ enum Cmd {
         #[arg(long, default_value_t = 1)]
         tier0_weight: u32,
     },
+    /// MCP server over stdin/stdout for AI assistants, relaying to a CopperHound
+    /// server's MCP endpoint (POST /api/v1/mcp) with a personal API token.
+    Mcp {
+        /// Server URL, e.g. https://copperhound.example.com
+        #[arg(long, env = "COPPERHOUND_URL")]
+        server: String,
+        /// Personal API token (create one under Account → API tokens).
+        #[arg(long, env = "COPPERHOUND_TOKEN", hide_env_values = true)]
+        token: String,
+    },
     /// Exit 0 if a local server answers /api/v1/health (for container health checks).
     Healthcheck {
         #[arg(long, env = "COPPERHOUND_LISTEN", default_value = "127.0.0.1:8080")]
@@ -450,6 +460,10 @@ fn main() -> Result<()> {
             std::fs::write(&out, bytes)?;
             eprintln!("report → {} ({} findings, {:.2}s)", out.display(), findings.len(), t.elapsed().as_secs_f64());
             Ok(())
+        }
+        Cmd::Mcp { server, token } => {
+            // stdout carries the protocol: no logging there.
+            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(ch_server::mcp::stdio_bridge(&server, &token))
         }
         Cmd::Healthcheck { listen } => {
             use std::io::{Read, Write};

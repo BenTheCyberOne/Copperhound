@@ -249,7 +249,7 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Role {
     // Read-only analysis that happens to take a request body.
     const ANALYSIS: &[&str] = &[
         "/query", "/query/{id}", "/query/compare", "/path", "/subgraph", "/nodes/resolve", "/nodes/filter", "/simulate", "/remediation-plan",
-        "/zones/membership", "/report", "/remediation/commands",
+        "/zones/membership", "/report", "/remediation/commands", "/mcp",
     ];
     if ANALYSIS.contains(&p) {
         return Role::Viewer;
@@ -260,7 +260,12 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Role {
 pub async fn require_auth(State(st): St, req: Request, next: Next) -> Response {
     let auth_header = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let signed = auth_header.starts_with(crate::hmac_auth::SCHEME);
-    let (who, mut req) = if auth_header.to_ascii_lowercase().starts_with(crate::compat::BH_SCHEME) {
+    // A tool call of the MCP endpoint, made in-process for an account already
+    // authenticated there (clients cannot set request extensions).
+    let internal = req.extensions().get::<crate::mcp::InternalCall>().map(|c| c.0.clone());
+    let (who, mut req) = if let Some(who) = internal {
+        (who, req)
+    } else if auth_header.to_ascii_lowercase().starts_with(crate::compat::BH_SCHEME) {
         match crate::compat::verify_bh_signature(&st, req).await {
             Ok(x) => x,
             Err(e) => return e.into_response(),

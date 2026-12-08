@@ -1885,3 +1885,161 @@ async fn detection_coverage_api() {
     assert_eq!((s, &v["coverage"]), (StatusCode::OK, &Value::Null));
     let _ = std::fs::remove_dir_all(&data);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_endpoint() {
+    let data = std::env::temp_dir().join(format!("ch-server-mcp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(data.join("uploads")).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    ch_synth::generate(&ch_synth::SynthConfig { users: 400, computers: 80, groups: 40, seed: 4 }, &data.join("uploads")).unwrap();
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let admin = v["token"].as_str().unwrap().to_string();
+    ingest_and_wait(&app, &admin).await;
+    wait_findings(&app, &admin).await;
+    // A viewer limited to the AD domain, calling with a personal API token.
+    let (_, envs) = call(&app, get("/api/v1/environments", &admin)).await;
+    let dom = envs.as_array().unwrap().iter().find(|e| e["name"] == "SYNTH.LOCAL").unwrap()["id"].as_str().unwrap().to_string();
+    for (u, r, e) in [("vic", "viewer", json!([dom])), ("upl", "uploader", json!([]))] {
+        let (s, v) = call(&app, json_req("POST", "/api/v1/users", Some(&admin), json!({"username": u, "password": "long-enough-pass", "role": r, "environments": e}))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let login = |u: &'static str| {
+        let app = app.clone();
+        async move {
+            let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username": u, "password": "long-enough-pass"}))).await;
+            v["token"].as_str().unwrap().to_string()
+        }
+    };
+    let session = login("vic").await;
+    let (_, v) = call(&app, json_req("POST", "/api/v1/me/tokens", Some(&session), json!({"name": "assistant"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let t = t.as_str();
+
+    let rpc = |id: u64, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let mcp = |token: String, body: Value| {
+        let app = app.clone();
+        async move { call(&app, json_req("POST", "/api/v1/mcp", Some(&token), body)).await }
+    };
+    let tool = |name: &'static str, args: Value| {
+        let t = t.to_string();
+        async move {
+            let (s, v) = mcp(t, json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": name, "arguments": args}})).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            let r = &v["result"];
+            let text = r["content"][0]["text"].as_str().unwrap().to_string();
+            (r["isError"].as_bool().unwrap(), text)
+        }
+    };
+
+    let (s, v) = mcp(t.into(), rpc(1, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["id"].as_u64(), v["result"]["protocolVersion"].as_str()), (Some(1), Some("2025-06-18")));
+    assert_eq!(v["result"]["serverInfo"]["name"], "copperhound");
+    assert!(v["result"]["capabilities"]["tools"].is_object());
+    let (s, v) = mcp(t.into(), rpc(1, "initialize", json!({"protocolVersion": "1999-01-01"}))).await;
+    assert_eq!((s, v["result"]["protocolVersion"].as_str()), (StatusCode::OK, Some(ch_server::mcp::PROTOCOL_VERSIONS[0])));
+    // Notifications get 202 and no body.
+    let resp = app.clone().oneshot(json_req("POST", "/api/v1/mcp", Some(t), json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let (_, v) = mcp(t.into(), rpc(2, "ping", json!({}))).await;
+    assert_eq!(v["result"], json!({}));
+
+    let (_, v) = mcp(t.into(), rpc(3, "tools/list", json!({}))).await;
+    let tools = v["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["graph_summary", "search_objects", "get_object", "get_edges", "shortest_path", "run_chql", "list_findings", "get_finding", "tier_zero_exposure", "identity_risk", "detection_coverage"]);
+    for x in tools {
+        assert_eq!(x["inputSchema"]["type"], "object", "{x}");
+        assert_eq!(x["annotations"]["readOnlyHint"], true);
+    }
+
+    // Tools.
+    let (err, text) = tool("graph_summary", json!({})).await;
+    assert!(!err && text.contains("\"nodes\""), "{text}");
+    let (err, text) = tool("search_objects", json!({"query": "DOMAIN ADMINS", "limit": 5})).await;
+    assert!(!err, "{text}");
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let da = found.as_array().unwrap().iter().find(|n| n["objectid"].as_str().unwrap().ends_with("-512")).unwrap_or_else(|| panic!("Domain Admins: {text}")).clone();
+    let (err, text) = tool("get_object", json!({"objectid": da["objectid"]})).await;
+    assert!(!err && text.contains("\"edge_counts\""), "{text}");
+    let (err, text) = tool("get_edges", json!({"id": da["id"], "direction": "in", "kind": "MemberOf", "limit": 3})).await;
+    assert!(!err && text.contains("MemberOf"), "{text}");
+    let (err, text) = tool("run_chql", json!({"query": "MATCH (u:User) RETURN u.name LIMIT 3"})).await;
+    assert!(!err && text.contains("\"rows\""), "{text}");
+    let (err, text) = tool("run_chql", json!({"query": "MATCH (u:User RETURN u"})).await;
+    assert!(err && text.starts_with("Error 400"), "{text}");
+    // The environment's findings compute on first use: the tool says so.
+    let (mut err, mut text) = tool("list_findings", json!({"severity": "critical"})).await;
+    for _ in 0..120 {
+        if !text.contains("still running") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        (err, text) = tool("list_findings", json!({"severity": "critical"})).await;
+    }
+    assert!(!err, "{text}");
+    let lf: Value = serde_json::from_str(&text).unwrap();
+    let fs = lf["findings"].as_array().unwrap();
+    assert!(fs.iter().all(|f| f["severity"] == "critical"));
+    if let Some(f) = fs.first() {
+        let (err, text) = tool("get_finding", json!({"id": f["id"], "limit": 2})).await;
+        assert!(!err && text.contains("\"remediation\"") && !text.contains("\"graph\""), "{}", &text[..text.len().min(300)]);
+    }
+    let (err, text) = tool("tier_zero_exposure", json!({"top": 3})).await;
+    assert!(!err && text.contains("exposed_principals"), "{text}");
+    let (err, text) = tool("identity_risk", json!({"band": "high", "limit": 3})).await;
+    assert!(!err && text.contains("\"bands\""), "{text}");
+    let (err, text) = tool("detection_coverage", json!({})).await;
+    assert!(!err && text.contains("silent_principals"), "{text}");
+    let (err, text) = tool("shortest_path", json!({"from": "nobody-at-all", "to_tier_zero": true})).await;
+    assert!(err && text.starts_with("Error 404"), "{text}");
+    // Bad arguments are tool errors the model can read.
+    let (err, text) = tool("get_edges", json!({"id": "x"})).await;
+    assert!(err && text.contains("'id'"), "{text}");
+    let (err, text) = tool("shortest_path", json!({"from": 1})).await;
+    assert!(err && text.contains("to_tier_zero"), "{text}");
+    // The account's environment limit applies: no Entra objects.
+    let (_, text) = tool("run_chql", json!({"query": "MATCH (u:AZUser) RETURN u LIMIT 5"})).await;
+    let r: Value = serde_json::from_str(&text).unwrap();
+    assert!(r["nodes"].as_array().is_none_or(|n| n.is_empty()) && r["rows"].as_array().is_none_or(|n| n.is_empty()), "{text}");
+
+    // Protocol errors.
+    let (_, v) = mcp(t.into(), json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "drop_tables", "arguments": {}}})).await;
+    assert_eq!(v["error"]["code"], -32602);
+    let (_, v) = mcp(t.into(), rpc(6, "resources/list", json!({}))).await;
+    assert_eq!(v["error"]["code"], -32601);
+    let (s, v) = mcp(t.into(), json!([rpc(7, "ping", json!({}))])).await;
+    assert_eq!((s, v["error"]["code"].as_i64()), (StatusCode::BAD_REQUEST, Some(-32600)));
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().method("POST").uri("/api/v1/mcp").header(header::AUTHORIZATION, format!("Bearer {t}")).header("content-type", "application/json").body(Body::from("{nope")).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let with = |h: &'static str, val: &'static str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/mcp")
+            .header(header::AUTHORIZATION, format!("Bearer {t}"))
+            .header("content-type", "application/json")
+            .header("host", "copperhound.example:8443")
+            .header(h, val)
+            .body(Body::from(rpc(8, "ping", json!({})).to_string()))
+            .unwrap()
+    };
+    assert_eq!(app.clone().oneshot(with("origin", "https://evil.example")).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(app.clone().oneshot(with("origin", "https://copperhound.example:8443")).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(app.clone().oneshot(with("mcp-protocol-version", "2020-01-01")).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(app.clone().oneshot(with("mcp-protocol-version", "2025-06-18")).await.unwrap().status(), StatusCode::OK);
+    let (s, _) = call(&app, get("/api/v1/mcp", t)).await;
+    assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+    let (s, _) = call(&app, json_req("POST", "/api/v1/mcp", None, rpc(1, "ping", json!({})))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let upl = login("upl").await;
+    let (s, _) = mcp(upl, rpc(1, "ping", json!({}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "upload-only accounts can't use MCP");
+    let _ = std::fs::remove_dir_all(&data);
+}

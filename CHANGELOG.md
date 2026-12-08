@@ -22,6 +22,10 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
 
 ### Added
 
+- **MCP server**: AI assistants can query CopperHound through the Model Context Protocol at `POST /api/v1/mcp`
+  (Streamable HTTP) or through `copperhound mcp`, a stdio bridge. Eleven read-only tools: search, objects and
+  edges, shortest paths, CHQL, findings, Tier Zero exposure, identity risk and detection coverage. Each runs the
+  matching REST call as the signed-in account, so roles, environment limits and the audit log apply.
 - **Detection coverage and purple-team export**: every attack edge kind now maps to the ATT&CK techniques used
   to abuse it and where that shows up (event IDs, audit logs); docs/EDGES.md gains an ATT&CK column. Upload an
   ATT&CK Navigator layer or a list of techniques your detections cover, and the new Detection page shows how

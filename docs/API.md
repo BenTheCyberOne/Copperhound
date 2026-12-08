@@ -14,7 +14,7 @@ The web UI (served from `/`) is built on this API, and scripts can use it too. P
 4. [Risk analysis](#4-risk-analysis)
    - [Background analysis](#background-analysis) · [Tier Zero exposure and choke points](#tier-zero-exposure-and-choke-points) · [Findings](#findings) · [Finding history](#finding-history) · [Risk acceptance](#risk-acceptance) · [Identity risk scores](#identity-risk-scores) · [Detection coverage](#detection-coverage) · [Zones](#zones-privilege-zones) · [Zone review](#zone-review) · [What-if simulation](#what-if-simulation) · [Remediation planner](#remediation-planner) · [Remediation hand-off](#remediation-hand-off-commands-and-tickets) · [Posture](#posture) · [Data quality](#data-quality)
 5. [Reports, notifications, schedules and alerts](#5-reports-notifications-schedules-and-alerts)
-   - [Reports](#reports) · [Notification channels](#notification-channels-admin) · [Scheduled reports](#scheduled-reports-admin) · [Change alerts](#change-alerts)
+   - [Reports](#reports) · [Notification channels](#notification-channels-admin) · [Scheduled reports](#scheduled-reports-admin) · [Change alerts](#change-alerts) · [MCP server for AI assistants](#mcp-server-for-ai-assistants)
 6. [Administration](#6-administration)
    - [Own account and API tokens](#own-account-and-api-tokens) · [Two-factor sign-in](#two-factor-sign-in-totp) · [Users](#users-admin) · [Audit log](#audit-log-admin) · [Settings and watch folder](#settings-and-watch-folder-admin) · [Retention](#retention-admin) · [Built-in LDAP collector](#built-in-ldap-collector-admin) · [Entra collector](#entra-collector-admin) · [Collector clients](#collector-clients-admin) · [Node kind styles](#node-kind-styles) · [Extension schemas](#extension-schemas) · [Network conduits](#network-conduits) · [Backup and restore](#backup-and-restore-admin) · [Database management](#database-management-admin)
 7. [Single sign-on](#7-single-sign-on)
@@ -240,6 +240,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET | `/findings/accepted` | viewer | [Risk acceptance](#risk-acceptance) |
 | GET | `/identities`, `/nodes/{id}/risk` | viewer | [Identity risk scores](#identity-risk-scores) |
 | GET | `/detection`, `/detection/export` | viewer | [Detection coverage](#detection-coverage) |
+| POST | `/mcp` | viewer | [MCP server](#mcp-server-for-ai-assistants) |
 | PUT, DELETE | `/detection/coverage` | analyst | [Detection coverage](#detection-coverage) |
 | GET, POST | `/zones` | viewer, analyst | [Zones](#zones-privilege-zones) |
 | PUT, DELETE | `/zones/{id}` | analyst | [Zones](#zones-privilege-zones) |
@@ -1288,6 +1289,47 @@ receiver's `Retry-After`); `last_error` says why.
 "skipped","latest"}`: events after `seq`, oldest first. Pass `next` as `after` on the following call; it
 advances past events filtered out by `kinds`. `skipped` counts events after `after` that rotation already
 removed.
+
+### MCP server for AI assistants
+
+`POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an AI assistant can
+look at the graph for you. It uses the Streamable HTTP transport with plain JSON responses: no event stream
+(`GET /mcp` → 405) and no sessions. Protocol versions `2025-11-25`, `2025-06-18` and `2025-03-26`; an
+`MCP-Protocol-Version` header with any other value → 400. Requests from a browser must come from the
+server's own origin (an `Origin` that doesn't match `Host` → 403). Batches aren't supported.
+
+Authenticate like any API client, preferably with a personal API token. Viewers and up may use it. Every
+tool is read-only and runs the matching REST call as the same account, so roles, environment limits and
+the audit log apply as they do for the API.
+
+| Tool | Does | REST call |
+|---|---|---|
+| `graph_summary` | object and edge counts | `GET /stats` |
+| `search_objects` | find objects by name or object id | `GET /search` |
+| `get_object` | properties and edge counts (by `id` or `objectid`) | `GET /nodes/{id}` |
+| `get_edges` | inbound or outbound edges, optionally of one kind | `GET /nodes/{id}/edges` |
+| `shortest_path` | shortest attack path to an object or to Tier Zero | `POST /path` |
+| `run_chql` | a CHQL query (30 s limit) | `POST /query` |
+| `list_findings` | open findings with severity, count and impact | `GET /findings` |
+| `get_finding` | one finding with guidance and items | `GET /findings/{id}` |
+| `tier_zero_exposure` | exposure and choke points | `GET /tier0` |
+| `identity_risk` | riskiest identities, or one object's score | `GET /identities`, `GET /nodes/{id}/risk` |
+| `detection_coverage` | silent paths and coverage per edge kind | `GET /detection` |
+
+A tool result is the REST response as JSON text (cut at 100,000 characters). Errors, bad arguments and
+"analysis still running" come back as results with `"isError": true`, so the assistant can correct itself.
+
+For assistants that only start local servers, `copperhound mcp --server https://copperhound.example.com`
+(token in `COPPERHOUND_TOKEN`) relays stdin/stdout to the endpoint. For example, in an MCP client
+configuration:
+
+```json
+{"mcpServers": {"copperhound": {"command": "copperhound", "args": ["mcp", "--server", "https://copperhound.example.com"],
+  "env": {"COPPERHOUND_TOKEN": "<personal API token>"}}}}
+```
+
+Clients that speak Streamable HTTP can use `https://copperhound.example.com/api/v1/mcp` directly with an
+`Authorization: Bearer <token>` header.
 
 ---
 

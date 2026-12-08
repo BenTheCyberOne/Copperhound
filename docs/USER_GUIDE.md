@@ -21,6 +21,7 @@ All screenshots use **fabricated data**: "Hollowbrook" (`HOLLOWBROOK.LOCAL`, ten
 - [Zones](#zones)
 - [Posture and alerts](#posture-and-alerts)
 - [Reports](#reports)
+- [Ask an AI assistant](#ask-an-ai-assistant)
 - [Administration](#administration)
 - [Roles](#roles)
 
@@ -313,6 +314,21 @@ into your SIEM, along with the audit log, add a destination under Notifications 
 
 Scheduled reports can email either one. Both are in the CLI too (`copperhound report`, `--executive` for the
 summary) and the API.
+
+## Ask an AI assistant
+
+CopperHound is also an MCP server, so an assistant such as Claude can search the
+graph, follow paths and read findings for you. Everything it can do is read-only.
+
+1. Create a personal API token under **Account → API tokens**. The assistant gets
+   your access, so a viewer account is enough.
+2. Add CopperHound to the assistant. If it supports remote MCP servers, use
+   `https://<your server>/api/v1/mcp` with the header `Authorization: Bearer <token>`.
+   Otherwise let it start `copperhound mcp --server https://<your server>`, with the
+   token in the `COPPERHOUND_TOKEN` environment variable.
+
+Then just ask: "Which users can reach Domain Admins in two steps?" or "What should
+we fix first?". The tools are listed in [API.md](API.md#mcp-server-for-ai-assistants).
 
 ## Administration
 

@@ -25,6 +25,7 @@ pub mod entracollect;
 pub mod ldapcollect;
 pub mod probe;
 pub mod costs;
+pub mod mcp;
 pub mod mfa;
 pub mod network;
 pub mod notify;
@@ -100,6 +101,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/detection", get(detection::get))
         .route("/detection/coverage", axum::routing::put(detection::put).delete(detection::delete))
         .route("/detection/export", get(detection::export))
+        .route("/mcp", post(mcp::post).get(mcp::not_allowed))
         .route("/path", post(api::path))
         .route("/tier0", get(api::tier0))
         .route("/query", post(api::query))

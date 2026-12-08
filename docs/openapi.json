@@ -3864,6 +3864,92 @@
         "x-uploader": true
       }
     },
+    "/api/v1/mcp": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#mcp-server-for-ai-assistants"
+        },
+        "operationId": "getMcp",
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Not supported (no event stream): 405",
+        "tags": [
+          "Integrations"
+        ],
+        "x-min-role": "viewer"
+      },
+      "post": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#mcp-server-for-ai-assistants"
+        },
+        "operationId": "postMcp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Model Context Protocol (Streamable HTTP, JSON-RPC 2.0): read-only tools for AI assistants",
+        "tags": [
+          "Integrations"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
     "/api/v1/me": {
       "get": {
         "externalDocs": {
@@ -10436,6 +10522,10 @@
     {
       "description": "Posture history, post-quantum readiness and reports.",
       "name": "Posture"
+    },
+    {
+      "description": "The MCP server for AI assistants.",
+      "name": "Integrations"
     },
     {
       "description": "Channels, scheduled reports and change alerts.",

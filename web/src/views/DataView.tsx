@@ -3,7 +3,7 @@ import { api, errorMessage } from "../api/client";
 import type { Job, Source, SourcesResponse, Stats, UploadInfo } from "../api/types";
 import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
-import { when } from "../util/format";
+import { collectedWhen, when } from "../util/format";
 import { ReadOnlyNote, useSession } from "../state/SessionContext";
 import { DatabaseManagement } from "./DatabaseManagement";
 import { DataQuality } from "./DataQuality";
@@ -83,7 +83,7 @@ function UploadSources({ upload, all }: { upload: UploadInfo; all: Source[] }) {
   const srcs = upload.sources ?? [];
   if (srcs.length === 0) return null;
   const warned = srcs.filter((s) => sourceWarnings(s, all).length > 0).length;
-  const dates = [...new Set(srcs.map((s) => (s.collected_at ? when(s.collected_at) : "undated")))];
+  const dates = [...new Set(srcs.map((s) => (s.collected_at ? collectedWhen(s.collected_at, s.collected_at_source) : "undated")))];
   return (
     <details className="upload-sources">
       <summary>
@@ -97,7 +97,7 @@ function UploadSources({ upload, all }: { upload: UploadInfo; all: Source[] }) {
             {s.kind && <span className="muted"> · {s.kind}</span>} ·{" "}
             {s.collected_at ? (
               <>
-                {when(s.collected_at)} <span className="muted">({collectedSourceLabel(s.collected_at_source)})</span>
+                {collectedWhen(s.collected_at, s.collected_at_source)} <span className="muted">({collectedSourceLabel(s.collected_at_source)})</span>
               </>
             ) : (
               <span className="warn-text" title="Merged as union: prefix the file name with YYYYMMDD_ or YYYYMMDDHHMMSS_ to order it.">
@@ -252,7 +252,7 @@ export function DataView() {
   };
 
   const remove = async (name: string) => {
-    if (!window.confirm(`Delete upload ${name}?`)) return;
+    if (!window.confirm(`Delete upload ${name}? The file is removed now; its objects and relationships leave the graph at the next Rebuild graph.`)) return;
     try {
       await track(api.deleteUpload(name));
       setUploads((u) => u.filter((x) => x.name !== name));

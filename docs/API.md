@@ -270,6 +270,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | PUT | `/me/password` | any | [Own account](#own-account-and-api-tokens) |
 | GET, POST | `/me/tokens` | any | [Own account](#own-account-and-api-tokens) |
 | DELETE | `/me/tokens/{id}` | any | [Own account](#own-account-and-api-tokens) |
+| GET, PUT | `/me/fixlist` | any | [Own account](#own-account-and-api-tokens) |
 | GET | `/me/mfa` | any | [Two-factor](#two-factor-sign-in-totp) |
 | POST | `/me/mfa/setup`, `/me/mfa/enable`, `/me/mfa/disable` | any | [Two-factor](#two-factor-sign-in-totp) |
 | GET, POST | `/users` | admin | [Users](#users-admin) |
@@ -389,6 +390,7 @@ Background: [DATA.md](DATA.md#importing-multiple-dumps); rules: docs/ARCHITECTUR
 | `session_window_hours` | `0` | `newest` only: also keep `HasSession` edges from collections up to N hours older than a computer's newest session data. 0–8760. |
 | `session_max_age_days` | `0` | Drop sessions last seen more than N days before the newest time in the input (collection and logon times). 0 = no limit; sessions with no known time stay. 0–3650. |
 | `esc15_unpatched_cas` | `false` | Assume enterprise CAs lack the November 2024 update (CVE-2024-49019) and draw `ADCSESC15` edges from version 1 templates with a supplied subject. The data cannot show whether a CA is patched. |
+| `password_writeback` | `false` | Entra Connect password writeback is on: draw `SyncedToADUser` edges (an Entra password reset sets the synced AD account's password). The data cannot show whether writeback is configured. |
 
 Applies to the next ingest job (`POST /ingest` or the watch folder).
 
@@ -452,7 +454,7 @@ the environment unless a title is given.
 | GET | `/nodes` | `ids=1,2,3` | `[Node]` (unknown ids omitted, max 5000) |
 | POST | `/nodes/resolve` | `{"objectids": [...]}` | `[Node]` (unknown omitted, max 5000) |
 | POST | `/subgraph` | `{"ids": [...]}` | GraphResult with those nodes and every edge (any kind) among them (max 5000 ids), plus `generation` |
-| POST | `/nodes/{id}/marks` | `{"owned":true?,"tier0":false?,"reason":"…"?}` | Node (persisted across re-ingest by objectid) |
+| POST | `/nodes/{id}/marks` | `{"owned":true?,"tier0":false?,"reason":"…"?,"confirm_builtin":true?}` | Node (persisted across re-ingest by objectid) |
 
 **NodeDetail** = Node plus
 ```json
@@ -463,14 +465,16 @@ the environment unless a title is given.
 ```
 `properties` may include `_sources` (see [node provenance](#collection-aware-merging-and-sources)).
 NodeDetail also has `tier0_reason` (one sentence: why the object is Tier Zero, such as "Member of the Tier
-Zero group DOMAIN ADMINS@CORP.LOCAL."; `null` when it isn't) and `tier0_unmarked` (an operator unmarked it).
+Zero group DOMAIN ADMINS@CORP.LOCAL."; `null` when it isn't), `tier0_unmarked` (an operator unmarked it) and
+`tier0_builtin` (built-in Tier Zero: Domain Admins, Enterprise Admins, domain controllers and the like).
 `flags` may include `tier0_derived`: Tier Zero because of other Tier Zero objects (see
 [Tier Zero](#tier-zero-exposure-and-choke-points)).
 
 Changing `tier0` with `/marks` re-derives that derived Tier Zero at once: unmarking Domain Admins also drops
 its members, the OUs holding them and the GPOs linked there, unless they are Tier Zero for another reason. The
 audit log entry names the object and the change (`DOMAIN ADMINS@CORP.LOCAL (S-1-5-…-512): tier0 true -> false
-(n derived); reason: …`); `reason` is optional (≤ 500 characters kept).
+(n derived); reason: …`); ≤ 500 characters of `reason` are kept. Removing a Tier Zero mark needs a `reason`
+(400 without one), and removing it from built-in Tier Zero also needs `"confirm_builtin": true` (409 without it).
 
 ### Search
 
@@ -780,8 +784,12 @@ Finding = {"id":"dcsync-non-tier0","title":"Non-Tier Zero principals can DCSync"
   "query":"CHQL used to detect it",
   "accepted": {…} | null, "accepted_items": 0}
 Item (kind=edges) = {"src": Node, "dst": Node, "kind": "DCSync", "key": "S-1-…|DCSync|S-1-…", "accepted": {…} | null}
-Item (kind=nodes) = {"node": Node, "key": "S-1-…", "accepted": {…} | null}
+Item (kind=nodes) = {"node": Node, "key": "S-1-…", "accepted": {…} | null,
+                     "fix"?: [{"src": Node, "dst": Node, "kind"}], "fix_edges"?: [{"src": Node, "dst": Node, "kind"}]}
 ```
+Node items of `coerce-to-tgt`, `asrep-roastable` and `kerberoastable-privileged` carry `fix`: edges for
+`POST /remediation/commands` (account settings are the pseudo kinds `NoPreAuth` and `HasSPN`, from the account to
+itself), and `fix_edges`: the real ones among them, which a simulation can remove.
 `exposure` (edge findings, and node findings measured through their edges): `principals_cut` is how many
 principals would lose every path to Tier Zero if all of the finding's edges were removed (0 when they all
 have another way in); `principals_through` how many have a path to Tier Zero that uses at least one of them;
@@ -826,7 +834,8 @@ score from 0 to 100, the sum of two parts:
   edge, adds 25 (critical), 15 (high), 8 (medium) or 3 (low), once per finding. Accepted findings add
   nothing. An identity marked as owned gets the full 50.
 
-Bands: critical 80+, high 60+, medium 40+, low below. Identities scoring 0 aren't listed. Scores use the
+Bands: critical 80+, high 60+, medium 40+, low below; Tier Zero, DCSync rights or any path to Tier Zero is at
+least medium, whatever the score. Identities scoring 0 aren't listed. Scores use the
 findings of the current snapshot, so both endpoints answer `202 {"status": "computing"}` until they are
 ready, like `/findings`.
 
@@ -890,7 +899,8 @@ edited or deleted. A custom zone's members are the node results of its CHQL **se
 - `PUT /zones/{id}/weight` `{"weight": 5}` → `{"id","weight"}`: the zone's weight in
   [cross-zone plans](#cross-zone-weighted-plans), 0-100 (default 1; 0 leaves the zone out). Works for `tier0` too.
 - `DELETE /zones/{id}` → `{}`
-- `GET /zones/{id}/members?offset=0&limit=200` → `{"total": n, "items": [Node]}` (`limit` ≤ 20000)
+- `GET /zones/{id}/members?offset=0&limit=200` → `{"total": n, "items": [Node]}` (`limit` ≤ 20000). Tier Zero
+  (`tier0`) members also carry `tier0_reason` (why, in one sentence) and `tier0_derived`
 - `GET /zones/{id}/exposure?top=25` → Tier0Report shape (see [`/tier0`](#tier-zero-exposure-and-choke-points)) for that zone
 - `POST /zones/membership` `{"ids": [1, 2]}` → `{"1": ["tier0", "z-ab12"]}` (max 20000 ids; nodes in no zone omitted)
 
@@ -947,9 +957,13 @@ first ([OT.md](OT.md#fix-cost)). Response:
 ```json
 {"baseline": n, "truncated": false, "elapsed_ms": n,
  "steps": [{"node": Node, "edges": [{"src": Node, "dst": Node, "kind": "AdminTo"}],
-            "principals_cut": n, "exposed_after": n, "cumulative_reduction_percent": p, "needs_window": false}]}
+            "principals_cut": n, "exposed_after": n, "cumulative_reduction_percent": p, "needs_window": false}],
+ "levers": [{"kind": "HasSession", "action": "Keep privileged and service accounts off hosts others administer (tiered logons)",
+             "edges": n, "principals_cut": n, "percent": p}]}
 ```
-`edges` is capped at 50 per step (`edge_count` gives the full number). Runs synchronously; may take seconds
+`edges` is capped at 50 per step (`edge_count` gives the full number). `levers` (up to 5) are the kinds of access
+whose removal everywhere cuts the most exposed principals: not single changes, but the practices that matter
+when most principals have several routes. Runs synchronously; may take seconds
 on very large graphs (honours `timeout_ms`, default 120000).
 
 #### Cross-zone (weighted) plans
@@ -1015,7 +1029,7 @@ names also resolve), up to 200 per call.
 - `GET /posture` → `[Snapshot]` oldest first, where
   `Snapshot = {"snapshot_id","created_at","nodes","edges","tier0","exposed_principals","total_principals","exposure_percent","findings":{"critical":n,"high":n,"medium":n,"low":n}, "finding_counts": {"<finding id>": n}}`
 - `GET /posture/diff?from=<snapshot_id>&to=<snapshot_id>` →
-  `{"from","to","data_drops":[{"kind","before","after"}],"findings":[{"id","title","severity","added": n,"removed": n,"added_items":[ItemLabel],"removed_items":[ItemLabel],"unmeasurable"?: "…"}]}`
+  `{"from","to","data_drops":[{"kind","domain"?,"before","after"}],"findings":[{"id","title","severity","added": n,"removed": n,"added_items":[ItemLabel],"removed_items":[ItemLabel],"unmeasurable"?: "…"}]}`
   where `ItemLabel = {"key": "...", "label": "ALICE@CORP -[AdminTo]-> WS1.CORP"}` (up to 200 per side). Only
   findings with changes are listed. Snapshots record collected objects per node kind (`kinds`); a kind that
   lost half or more of them (at least 5) is a `data_drop`, and a finding that needs it carries `unmeasurable`:
@@ -1056,15 +1070,16 @@ is known), `age_days`, `sources`, short plain-language `warnings` (coverage belo
 groups, below 90 % for ACLs, missing role assignments, memberships, owners or subscriptions, data older than
 30 days) and `warning_codes` (one per warning; `sessions`, `local_groups`, `acl`, `stale`, `az_roles`,
 `az_members`, `az_owners`, `az_subscriptions`). `advice` explains how to fix each code, and `unknown` the
-`unknown_objects` count (objects referenced but never described). `not_checked` lists the findings the data
+`unknown_objects` count (objects referenced but never described). `uncollected_domains`
+(`[{"name","objectid","tier0"}]`) lists domains only referenced (by a trust or a foreign member). `not_checked` lists the findings the data
 can't support at all, by the data they need:
 `[{"source": "sessions", "label": "Sessions", "how": "…", "findings": [{"id", "title", "severity"}]}]`. A finding
 is listed when a label, relationship kind or property its query requires is absent from the graph and the source
 that provides it wasn't collected (so absent derived edges, such as no ESC1 template, don't count); a listed
 finding can't have results. Sources: `ad`, `sessions`, `local_groups`, `adcs`, `ca_keys`, `template_keys`,
 `kerberos_enc`, `ntlm`, `entra`, `conditional_access`, `consent`, `sccm`, `mssql`, `ot`. `data_drops`
-(`[{"kind","before","after"}]`) lists node kinds whose collected objects fell by half or more between the last
-two posture snapshots (see [Posture](#posture)). Also available on the command line: `copperhound quality <graph>`.
+(`[{"kind","domain"?,"before","after"}]`) lists node kinds whose collected objects fell by half or more between
+the last two posture snapshots, overall or (`domain`) in one domain (see [Posture](#posture)). Also available on the command line: `copperhound quality <graph>`.
 
 ---
 
@@ -1081,7 +1096,8 @@ self-contained assessment report for the current snapshot.
 
 - `kind=full` (default): posture grade, exposure, findings with measured impact, posture trend, remediation plan,
   choke points and per-finding details. With custom zones, it adds exposure per zone and a
-  [cross-zone plan](#cross-zone-weighted-plans) by zone weight (HTML, PDF and Markdown). CSV has one row per finding item, with the source (`object_id`) and, for edges, the target (`target_object_id`) object ids.
+  [cross-zone plan](#cross-zone-weighted-plans) by zone weight (HTML, PDF and Markdown). CSV has one row per finding item, with the source (`object_id`) and, for edges, the target (`target_object_id`) object ids,
+  and a `status` column (`open`, or `accepted` for accepted findings and items, which are listed rather than left out).
 - `kind=executive`: one or two pages: the grade and why, exposure and critical/high findings with the change since
   the previous snapshot, new and resolved findings, the biggest risks, the first five plan steps and accepted
   risks. HTML, PDF or Markdown (`400` for CSV).
@@ -1458,7 +1474,7 @@ an ingest or a change of marks; each limited account's findings are then compute
 
 ### Settings and watch folder (admin)
 
-- `GET /settings` → `{"settings":{"watch":{"enabled","dir","mode","settle_seconds","archive","keep_archives"},"analysis":{"unified_tier0":true},"ingest":{"merge_policy":"newest","session_window_hours":0,"session_max_age_days":0,"esc15_unpatched_cas":false},"agent":{"retention_days":30,"stale_days":90}},"watch_dir_resolved","watch_status":{"last_scan","last_import","last_job","imported_files","pending":[],"last_error"}}`
+- `GET /settings` → `{"settings":{"watch":{"enabled","dir","mode","settle_seconds","archive","keep_archives"},"analysis":{"unified_tier0":true},"ingest":{"merge_policy":"newest","session_window_hours":0,"session_max_age_days":0,"esc15_unpatched_cas":false,"password_writeback":false},"agent":{"retention_days":30,"stale_days":90}},"watch_dir_resolved","watch_status":{"last_scan","last_import","last_job","imported_files","pending":[],"last_error"}}`
 - `PUT /settings` with the `settings` object. Omitted fields take their defaults.
 - `analysis.unified_tier0` (default `true`): AD and Entra ID Tier Zero form one target set and `/tier0` and
   `/path` follow edges across the hybrid boundary (`SyncedTo*`, `SeamlessSSO`, `EntraConnectCredentials`).

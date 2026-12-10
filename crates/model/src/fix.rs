@@ -57,15 +57,77 @@ fn is_guid(s: &str) -> bool {
     b.len() == 36 && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' } else { c.is_ascii_hexdigit() })
 }
 
-/// PowerShell expression yielding the AD object of `oid`.
-fn ad_object(oid: &str) -> Option<String> {
+/// Node kinds stored in the configuration partition (AD CS objects): a GUID
+/// lookup there needs `-Partition`, the default is the domain partition.
+fn in_configuration(kind: &str) -> bool {
+    matches!(kind, "CertTemplate" | "EnterpriseCA" | "RootCA" | "AIACA" | "NTAuthStore" | "IssuancePolicy")
+}
+
+/// PowerShell expression yielding the AD object of an edge end.
+fn ad_object(end: &FixEnd) -> Option<String> {
+    let oid = end.oid;
     if let Some(s) = sid(oid) {
         Some(format!("Get-ADObject -Filter \"objectSid -eq '{}'\"", s.replace('\'', "")))
     } else if is_guid(oid) {
-        Some(format!("Get-ADObject -Identity {}", q(oid)))
+        let partition = if in_configuration(end.kind) { " -Partition (Get-ADRootDSE).configurationNamingContext" } else { "" };
+        Some(format!("Get-ADObject -Identity {}{partition}", q(oid)))
     } else {
         None
     }
+}
+
+/// DNS name of the domain holding an edge end, from its name
+/// (`BOB@CORP.LOCAL`, `WS01.CORP.LOCAL`, `CORP.LOCAL`). Only DNS characters.
+fn domain_of(end: &FixEnd) -> Option<String> {
+    let n = end.name.trim();
+    let d = if end.kind == "Domain" {
+        n
+    } else if let Some((_, d)) = n.rsplit_once('@') {
+        d
+    } else if end.kind == "Computer" {
+        n.split_once('.')?.1
+    } else {
+        return None;
+    };
+    let ok = d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && d.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-');
+    ok.then(|| d.to_ascii_lowercase())
+}
+
+/// Module import, plus the domain every AD and Group Policy cmdlet of the
+/// command talks to; without it they use the signed-in user's domain and
+/// find nothing for objects of another domain. `modules`: `ActiveDirectory`
+/// or `GroupPolicy, ActiveDirectory`.
+fn header(modules: &str, server: Option<&str>) -> String {
+    match server {
+        Some(d) => format!(
+            "Import-Module {modules}\n# Every AD and Group Policy cmdlet below talks to {d}.\n$PSDefaultParameterValues = @{{ '*-AD*:Server' = {s}; '*-GP*:Server' = {s} }}",
+            s = q(d)
+        ),
+        None => format!("Import-Module {modules}"),
+    }
+}
+
+/// `$path` for `Get-Acl`/`Set-Acl` on `$target`. The `AD:` drive is bound to
+/// the signed-in user's domain, so another domain gets its own drive.
+fn acl_path(server: Option<&str>) -> String {
+    match server {
+        Some(d) => format!(
+            "$drive = 'New-PSDrive -Name CHAD -PSProvider ActiveDirectory -Root ''//RootDSE/'' -Server {qq} | Out-Null; '
+$null = New-PSDrive -Name CHAD -PSProvider ActiveDirectory -Root '//RootDSE/' -Server {q}
+$path = \"CHAD:$($target.DistinguishedName)\"",
+            q = q(d),
+            qq = q(d).replace('\'', "''"),
+        ),
+        None => "$drive = ''\n$path = \"AD:$($target.DistinguishedName)\"".to_string(),
+    }
+}
+
+/// Account names that suggest a directory sync account (Entra Connect's
+/// `MSOL_…`, or a service account named for syncing), whose replication
+/// rights are usually needed.
+fn looks_like_sync_account(name: &str) -> bool {
+    let n = name.split('@').next().unwrap_or(name).to_ascii_uppercase();
+    n.starts_with("MSOL_") || n.starts_with("AAD_") || n.contains("SYNC")
 }
 
 /// DNS host name of a computer node (`WS01.CORP.LOCAL`).
@@ -73,13 +135,14 @@ fn host(c: &FixEnd) -> String {
     c.name.to_string()
 }
 
-const HEADER_AD: &str = "Import-Module ActiveDirectory";
-
 /// Save the object's current security descriptor (SDDL) before `Set-Acl`, so
-/// the change can be undone. Expects `$target` (an AD object) and `$acl`.
+/// the change can be undone. Expects `$target` (an AD object), `$path` and
+/// `$drive` (from [`acl_path`]), and `$acl`. The undo line is single-quoted text filled in with `-f`, so it
+/// prints `$a` as written and both paths quoted, ready to paste.
 const BACKUP_ACL: &str = "$backup = Join-Path $env:TEMP ('copperhound-acl-{0}-{1}.sddl' -f $target.ObjectGUID, (Get-Date -Format 'yyyyMMddHHmmss'))
 $acl.Sddl | Set-Content -Path $backup -Encoding ascii
-\"Previous ACL saved to $backup (undo: $a = Get-Acl $path; $a.SetSecurityDescriptorSddlForm((Get-Content $backup)); Set-Acl $path $a)\"";
+\"Previous ACL saved to $backup\"
+'To undo: {2}$a = Get-Acl -Path ''{0}''; $a.SetSecurityDescriptorSddlForm((Get-Content -Path ''{1}'')); Set-Acl -Path ''{0}'' -AclObject $a' -f ($path -replace \"'\", \"''\"), ($backup -replace \"'\", \"''\"), $drive";
 
 /// Run each command in its own script block, stopping at the first error, so
 /// variables of one command never leak into the next when several are pasted
@@ -99,7 +162,9 @@ const DN_DOMAIN: &str = "(($target.DistinguishedName -split ',' | Where-Object {
 /// counts); empty means any.
 fn ace_removal(src: &FixEnd, dst: &FixEnd, what: &str, rights: &str, exact: bool, types: &[&str]) -> Option<String> {
     let s = sid(src.oid)?;
-    let obj = ad_object(dst.oid)?;
+    let obj = ad_object(dst)?;
+    let server = domain_of(dst);
+    let (hdr, path) = (header("ActiveDirectory", server.as_deref()), acl_path(server.as_deref()));
     let rights_test = if exact {
         "(($_.ActiveDirectoryRights -band $r) -eq $r)".to_string()
     } else {
@@ -112,10 +177,10 @@ fn ace_removal(src: &FixEnd, dst: &FixEnd, what: &str, rights: &str, exact: bool
         format!(" -and (@({}) -contains $_.ObjectType.ToString())", list.join(", "))
     };
     Some(format!(
-        "{HEADER_AD}
+        "{hdr}
 # Remove {what} granted to {src_name} on {dst_name}
 $target = {obj}
-$path = \"AD:$($target.DistinguishedName)\"
+{path}
 $acl = Get-Acl -Path $path
 $r = [System.DirectoryServices.ActiveDirectoryRights]{rights}
 function Get-AceSid($ref) {{ try {{ $ref.Translate([System.Security.Principal.SecurityIdentifier]).Value }} catch {{ $ref.Value }} }}
@@ -141,17 +206,18 @@ Set-Acl -Path $path -AclObject $acl
 fn gpo_permission(src: &FixEnd, dst: &FixEnd) -> Option<String> {
     let s = sid(src.oid)?;
     // The node id is the groupPolicyContainer's objectGUID; the GPO id is its cn.
-    let gpo = ad_object(dst.oid)?;
+    let gpo = ad_object(dst)?;
     let target_type = match src.kind {
         "User" => "User",
         "Computer" => "Computer",
         "Group" => "Group",
         _ => return None,
     };
-    let domain = dst.name.rsplit_once('@').map(|(_, d)| d).filter(|d| d.contains('.'));
-    let domain_arg = domain.map(|d| format!(" -DomainName {}", q(d))).unwrap_or_default();
+    let domain = domain_of(dst);
+    let domain_arg = domain.as_deref().map(|d| format!(" -DomainName {}", q(d))).unwrap_or_default();
+    let hdr = header("GroupPolicy, ActiveDirectory", domain.as_deref());
     Some(format!(
-        "Import-Module GroupPolicy, ActiveDirectory
+        "{hdr}
 # Remove the GPO permissions of {src_name} on {dst_name} (AD object and SYSVOL folder together)
 $gpo = {gpo} -Properties cn
 $guid = $gpo.cn.Trim('{{}}')
@@ -225,8 +291,14 @@ const GET_CHANGES_ALL: &str = "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2";
 const GET_CHANGES_FILTERED: &str = "89e95b76-444d-4c62-991a-0facbeda640c";
 const CERT_ENROLL: &str = "0e10c968-78fb-11d2-90d4-00c04f79dc55";
 
+/// Pseudo edge kinds for node findings whose fix is an account setting, not
+/// a relationship: `src` and `dst` are the same account.
+pub const FIX_NO_PREAUTH: &str = "NoPreAuth";
+pub const FIX_SPN: &str = "HasSPN";
+
 /// Suggested PowerShell that removes the edge `src -[kind]-> dst`, or `None`
-/// when there is no single scripted fix.
+/// when there is no single scripted fix. Also takes the pseudo kinds
+/// [`FIX_NO_PREAUTH`] and [`FIX_SPN`].
 pub fn fix_command(kind: &str, src: FixEnd, dst: FixEnd) -> Option<String> {
     command(kind, src, dst).map(scoped)
 }
@@ -238,11 +310,19 @@ fn command(kind: &str, src: FixEnd, dst: FixEnd) -> Option<String> {
     let (sn, dn) = (clean(src.name), clean(dst.name));
     let (src, dst) = (FixEnd { name: &sn, ..src }, FixEnd { name: &dn, ..dst });
     let (src, dst) = (&src, &dst);
+    // The domain of the object the command changes.
+    let server = match kind {
+        "AllowedToDelegate" | "HasSIDHistory" | "CoerceToTGT" | FIX_NO_PREAUTH | FIX_SPN => domain_of(src),
+        _ => domain_of(dst),
+    };
+    let hdr = header("ActiveDirectory", server.as_deref());
+    let hdr_gp = header("GroupPolicy, ActiveDirectory", server.as_deref());
+    let path = acl_path(server.as_deref());
     match kind {
         "MemberOf" if dst.kind == "Group" => {
             let (s, d) = (sid(src.oid)?, sid(dst.oid)?);
             Some(format!(
-                "{HEADER_AD}
+                "{hdr}
 # Remove {} from {}
 Remove-ADGroupMember -Identity {} -Members {} -Confirm:$false
 # A primary group membership cannot be removed this way: change the member's primaryGroupID first.",
@@ -267,10 +347,10 @@ query user /server:{}
             q(&host(src))
         )),
         "AllowedToDelegate" => {
-            let obj = ad_object(src.oid)?;
+            let obj = ad_object(src)?;
             let short = dst.name.split('.').next().unwrap_or(dst.name);
             Some(format!(
-                "{HEADER_AD}
+                "{hdr}
 # Remove constrained delegation from {} to services on {}
 $o = {obj} -Properties 'msDS-AllowedToDelegateTo'
 $spns = @($o.'msDS-AllowedToDelegateTo' | Where-Object {{ $_ -match ('/' + [regex]::Escape({}) + '([.:/]|$)') }})
@@ -281,10 +361,49 @@ if ($spns.Count) {{ Set-ADObject -Identity $o.DistinguishedName -Remove @{{'msDS
                 q(short)
             ))
         }
+        "CoerceToTGT" if matches!(src.kind, "User" | "Computer") => {
+            let obj = ad_object(src)?;
+            Some(format!(
+                "{hdr}
+# Stop trusting {} for unconstrained delegation (it can capture the TGT of anyone who connects, {} included)
+$o = {obj} -Properties userAccountControl
+Set-ADAccountControl -Identity $o.DistinguishedName -TrustedForDelegation $false
+# A service that needs delegation should get constrained (or resource-based) delegation to the services it calls instead.",
+                src.name, dst.name
+            ))
+        }
+        FIX_NO_PREAUTH if src.kind == "User" && src.oid == dst.oid => {
+            let obj = ad_object(src)?;
+            Some(format!(
+                "{hdr}
+# Require Kerberos pre-authentication for {}
+$o = {obj}
+Set-ADAccountControl -Identity $o.DistinguishedName -DoesNotRequirePreAuth $false
+# Then change its password: an AS-REP may already have been captured.",
+                src.name
+            ))
+        }
+        FIX_SPN if src.kind == "User" && src.oid == dst.oid => {
+            let obj = ad_object(src)?;
+            Some(format!(
+                "{hdr}
+# {} has service principal names, so anyone can request a ticket for it and crack its password offline.
+$o = {obj} -Properties servicePrincipalName, pwdLastSet
+'Service principal names:'
+$o.servicePrincipalName
+'Password last set: ' + [DateTime]::FromFileTime($o.pwdLastSet)
+# Pick one, then run it:
+# 1. The service is gone: remove the names.
+#    Set-ADUser -Identity $o.DistinguishedName -ServicePrincipalNames @{{Remove = [string[]]$o.servicePrincipalName}}
+# 2. The service is in use: move it to a group managed service account (gMSA), or set a random password of 30+ characters
+#    and take the account out of privileged groups.",
+                src.name
+            ))
+        }
         "AllowedToAct" => {
             let (s, d) = (sid(src.oid)?, sid(dst.oid)?);
             Some(format!(
-                "{HEADER_AD}
+                "{hdr}
 # Remove {} from resource-based constrained delegation on {}
 $c = Get-ADComputer -Identity {} -Properties PrincipalsAllowedToDelegateToAccount
 $keep = @($c.PrincipalsAllowedToDelegateToAccount | Where-Object {{ (Get-ADObject -Identity $_ -Properties objectSid).objectSid.Value -ne {} }})
@@ -296,10 +415,10 @@ if ($keep.Count) {{ Set-ADComputer -Identity $c -PrincipalsAllowedToDelegateToAc
             ))
         }
         "HasSIDHistory" => {
-            let obj = ad_object(src.oid)?;
+            let obj = ad_object(src)?;
             let d = sid(dst.oid)?;
             Some(format!(
-                "{HEADER_AD}
+                "{hdr}
 # Remove the SID history entry of {} from {}
 $o = {obj}
 Set-ADObject -Identity $o.DistinguishedName -Remove @{{sIDHistory = {}}}",
@@ -311,7 +430,7 @@ Set-ADObject -Identity $o.DistinguishedName -Remove @{{sIDHistory = {}}}",
         "ReadGMSAPassword" => {
             let (s, d) = (sid(src.oid)?, sid(dst.oid)?);
             Some(format!(
-                "{HEADER_AD}
+                "{hdr}
 # Stop {} from retrieving the managed password of {}
 $sa = Get-ADServiceAccount -Identity {} -Properties PrincipalsAllowedToRetrieveManagedPassword
 $keep = @($sa.PrincipalsAllowedToRetrieveManagedPassword | Where-Object {{ (Get-ADObject -Identity $_ -Properties objectSid).objectSid.Value -ne {} }})
@@ -334,10 +453,10 @@ Set-ADServiceAccount -Identity $sa -PrincipalsAllowedToRetrieveManagedPassword $
             ))
         }
         "GPLink" => {
-            let gpo = ad_object(src.oid)?;
-            let target = ad_object(dst.oid)?;
+            let gpo = ad_object(src)?;
+            let target = ad_object(dst)?;
             Some(format!(
-                "Import-Module GroupPolicy, ActiveDirectory
+                "{hdr_gp}
 # Unlink GPO {} from {}
 $gpo = {gpo} -Properties cn
 $target = {target}
@@ -346,12 +465,12 @@ Remove-GPLink -Guid $gpo.cn.Trim('{{}}') -Target $target.DistinguishedName",
             ))
         }
         "Owns" => {
-            let obj = ad_object(dst.oid)?;
+            let obj = ad_object(dst)?;
             Some(format!(
-                "{HEADER_AD}
+                "{hdr}
 # {} owns {}: hand ownership to Domain Admins of the object's domain
 $target = {obj}
-$path = \"AD:$($target.DistinguishedName)\"
+{path}
 $acl = Get-Acl -Path $path
 $da = [System.Security.Principal.SecurityIdentifier]((Get-ADDomain -Identity {DN_DOMAIN}).DomainSID.Value + '-512')
 $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
@@ -388,28 +507,50 @@ Set-Acl -Path $path -AclObject $acl",
         "GetChanges" => ace_removal(src, dst, "Replicating Directory Changes", "ExtendedRight", false, &[GET_CHANGES]),
         "GetChangesAll" => ace_removal(src, dst, "Replicating Directory Changes All", "ExtendedRight", false, &[GET_CHANGES_ALL]),
         "GetChangesInFilteredSet" => ace_removal(src, dst, "Replicating Directory Changes In Filtered Set", "ExtendedRight", false, &[GET_CHANGES_FILTERED]),
-        "DCSync" => ace_removal(src, dst, "directory replication rights (DCSync)", "ExtendedRight", false, &[GET_CHANGES, GET_CHANGES_ALL]),
+        "DCSync" => {
+            let cmd = ace_removal(src, dst, "directory replication rights (DCSync)", "ExtendedRight", false, &[GET_CHANGES, GET_CHANGES_ALL])?;
+            Some(if looks_like_sync_account(src.name) {
+                format!(
+                    "# WARNING: {} looks like a directory sync account (Entra Connect / AAD Connect or another sync tool).
+# It may need these rights: removing them breaks password hash sync and sign-in for synced users.
+# Confirm what uses the account first; if it is Entra Connect, protect the account and its server as Tier Zero instead.
+{cmd}",
+                    src.name
+                )
+            } else {
+                cmd
+            })
+        }
         "Enroll" if dst.kind == "CertTemplate" => ace_removal(src, dst, "the Enroll right", "ExtendedRight", false, &[CERT_ENROLL]),
 
         // ------------------------------------------------------------ trusts
         // Attack direction: src is the trusted domain, dst the trusting one.
-        "SpoofSIDHistory" if dst.kind == "Domain" && src.kind == "Domain" => Some(format!(
-            "# {trusting} trusts {trusted} without SID filtering. On a DC of {trusting}, run the line for the trust's type
-# (Get-ADTrust -Identity {q_trusted} shows it: ForestTransitive = forest trust):
-# Forest trust:
-#   netdom trust {trusting} /domain:{trusted} /enablesidhistory:no
-# External trust:
-#   netdom trust {trusting} /domain:{trusted} /quarantine:yes",
-            trusting = dst.name,
-            trusted = src.name,
-            q_trusted = q(src.name),
-        )),
-        "AbuseTGTDelegation" if dst.kind == "Domain" && src.kind == "Domain" => Some(format!(
-            "# {trusting} trusts {trusted} with TGT delegation. On a DC of {trusting}:
-netdom trust {trusting} /domain:{trusted} /EnableTGTDelegation:No",
-            trusting = dst.name,
-            trusted = src.name,
-        )),
+        // Domain names go on the netdom command line unquoted: only validated
+        // DNS names (domain_of) are used.
+        "SpoofSIDHistory" if dst.kind == "Domain" && src.kind == "Domain" => {
+            let (trusting, trusted) = (domain_of(dst)?, domain_of(src)?);
+            Some(format!(
+                "{hdr}
+# {trusting} trusts {trusted} without SID filtering. Run on a DC of {trusting}, as a Domain Admin of it.
+# The trust's type decides the fix; the script reads it.
+$t = Get-ADTrust -Identity {q_trusted}
+if ($t.ForestTransitive) {{
+  # Forest trust: stop accepting SID history from the other forest.
+  netdom trust {trusting} /domain:{trusted} /enablesidhistory:no
+}} else {{
+  # External trust: turn SID filtering (quarantine) back on.
+  netdom trust {trusting} /domain:{trusted} /quarantine:yes
+}}",
+                q_trusted = q(&trusted),
+            ))
+        }
+        "AbuseTGTDelegation" if dst.kind == "Domain" && src.kind == "Domain" => {
+            let (trusting, trusted) = (domain_of(dst)?, domain_of(src)?);
+            Some(format!(
+                "# {trusting} trusts {trusted} with TGT delegation. On a DC of {trusting}:
+netdom trust {trusting} /domain:{trusted} /EnableTGTDelegation:No"
+            ))
+        }
 
         // ---------------------------------------------------------- Entra ID
         "AZMemberOf" if is_guid(dst.oid) && is_guid(src.oid) => Some(format!(
@@ -555,7 +696,7 @@ mod tests {
         let gpo = end("6A1B2C3D-0000-0000-0000-0000000000C1", "DEFAULT DOMAIN POLICY@CORP.LOCAL", "GPO");
         for k in ["GenericAll", "GenericWrite", "WriteDacl", "WriteOwner"] {
             let c = fix_command(k, u, gpo).unwrap();
-            assert!(c.contains("Set-GPPermission -Guid $guid -DomainName 'CORP.LOCAL' -TargetName $who -TargetType User -PermissionLevel None -Replace"), "{k}: {c}");
+            assert!(c.contains("Set-GPPermission -Guid $guid -DomainName 'corp.local' -TargetName $who -TargetType User -PermissionLevel None -Replace"), "{k}: {c}");
             assert!(!c.contains("Set-Acl"), "{k}: {c}");
         }
         // gMSA: never empties the list, and warns when the reader is a host.
@@ -564,6 +705,64 @@ mod tests {
         let r = fix_command("ReadGMSAPassword", ws, gmsa).unwrap();
         assert!(r.contains("if ($keep.Count -eq 0)") && r.contains("WS01.CORP.LOCAL is a computer"), "{r}");
         assert!(!fix_command("ReadGMSAPassword", u, gmsa).unwrap().contains("is a computer"));
+    }
+
+    #[test]
+    fn domain_partition_and_undo() {
+        let u = end("S-1-5-21-1-2-3-1105", "BOB@CORP.LOCAL", "User");
+        let g = end("S-1-5-21-9-9-9-512", "DOMAIN ADMINS@CHILD.CORP.LOCAL", "Group");
+        // Every AD cmdlet goes to the changed object's domain, ACLs through a drive bound to it.
+        let ga = fix_command("GenericAll", u, g).unwrap();
+        assert!(ga.contains("$PSDefaultParameterValues = @{ '*-AD*:Server' = 'child.corp.local'; '*-GP*:Server' = 'child.corp.local' }"), "{ga}");
+        assert!(ga.contains("-Server 'child.corp.local'\n$path = \"CHAD:$($target.DistinguishedName)\""), "{ga}");
+        // The undo hint is single-quoted text: `$a` is printed, not expanded.
+        assert!(ga.contains("'To undo: {2}$a = Get-Acl -Path ''{0}''"), "{ga}");
+        assert!(!ga.contains("(undo: $a"), "{ga}");
+        let m = fix_command("MemberOf", u, g).unwrap();
+        assert!(m.contains("'*-AD*:Server' = 'child.corp.local'"), "{m}");
+        // Delegation and SID history change the source object.
+        let c = end("S-1-5-21-1-2-3-1201", "WS01.CORP.LOCAL", "Computer");
+        let d = fix_command("AllowedToDelegate", c, end("S-1-5-21-9-9-9-1000", "DC01.CHILD.CORP.LOCAL", "Computer")).unwrap();
+        assert!(d.contains("'*-AD*:Server' = 'corp.local'"), "{d}");
+        // AD CS objects live in the configuration partition.
+        let t = fix_command("Enroll", u, end("6A1B2C3D-0000-0000-0000-00000000000B", "USERTEMPLATE@CORP.LOCAL", "CertTemplate")).unwrap();
+        assert!(t.contains("Get-ADObject -Identity '6A1B2C3D-0000-0000-0000-00000000000B' -Partition (Get-ADRootDSE).configurationNamingContext"), "{t}");
+        let ou = end("6A1B2C3D-0000-0000-0000-00000000000A", "SERVERS@CORP.LOCAL", "OU");
+        assert!(!fix_command("WriteDacl", u, ou).unwrap().contains("-Partition"));
+        // No usable domain name: no server line, the default AD: drive.
+        let bare = end("S-1-5-21-1-2-3-1106", "NODOMAIN", "User");
+        let n = fix_command("GenericAll", u, bare).unwrap();
+        assert!(!n.contains("PSDefaultParameterValues") && n.contains("$path = \"AD:$("), "{n}");
+        assert_eq!(domain_of(&end("x", "A@EVIL.LOCAL; calc", "User")), None);
+    }
+
+    #[test]
+    fn node_finding_fixes() {
+        let u = end("S-1-5-21-1-2-3-1105", "BOB@CORP.LOCAL", "User");
+        let c = end("S-1-5-21-1-2-3-1201", "WS01.CORP.LOCAL", "Computer");
+        let dom = end("S-1-5-21-1-2-3", "CORP.LOCAL", "Domain");
+        let t = fix_command("CoerceToTGT", c, dom).unwrap();
+        assert!(t.contains("Set-ADAccountControl -Identity $o.DistinguishedName -TrustedForDelegation $false") && t.contains("'*-AD*:Server' = 'corp.local'"), "{t}");
+        let p = fix_command(FIX_NO_PREAUTH, u, u).unwrap();
+        assert!(p.contains("-DoesNotRequirePreAuth $false"), "{p}");
+        let s = fix_command(FIX_SPN, u, u).unwrap();
+        assert!(s.contains("$o.servicePrincipalName") && !s.lines().any(|l| l.starts_with("Set-ADUser")), "SPN removal stays a choice: {s}");
+        // Pseudo kinds need the same account on both ends.
+        assert!(fix_command(FIX_NO_PREAUTH, u, end("S-1-5-21-1-2-3-1106", "EVE@CORP.LOCAL", "User")).is_none());
+    }
+
+    #[test]
+    fn trusts_and_sync_accounts() {
+        let corp = end("S-1-5-21-1-2-3", "CORP.LOCAL", "Domain");
+        let partner = end("S-1-5-21-4-5-6", "PARTNER.LOCAL", "Domain");
+        let s = fix_command("SpoofSIDHistory", partner, corp).unwrap();
+        assert!(s.contains("$t = Get-ADTrust -Identity 'partner.local'") && s.contains("if ($t.ForestTransitive)"), "{s}");
+        assert!(s.contains("\n  netdom trust corp.local /domain:partner.local /enablesidhistory:no") && s.contains("\n  netdom trust corp.local /domain:partner.local /quarantine:yes"), "{s}");
+        assert!(fix_command("SpoofSIDHistory", end("S-1-5-21-4-5-6", "X & calc", "Domain"), corp).is_none());
+        let sync = end("S-1-5-21-1-2-3-1110", "SVC_SYNC@CORP.LOCAL", "User");
+        assert!(fix_command("DCSync", sync, corp).unwrap().contains("# WARNING: SVC_SYNC@CORP.LOCAL looks like a directory sync account"));
+        let bob = end("S-1-5-21-1-2-3-1105", "BOB@CORP.LOCAL", "User");
+        assert!(!fix_command("DCSync", bob, corp).unwrap().contains("WARNING"));
     }
 
     #[test]

@@ -32,7 +32,11 @@ export function useNodeActions(node: Node | null, opts: { includeRemove: boolean
       label: "Path to Tier Zero",
       title: "Shortest path from this object to any Tier Zero object",
       separatorBefore: true,
-      run: () => requestPath({ from: node, mode: "hops" }),
+      run: () => {
+        requestPath({ from: node, mode: "hops" });
+        // On a phone the drawer covers the screen: close it so the result shows.
+        if (window.matchMedia("(max-width: 700px)").matches) select(null);
+      },
     },
     {
       id: "from",

@@ -172,6 +172,11 @@ function stats(): Stats {
   };
 }
 
+/** Built-in Tier Zero by object id (Domain Admins, Enterprise Admins, domain controllers, ...). */
+function builtinTier0(oid: string): boolean {
+  return /-(512|516|518|519|498|520|526|527)$/.test(oid) || /S-1-5-(9|32-544|32-548|32-549|32-551)$/.test(oid);
+}
+
 function detail(n: MockNode): NodeDetail {
   const countKinds = (es: Edge[]) =>
     es.reduce<Record<string, number>>((acc, x) => ((acc[x.kind] = (acc[x.kind] ?? 0) + 1), acc), {});
@@ -184,6 +189,7 @@ function detail(n: MockNode): NodeDetail {
     ...publicNode(n),
     properties: srcs ? { ...n.properties, _sources: srcs } : n.properties,
     flags,
+    tier0_builtin: builtinTier0(n.objectid),
     in_degree: inAdj[n.id]!.length,
     out_degree: outAdj[n.id]!.length,
     edge_counts: { out: countKinds(outAdj[n.id]!), in: countKinds(inAdj[n.id]!) },
@@ -1185,6 +1191,10 @@ function routeData(req: ApiRequest, who: Principal): ApiResponse {
     const n = getNode(Number(m[1]));
     if (!n) return fail(404, "node not found");
     const marks = (body ?? {}) as MarksRequest;
+    if (marks.tier0 === false && n.tier0) {
+      if (!marks.reason?.trim()) return fail(400, "a reason is required to remove a Tier Zero mark");
+      if (builtinTier0(n.objectid) && !marks.confirm_builtin) return fail(409, `${n.name} is built-in Tier Zero. Set confirm_builtin to unmark it anyway.`);
+    }
     if (typeof marks.owned === "boolean") n.owned = marks.owned;
     if (typeof marks.tier0 === "boolean") n.tier0 = marks.tier0;
     return ok(publicNode(n));

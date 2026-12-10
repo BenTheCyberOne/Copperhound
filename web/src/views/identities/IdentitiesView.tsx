@@ -165,7 +165,8 @@ export function IdentitiesView() {
               <strong>Privilege</strong> (up to 50) is the largest of: Tier Zero 50, a path to Tier Zero 45 (5 less per
               extra step, at least 20), admin on Tier 1 (servers) 25, admin on Tier 2 (workstations) 10.{" "}
               <strong>Exposure</strong> (up to 50) adds 25, 15, 8 or 3 for each open critical, high, medium or low
-              finding the identity is in. Accepted findings don't count. Bands: critical 80+, high 60+, medium 40+.
+              finding the identity is in. Accepted findings don't count. Bands: critical 80+, high 60+, medium 40+; any path
+              to Tier Zero is at least medium.
             </p>
           </details>
 

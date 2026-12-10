@@ -232,7 +232,7 @@ async fn environment_scoped_accounts() {
     let (_, hits) = call(&app, "GET", &format!("/api/v1/search?q={synth_user}"), a, Value::Null).await;
     let full_id = hits[0]["id"].as_u64().unwrap();
     let was = hits[0]["tier0"].as_bool().unwrap();
-    let (s, _) = call(&app, "POST", &format!("/api/v1/nodes/{full_id}/marks"), a, json!({"tier0": !was})).await;
+    let (s, _) = call(&app, "POST", &format!("/api/v1/nodes/{full_id}/marks"), a, json!({"tier0": !was, "reason": "test"})).await;
     assert_eq!(s, StatusCode::OK);
     let (_, after) = call(&app, "GET", "/api/v1/stats", v, Value::Null).await;
     assert_eq!(after["tier0"].as_u64().unwrap(), if was { before - 1 } else { before + 1 });

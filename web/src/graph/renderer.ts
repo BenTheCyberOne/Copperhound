@@ -213,15 +213,20 @@ function baseSize(attrs: NodeAttrs, graph: CanvasGraph, key: string, mode: Setti
   return Math.min(22, 4 + boost + 2.2 * Math.sqrt(graph.degree(key)));
 }
 
+/** Up to this many nodes, "auto" labels do not depend on the zoom: zooming out to
+ * fit (beside an open legend, a drawer) must not hide them. Sigma's label grid
+ * still keeps them from overlapping. */
+export const AUTO_LABEL_ALL_MAX = 300;
+
 /** Settings that depend on the appearance options rather than on individual items. */
-export function sigmaSettingsFor(view: ViewState, edgeCount: number): Partial<SigmaSettings<NodeAttrs, EdgeAttrs>> {
+export function sigmaSettingsFor(view: ViewState, edgeCount: number, nodeCount: number): Partial<SigmaSettings<NodeAttrs, EdgeAttrs>> {
   const { settings, colors } = view;
   return {
     labelColor: { color: colors.text },
     edgeLabelColor: { color: colors.textMuted },
     renderLabels: settings.labelMode !== "hover" && settings.labelMode !== "off",
     renderEdgeLabels: edgeLabelsShown(settings.edgeLabels, edgeCount),
-    labelRenderedSizeThreshold: settings.labelMode === "auto" ? 6 : 0,
+    labelRenderedSizeThreshold: settings.labelMode === "auto" && nodeCount > AUTO_LABEL_ALL_MAX ? 6 : 0,
   };
 }
 
@@ -248,7 +253,7 @@ export function createRenderer(
     minCameraRatio: 0.02,
     maxCameraRatio: 20,
     defaultDrawNodeHover: hoverRenderer(view),
-    ...sigmaSettingsFor(view.current, graph.size),
+    ...sigmaSettingsFor(view.current, graph.size, graph.order),
     nodeReducer: (key, attrs) => {
       const { colors, selected, hoveredNode, settings } = view.current;
       const n = attrs.node;

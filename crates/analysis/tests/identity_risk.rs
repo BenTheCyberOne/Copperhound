@@ -89,3 +89,27 @@ fn scores() {
     assert_eq!((bob.score, bob.band), (45, Band::Medium));
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_long_path_to_tier_zero_is_never_low() {
+    // U1 -> U2 -> ... -> U6 -> Domain Admins: U1 is six steps away (20 points, a "low" score).
+    let d = std::env::temp_dir().join(format!("ch-identity-chain-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    write(&d, "domains.json", "domains", json!([{"ObjectIdentifier": D, "Properties": {"name": "RISK.LOCAL"}, "Aces": []}]));
+    let user = |rid: u32| {
+        let aces = if rid > 1201 { json!([ace(rid - 1, "GenericAll")]) } else { json!([]) };
+        json!({"ObjectIdentifier": sid(rid), "Aces": aces, "Properties": {"name": format!("U{}@RISK.LOCAL", rid - 1200), "enabled": true, "domainsid": D}})
+    };
+    write(&d, "users.json", "users", json!((1201..=1206).map(user).collect::<Vec<_>>()));
+    write(&d, "groups.json", "groups", json!([{"ObjectIdentifier": sid(512), "Properties": {"name": "DOMAIN ADMINS@RISK.LOCAL", "domainsid": D},
+        "Members": [], "Aces": [ace(1206, "GenericAll")]}]));
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    let g = &b.graph;
+    let tier0 = g.nodes_with_flag(flags::TIER0);
+    let findings = evaluate(g, &tier0, &Cancel::new(None), &|_, _| {});
+    let s = score_all(g, &EdgeFilter::traversable(g), &findings, &|_| false);
+    let u1 = s.iter().find(|r| g.name(r.node) == "U1@RISK.LOCAL").expect("scored");
+    assert_eq!((u1.score, u1.band), (20, Band::Medium), "{u1:?}");
+    let _ = fs::remove_dir_all(&d);
+}

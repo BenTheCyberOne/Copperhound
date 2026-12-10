@@ -53,6 +53,9 @@ async fn end_to_end_api() {
     // Query before any graph → 409.
     let (s, _) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query":"MATCH (n) RETURN n"}))).await;
     assert_eq!(s, StatusCode::CONFLICT);
+    // Password writeback on: synced cloud users get their path back to AD (unified Tier Zero check below).
+    let (s, v) = call(&app, json_req("PUT", "/api/v1/settings", Some(t), json!({"ingest": {"password_writeback": true}}))).await;
+    assert_eq!((s, v["settings"]["ingest"]["password_writeback"].clone()), (StatusCode::OK, json!(true)), "{v}");
 
     // Upload synthetic SharpHound files via multipart.
     let src = data.join("synth-src");
@@ -2098,8 +2101,15 @@ async fn persona_fixes_api() {
     let helpdesk0 = node_id("HELPDESK@CORP.LOCAL").await;
     let (_, h) = call(&app, get(&format!("/api/v1/nodes/{helpdesk0}"), t)).await;
     assert!(h["flags"].as_array().unwrap().contains(&json!("tier0_derived")), "{h}");
+    // Unmarking needs a reason, and a built-in Tier Zero group an explicit confirmation.
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": false}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, e) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{da}"), t)).await;
+    assert_eq!((v["tier0"].clone(), v["tier0_builtin"].clone()), (json!(true), json!(true)));
     // Unmarking Domain Admins takes its members along, and the audit log says so.
-    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": false, "reason": "lab test", "confirm_builtin": true}))).await;
     assert_eq!(s, StatusCode::OK);
     let (_, v) = call(&app, get(&format!("/api/v1/nodes/{alice}"), t)).await;
     let helpdesk = node_id("HELPDESK@CORP.LOCAL").await;
@@ -2126,6 +2136,15 @@ async fn persona_fixes_api() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let cmd = v["items"][0]["command"].as_str().unwrap();
     assert!(cmd.contains("function Fix-Option1") && cmd.contains("Remove-ADGroupMember") && cmd.trim_end().ends_with("Fix-Option1"), "{cmd}");
+
+    // Node findings carry their fix: an account setting (pseudo edge to itself) has a command but nothing to simulate.
+    let (_, f) = call(&app, get("/api/v1/findings/asrep-roastable", t)).await;
+    let item = &f["items"][0];
+    assert_eq!((item["fix"][0]["kind"].as_str(), item["fix_edges"].as_array().map(Vec::len)), (Some("NoPreAuth"), Some(0)), "{item}");
+    let oid = item["node"]["objectid"].as_str().unwrap();
+    let (_, v) = call(&app, json_req("POST", "/api/v1/remediation/commands", Some(t), json!({"edges": [{"src": oid, "kind": "NoPreAuth", "dst": oid}]}))).await;
+    let cmd = v["items"][0]["command"].as_str().unwrap_or_default();
+    assert!(cmd.contains("-DoesNotRequirePreAuth $false") && v["items"][0]["guidance"].is_string(), "{v}");
 
     // Item-level risk acceptance: one item, then all of them.
     let (_, f) = call(&app, get("/api/v1/findings/dcsync-non-tier0", t)).await;

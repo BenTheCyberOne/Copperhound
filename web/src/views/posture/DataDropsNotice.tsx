@@ -11,9 +11,9 @@ export function DataDropsNotice({ drops, what }: { drops: DataDrop[]; what: stri
       <span>
         <strong>Collected data shrank {what}.</strong>{" "}
         {drops.map((d, i) => (
-          <span key={d.kind}>
+          <span key={`${d.kind}|${d.domain ?? ""}`}>
             {i > 0 && "; "}
-            {kindShort(d.kind)} data shrank from {fmt.format(d.before)} to {fmt.format(d.after)} objects
+            {kindShort(d.kind)} data{d.domain ? ` of ${d.domain}` : ""} shrank from {fmt.format(d.before)} to {fmt.format(d.after)} objects
           </span>
         ))}
         . Findings that need it may look fixed: check the collection before counting them as resolved.

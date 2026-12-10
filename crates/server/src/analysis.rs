@@ -235,6 +235,23 @@ pub(crate) fn ready(st: &AppState, who: &Principal) -> Result<Arc<AnalysisResult
 
 // ------------------------------------------------------------- findings
 
+/// What fixes node `n` of a node finding, as edges for the fix commands
+/// (`ch_model::fix_command`): the real edges the finding counts (true: they
+/// can be simulated in the fix list), or an account-setting pseudo edge from
+/// `n` to itself (false). Empty when the finding has no scripted fix.
+fn node_fix<'a>(g: &'a Graph, finding: &str, n: u32) -> (Vec<(u32, u32, &'a str)>, bool) {
+    match finding {
+        "coerce-to-tgt" => {
+            let Some(k) = g.edge_kind_id("CoerceToTGT") else { return (Vec::new(), true) };
+            let (ds, ks) = g.out_edges(n);
+            (ds.iter().zip(ks).filter(|(_, &kk)| kk == k).map(|(&d, _)| (n, d, "CoerceToTGT")).collect(), true)
+        }
+        "asrep-roastable" => (vec![(n, n, ch_model::FIX_NO_PREAUTH)], false),
+        "kerberoastable-privileged" => (vec![(n, n, ch_model::FIX_SPN)], false),
+        _ => (Vec::new(), false),
+    }
+}
+
 fn finding_json(f: &FindingResult, accepted: Option<&crate::risk::Acceptance>) -> Value {
     let d = f.def;
     json!({
@@ -369,7 +386,17 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
                 (page.collect(), ns, drawn)
             }
             Items::Nodes(ns) => {
-                let page = ns.iter().skip(offset).take(limit).map(|&n| json!({"node": node_json(g, n), "key": g.oid(n), "accepted": accepted_item(g.oid(n))}));
+                let page = ns.iter().skip(offset).take(limit).map(|&n| {
+                    let mut item = json!({"node": node_json(g, n), "key": g.oid(n), "accepted": accepted_item(g.oid(n))});
+                    let (fix, real) = node_fix(g, f.def.id, n);
+                    if !fix.is_empty() {
+                        let edge = |&(s, d, k): &(u32, u32, &str)| json!({"src": node_json(g, s), "dst": node_json(g, d), "kind": k});
+                        item["fix"] = Value::Array(fix.iter().map(edge).collect());
+                        // Real edges only: the fix list simulates removing them.
+                        item["fix_edges"] = Value::Array(fix.iter().filter(|_| real).map(edge).collect());
+                    }
+                    item
+                });
                 (page.collect(), ns.iter().take(500).copied().collect(), Vec::new())
             }
         };
@@ -743,8 +770,23 @@ async fn with_zone<T: Send + 'static>(
 
 pub async fn zone_members_api(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Query(q): Query<PageQ>) -> Result<Json<Value>, ApiError> {
     let (offset, limit) = (q.offset.unwrap_or(0), q.limit.unwrap_or(200).min(20_000));
+    // Tier Zero members say why they are Tier Zero.
+    let marked: Option<HashSet<String>> = (id == TIER0_ZONE).then(|| st.marks.lock().tier0_add.iter().map(|o| o.to_ascii_uppercase()).collect());
     with_zone(st, who, id, move |g, m| {
-        Ok(Json(json!({"total": m.len(), "items": m.iter().skip(offset).take(limit).map(|&n| node_json(g, n)).collect::<Vec<_>>()})))
+        let item = |n: u32| {
+            let mut v = node_json(g, n);
+            if let Some(marked) = &marked {
+                let reason = if marked.contains(&g.oid(n).to_ascii_uppercase()) {
+                    Some("Marked Tier Zero by an operator.".to_string())
+                } else {
+                    ch_ingest::postprocess::tier0_reason(g, n)
+                };
+                v["tier0_reason"] = json!(reason);
+                v["tier0_derived"] = json!(g.has_flag(n, flags::TIER0_DERIVED));
+            }
+            v
+        };
+        Ok(Json(json!({"total": m.len(), "items": m.iter().skip(offset).take(limit).map(|&n| item(n)).collect::<Vec<_>>()})))
     })
     .await
 }
@@ -914,9 +956,14 @@ pub async fn plan_api(State(st): St, Extension(who): Extension<Principal>, Json(
         let t = Instant::now();
         let opts = r.options(g)?;
         let p = plan(g, members, &opts, &r.cancel());
+        let levers = ch_analysis::simulate::kind_levers(g, members, 5);
         Ok(Json(json!({
             "baseline": p.baseline,
             "truncated": p.truncated,
+            "levers": levers.iter().map(|l| json!({
+                "kind": l.kind, "edges": l.edges, "principals_cut": l.principals_cut, "percent": l.percent,
+                "action": ch_analysis::report::lever_action(&l.kind),
+            })).collect::<Vec<_>>(),
             "steps": p.steps.iter().map(|s| json!({
                 "node": node_json(g, s.node),
                 "edges": plan_edges_json(g, &s.edges),
@@ -1306,7 +1353,12 @@ pub fn render_report_in(
         (ReportKind::Full, "html") => ch_analysis::report::render_html(&input).into_bytes(),
         (ReportKind::Full, "md") => ch_analysis::report::render_markdown(&input).into_bytes(),
         (ReportKind::Full, "pdf") => ch_analysis::report::render_pdf(&input),
-        (ReportKind::Full, _) => ch_analysis::report::render_csv(&input).into_bytes(),
+        (ReportKind::Full, _) => {
+            // Every finding, with each item's status: accepted ones are listed, not dropped.
+            let item_acc = crate::risk::active_items(st);
+            let accepted = |id: &str, key: &str| acc.contains_key(id) || item_acc.get(id).is_some_and(|m| m.contains_key(key));
+            ch_analysis::report::render_csv_with_status(g, &res.findings, &accepted).into_bytes()
+        }
     };
     Ok((out, snap))
 }

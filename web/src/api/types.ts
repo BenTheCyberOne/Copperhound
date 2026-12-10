@@ -191,6 +191,8 @@ export interface NodeDetail extends Node {
   tier0_reason?: string | null;
   /** An operator removed its Tier Zero mark. */
   tier0_unmarked?: boolean;
+  /** Built-in Tier Zero (Domain Admins, domain controllers, ...). */
+  tier0_builtin?: boolean;
   in_degree: number;
   out_degree: number;
   edge_counts: { out: Record<string, number>; in: Record<string, number> };
@@ -201,8 +203,10 @@ export type Direction = "out" | "in";
 export interface MarksRequest {
   owned?: boolean;
   tier0?: boolean;
-  /** Why the mark changed (optional, kept in the audit log). */
+  /** Why the mark changed (kept in the audit log; required to remove a Tier Zero mark). */
   reason?: string;
+  /** Confirms removing the mark from built-in Tier Zero (refused otherwise). */
+  confirm_builtin?: boolean;
 }
 
 export interface PathRequest {
@@ -475,6 +479,8 @@ export interface QualityResponse {
   tenants: QualityTenant[];
   /** Objects of unknown kind (referenced, never described). */
   unknown_objects?: number;
+  /** Domains only referenced (by a trust, a foreign member), not collected. */
+  uncollected_domains?: { name: string; objectid: string; tier0: boolean }[];
   /** How to fix each warning code. */
   advice?: Record<string, string>;
   /** Findings that can't run on this data, by the data they need. */
@@ -486,6 +492,8 @@ export interface QualityResponse {
 /** A node kind whose collected objects fell sharply between two snapshots. */
 export interface DataDrop {
   kind: string;
+  /** Set when the drop is in one domain (or tenant) only. */
+  domain?: string;
   before: number;
   after: number;
 }
@@ -1016,10 +1024,19 @@ export interface FindingsResponse {
 }
 
 /** `key` (stable item id) and `accepted` come from newer servers. */
-export type FindingItem = ({ src: Node; dst: Node; kind: string } | { node: Node }) & {
+export type FindingItem = ({ src: Node; dst: Node; kind: string } | { node: Node; fix?: FindingFixEdge[]; fix_edges?: FindingFixEdge[] }) & {
   key?: string;
   accepted?: RiskAcceptance | null;
 };
+
+/** For node findings: what the fix command acts on (`fix`; an account
+ * setting shows as a pseudo edge from the account to itself) and the real
+ * edges the fix list can simulate removing (`fix_edges`). */
+export interface FindingFixEdge {
+  src: Node;
+  dst: Node;
+  kind: string;
+}
 
 export interface FindingDetail extends Finding {
   items: FindingItem[];
@@ -1112,6 +1129,17 @@ export interface PlanResponse {
   zones?: PlanZone[];
   /** Zones left out (weight 0). */
   excluded_zones?: string[];
+  /** Single-zone plans: kinds of access whose removal everywhere cuts the most. */
+  levers?: PlanLever[];
+}
+
+export interface PlanLever {
+  kind: string;
+  /** The practice that removes it, in words. */
+  action: string;
+  edges: number;
+  principals_cut: number;
+  percent: number;
 }
 
 export type PqStatus = "too_weak" | "past_disallowed" | "past_deprecated" | "expires" | "post_quantum" | "unknown";
@@ -1398,6 +1426,8 @@ export interface IngestSettings {
   session_max_age_days?: number;
   /** Assume CAs lack the November 2024 update (CVE-2024-49019) and draw ADCSESC15 edges. */
   esc15_unpatched_cas?: boolean;
+  /** Entra Connect password writeback is on: draw SyncedToADUser edges. */
+  password_writeback?: boolean;
 }
 
 export interface ServerSettings {

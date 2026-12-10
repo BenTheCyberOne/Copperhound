@@ -121,7 +121,11 @@ fn fixture(d: &Path) {
 fn hybrid_and_trust_end_to_end() {
     let d = dir("hybrid");
     fixture(&d);
-    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    // Without password writeback there is no way back from Entra ID to AD.
+    let off = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    let k = off.graph.edge_kind_id("SyncedToADUser");
+    assert!(k.is_none_or(|k| !off.graph.all_edge_kinds().contains(&k)), "no SyncedToADUser without writeback");
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions { password_writeback: true, ..Default::default() }).unwrap();
     let bad = ch_ingest::postprocess::explain::check_all(&b.graph);
     assert!(bad.is_empty(), "incomplete compositions: {bad:#?}");
     assert_eq!(b.ingest.parse_errors, 0, "{:?}", b.ingest.first_error);
@@ -200,7 +204,7 @@ fn hybrid_and_trust_end_to_end() {
 fn synth_covers_trust_and_hybrid_edges() {
     let d = dir("synth-hybrid");
     let s = ch_synth::generate(&ch_synth::SynthConfig { users: 2_000, computers: 400, groups: 200, seed: 3 }, &d).unwrap();
-    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions { password_writeback: true, ..Default::default() }).unwrap();
     let bad = ch_ingest::postprocess::explain::check_all(&b.graph);
     assert!(bad.is_empty(), "incomplete compositions: {bad:#?}");
     assert_eq!(b.ingest.parse_errors, 0, "{:?}", b.ingest.first_error);

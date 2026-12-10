@@ -112,7 +112,7 @@ export function FindingDetailView({ id }: { id: string }) {
     if (!f) return;
     try {
       const items = await track(allItems(f.id, f.total, env));
-      addToFixList(items.filter(isEdge));
+      addToFixList(items.flatMap((i) => (isEdge(i) ? [i] : (i.fix_edges ?? []))));
     } catch (e) {
       notify(errorMessage(e), "error");
     }
@@ -148,7 +148,7 @@ export function FindingDetailView({ id }: { id: string }) {
               <button type="button" className="primary" onClick={() => showOnCanvas(f.graph)}>
                 Show on canvas
               </button>
-              {f.kind === "edges" && (
+              {(f.kind === "edges" || f.items.some((i) => !isEdge(i) && i.fix_edges?.length)) && (
                 <button type="button" onClick={() => void simulateAll()} title="Add every affected relationship to the fix list (Remediation) to simulate removing them">
                   Add all to fix list
                 </button>
@@ -295,7 +295,7 @@ export function FindingDetailView({ id }: { id: string }) {
                           <button type="button" className="small" onClick={() => showOnCanvas(itemGraph([i]))}>
                             Show
                           </button>
-                          {isEdge(i) && (
+                          {isEdge(i) ? (
                             <>
                               <button type="button" className="small" onClick={() => setHandOff([i])} title="The command that removes this relationship, to copy or send as a ticket">
                                 Fix command
@@ -303,6 +303,19 @@ export function FindingDetailView({ id }: { id: string }) {
                               <button type="button" className="small" onClick={() => addToFixList([i])} title="Add to the fix list (Remediation) to simulate removing it">
                                 Add to fix list
                               </button>
+                            </>
+                          ) : (
+                            <>
+                              {!!i.fix?.length && (
+                                <button type="button" className="small" onClick={() => setHandOff(i.fix!)} title="The command that fixes this account, to copy or send as a ticket">
+                                  Fix command
+                                </button>
+                              )}
+                              {!!i.fix_edges?.length && (
+                                <button type="button" className="small" onClick={() => addToFixList(i.fix_edges!)} title="Add its edges to the fix list (Remediation) to simulate removing them">
+                                  Add to fix list
+                                </button>
+                              )}
                             </>
                           )}
                           {i.key &&

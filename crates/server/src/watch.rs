@@ -79,6 +79,8 @@ pub struct IngestSettings {
     /// Assume enterprise CAs lack the November 2024 update (CVE-2024-49019):
     /// draw `ADCSESC15` edges.
     pub esc15_unpatched_cas: bool,
+    /// Entra Connect password writeback is on: draw `SyncedToADUser` edges.
+    pub password_writeback: bool,
 }
 
 impl Default for IngestSettings {
@@ -88,6 +90,7 @@ impl Default for IngestSettings {
             session_window_hours: 0,
             session_max_age_days: 0,
             esc15_unpatched_cas: false,
+            password_writeback: false,
         }
     }
 }
@@ -99,6 +102,7 @@ impl IngestSettings {
             session_window_secs: self.session_window_hours.saturating_mul(3600),
             session_max_age_secs: self.session_max_age_days.saturating_mul(86_400),
             esc15_unpatched_cas: self.esc15_unpatched_cas,
+            password_writeback: self.password_writeback,
             ..Default::default()
         }
     }

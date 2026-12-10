@@ -96,7 +96,7 @@ pub fn build_graph_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progr
         graph = graph.with_extra_edges(a.edges)?;
     }
     let mut extra = Vec::new();
-    let pass_opts = crate::postprocess::PassOptions { esc15_unpatched_cas: opts.esc15_unpatched_cas };
+    let pass_opts = crate::postprocess::PassOptions { esc15_unpatched_cas: opts.esc15_unpatched_cas, password_writeback: opts.password_writeback };
     for (name, pass) in crate::postprocess::PASSES {
         let edges = pass(&graph, &pass_opts);
         if *name == "repl" {
@@ -107,6 +107,9 @@ pub fn build_graph_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progr
     }
     let mut graph = graph.with_extra_edges(extra)?;
     graph.set_ingest_meta(ingest_meta(&ingest_report));
+    for id in crate::postprocess::default_tier0_exceptions(&graph) {
+        graph.set_flag(id, ch_model::flags::TIER0, false);
+    }
     for id in crate::postprocess::tier0_nodes(&graph) {
         if !graph.has_flag(id, ch_model::flags::TIER0) {
             graph.set_flag(id, ch_model::flags::TIER0, true);

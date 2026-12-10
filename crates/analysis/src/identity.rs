@@ -10,7 +10,9 @@
 //!   (as an object, or either end of an edge), once per finding; accepted
 //!   findings add nothing. An identity marked as owned gets the full amount.
 //!
-//! The score is their sum. Identities scoring 0 are left out.
+//! The score is their sum. Identities scoring 0 are left out. The band
+//! follows the score, except that Tier Zero, DCSync rights or any path to
+//! Tier Zero is at least Medium: however long, the path ends in the domain.
 
 use crate::findings::{FindingResult, Items, Severity};
 use ch_engine::{is_principal, par_bfs, Dir, EdgeFilter};
@@ -190,7 +192,9 @@ pub fn score_all(g: &Graph, f: &EdgeFilter, findings: &[FindingResult], accepted
         if score == 0 {
             continue;
         }
-        out.push(IdentityRisk { node: i, score, band: Band::of(score), privilege, exposure, factors });
+        let reaches_tier0 = factors.iter().any(|f| f.part == Part::Privilege && matches!(f.id, "tier0" | "dcsync" | "path"));
+        let band = if reaches_tier0 { Band::of(score).min(Band::Medium) } else { Band::of(score) };
+        out.push(IdentityRisk { node: i, score, band, privilege, exposure, factors });
     }
     out.sort_by(|a, b| b.score.cmp(&a.score).then(a.node.cmp(&b.node)));
     out

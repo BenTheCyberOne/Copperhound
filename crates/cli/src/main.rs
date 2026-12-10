@@ -67,6 +67,9 @@ enum Cmd {
         /// (CVE-2024-49019) and draw ADCSESC15 edges.
         #[arg(long)]
         esc15_unpatched_cas: bool,
+        /// Entra Connect password writeback is on: draw SyncedToADUser edges.
+        #[arg(long)]
+        password_writeback: bool,
     },
     /// Run a CHQL query, printing JSON.
     Query {
@@ -285,6 +288,7 @@ fn main() -> Result<()> {
             session_window_hours,
             session_max_age_days,
             esc15_unpatched_cas,
+            password_writeback,
         } => {
             let opts = ch_ingest::IngestOptions {
                 temp_dir: temp,
@@ -293,6 +297,7 @@ fn main() -> Result<()> {
                 session_window_secs: session_window_hours.saturating_mul(3600),
                 session_max_age_secs: session_max_age_days.saturating_mul(86_400),
                 esc15_unpatched_cas,
+                password_writeback,
                 ..Default::default()
             };
             ingest(&inputs, &out, &opts)

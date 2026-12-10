@@ -751,7 +751,10 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec
                     .into_iter()
                     .flatten()
                     .flat_map(|&ip| cx.targets(ip, cx.kid("OIDGroupLink")))
-                    .filter(|&gr| g.kind(gr) == NodeKind::Group)
+                    // AD only links an issuance policy to an empty universal
+                    // group and refuses members while linked: a linked group
+                    // with members in the data means the link is not in force.
+                    .filter(|&gr| g.kind(gr) == NodeKind::Group && !g.in_edges(gr).1.contains(&ch_model::ek::MEMBER_OF))
                     .collect();
                 if !groups.is_empty() {
                     let r = cx.dns_filter(cx.cross_product(&[ce.clone(), te.clone()]), t);

@@ -206,6 +206,7 @@ function layeredLayout(graph: CanvasGraph, nodeIds: NodeId[], paths: NodeId[][],
 
   // Order each column by the mean row of its predecessors to reduce crossings.
   const row = new Map<string, number>();
+  const layerOf = new Map<string, number>();
   let along = 0;
   ranks.forEach((r, ri) => {
     const col = columns.get(r)!;
@@ -230,13 +231,30 @@ function layeredLayout(graph: CanvasGraph, nodeIds: NodeId[], paths: NodeId[][],
       const stagger = sub > 1 && line % 2 === 1 ? 0.5 : 0;
       const y = (inLine - (lineLen - 1) / 2 + stagger) * rowGap + zig;
       row.set(k, y);
+      layerOf.set(k, ri);
       const a = (along + line * subGap) * (vertical ? 0.6 : 1);
       // Sigma's y axis points up; negate so the first row is at the top.
       graph.mergeNodeAttributes(k, vertical ? { x: offsetX + y * 2.2, y: offsetY - a } : { x: offsetX + a, y: offsetY - y });
     });
     along += (sub - 1) * subGap;
   });
+
+  // A long, narrow path (left to right) fitted to the screen would shrink to a thin
+  // line whose labels overprint: fold it into rows of a few layers, each row
+  // running the other way, so consecutive hops stay next to each other.
+  if (!vertical && !besideExisting && ranks.length > FOLD_LAYERS && tallestLine <= 3) {
+    const band = (tallestLine + 1.6) * rowGap;
+    for (const [k, ri] of layerOf) {
+      const r = Math.floor(ri / FOLD_LAYERS);
+      const i = ri % FOLD_LAYERS;
+      const pos = r % 2 === 0 ? i : FOLD_LAYERS - 1 - i;
+      graph.mergeNodeAttributes(k, { x: offsetX + pos * layerGap, y: offsetY - row.get(k)! - r * band });
+    }
+  }
 }
+
+/** Layers per row when a long path is folded into rows. */
+const FOLD_LAYERS = 4;
 
 /** Most layers at or below this size are drawn as one line. */
 const WRAP_MIN = 14;

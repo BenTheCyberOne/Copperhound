@@ -18,7 +18,7 @@ import { ContextMenu } from "./ContextMenu";
 import { downloadPathCsv } from "./hops";
 import { stopForceLayout } from "./layout";
 import { Legend } from "./Legend";
-import { createRenderer, exportPng, fitCameraState, labelAwareBBox, readThemeColors, sigmaSettingsFor, type ViewState } from "./renderer";
+import { AUTO_LABEL_ALL_MAX, createRenderer, exportPng, fitCameraState, labelAwareBBox, readThemeColors, sigmaSettingsFor, type ViewState } from "./renderer";
 import type { EdgeAttrs, NodeAttrs } from "./store";
 
 type MenuState = { type: "node" | "edge" | "export"; id: string; x: number; y: number };
@@ -301,9 +301,35 @@ export function GraphCanvas({
         const h = container.clientHeight;
         if (w === 0 || h === 0 || (w === size.w && h === size.h)) return;
         size = { w, h };
+        // Pixels per unit of the framed graph: sigma rescales the drawing with the
+        // canvas, so a narrower canvas (an opened drawer) would squeeze it.
+        const probe = () => {
+          const a = sigma.framedGraphToViewport({ x: 0, y: 0 });
+          const b = sigma.framedGraphToViewport({ x: 1, y: 0 });
+          return Math.hypot(b.x - a.x, b.y - a.y);
+        };
+        const before = probe();
         sigma.resize();
-        if (!userMoved && store.graph.order > 0) fit(false);
-        else sigma.refresh();
+        const sel = view.current.selected;
+        const d = sel ? sigma.getNodeDisplayData(sel) : undefined;
+        if (!d && !userMoved && store.graph.order > 0) {
+          fit(false);
+          return;
+        }
+        // A node is selected (its drawer opened) or the view was moved by hand: keep
+        // the on-screen scale, so labels do not pile up, and bring the selected node
+        // back into view if the narrower canvas hid it.
+        const cam = sigma.getCamera();
+        const after = probe();
+        if (before > 0 && after > 0) cam.setState({ ratio: cam.ratio * (after / before) });
+        sigma.refresh();
+        if (d) {
+          const p = sigma.framedGraphToViewport({ x: d.x, y: d.y });
+          const margin = 40;
+          if (p.x < margin || p.y < margin || p.x > w - margin || p.y > h - margin) {
+            void cam.animate({ x: d.x, y: d.y }, { duration: 300 });
+          }
+        }
       });
     });
     resizeObs.observe(container);
@@ -348,6 +374,7 @@ export function GraphCanvas({
 
   // Edge labels in "auto" mode follow the canvas size.
   const edgeLabelsOn = edgeLabelsShown(settings.edgeLabels, g.size);
+  const allLabels = g.order <= AUTO_LABEL_ALL_MAX;
 
   // Push theme / settings / catalog changes into the renderer.
   useEffect(() => {
@@ -356,9 +383,9 @@ export function GraphCanvas({
     view.current.isTraversable = isTraversable;
     const sigma = sigmaRef.current;
     if (!sigma) return;
-    sigma.setSettings(sigmaSettingsFor(view.current, store.graph.size));
+    sigma.setSettings(sigmaSettingsFor(view.current, store.graph.size, store.graph.order));
     sigma.refresh();
-  }, [theme, settings, isTraversable, edgeLabelsOn, store]);
+  }, [theme, settings, isTraversable, edgeLabelsOn, allLabels, store]);
 
   // Zone rings: first zone (in list order) the node belongs to whose ring is enabled.
   useEffect(() => {

@@ -411,7 +411,10 @@ that need the built graph (`postprocess::PASSES`):
 - `hybrid`: AD ↔ Entra links, Entra Connect, Seamless SSO
 
 Their derived edges are merged in one CSR rebuild (`Graph::with_extra_edges`).
-After that, `postprocess::tier0_nodes` tags the hybrid Tier Zero objects (sync
+After that, `postprocess::default_tier0_exceptions` clears the by-kind Tier
+Zero default from domains that were only referenced and share no forest with a
+collected domain, and from certificate templates no enterprise CA publishes;
+then `postprocess::tier0_nodes` tags the hybrid Tier Zero objects (sync
 accounts, the Entra Connect server, AZUREADSSOACC). Rules follow
 `docs/research/adcs.md`, `docs/research/azurehound.md` and `docs/EDGES.md`.
 Deliberate deviations from BloodHound CE are documented at the top of each pass.

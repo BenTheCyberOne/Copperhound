@@ -204,10 +204,11 @@ fn sccm_and_mssql_findings() {
     // Exposed users and computers: BOB (HELPDESK, SCCM admin), SVC_SQL
     // (silver ticket, the link as admin, SQL on DC1), GMSA_SQL$ and
     // SVC_NOSPN (tickets to the SQL on DC1), SITE1 (SMS Provider) and SQL1
-    // (hosts the site database). Only BOB depends on this edge.
+    // (hosts the site database). Every enabled account is also in
+    // Authenticated Users, which can relay to the AdminService (sccm-relay):
+    // so even BOB keeps a path without this edge.
     let ex = deploy.unwrap().exposure.as_ref().expect("measured");
-    assert_eq!(ex.principals_cut, 1, "{ex:?}");
-    assert!((ex.percent_of_exposed - 100.0 / 6.0).abs() < 1e-9, "{ex:?}");
+    assert_eq!((ex.principals_cut, ex.principals_through), (0, 1), "{ex:?}");
 
     assert_eq!(items(&g, find(&res, "sccm-relay")), ["AUTHENTICATED USERS@EXAMPLE.TEST -SCCM_CoerceAndRelayToAdminService-> PS1"]);
     assert_eq!(items(&g, find(&res, "sccm-tier0-clients")), ["DC1.EXAMPLE.TEST"]);

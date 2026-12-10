@@ -137,7 +137,9 @@ fn ldif_details() {
     assert_eq!(edges_between(g, &u(1000), eca), vec!["HostsCAService"]);
     assert_eq!(edges_between(g, "00000031-0000-4000-8000-000000000031", eca), vec!["PublishedTo"]);
     assert!(edges_between(g, &u(513), D).contains(&"ADCSESC1".to_string()));
-    assert!(edges_between(g, &u(513), &u(1106)).contains(&"ADCSESC13".to_string()));
+    // HELPDESK is linked to an issuance policy but has members: AD refuses
+    // members in a linked group, so the link is not in force (no ADCSESC13).
+    assert!(!edges_between(g, &u(513), &u(1106)).contains(&"ADCSESC13".to_string()));
     // Properties.
     let p: serde_json::Value = serde_json::from_str(g.props(alice)).unwrap();
     assert_eq!(p["distinguishedname"], "CN=ALICE SMITH,OU=STAFF,DC=CORP,DC=LOCAL");

@@ -28,7 +28,7 @@ export function NotCheckedNote({ generation }: { generation: number | null }) {
   return (
     <p className="muted small-text not-checked-note">
       {count} {count === 1 ? "finding wasn't" : "findings weren't"} checked because their data isn&apos;t loaded ({what}).{" "}
-      <a href={routeHref("data")}>What&apos;s missing</a>
+      <a href={routeHref("data", "not-checked")}>What&apos;s missing</a>
     </p>
   );
 }

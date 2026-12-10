@@ -17,6 +17,9 @@ import { MEMBER_FETCH_LIMIT, useZones } from "../../state/ZonesContext";
 import { ZoneDialog } from "./ZoneDialog";
 import { ZoneReviewPanel } from "./ZoneReviewPanel";
 
+/** Kinds that can be enabled or disabled; others carry no such state. */
+const ACCOUNT_KINDS = new Set(["User", "Computer", "AZUser", "AZServicePrincipal", "AZDevice"]);
+
 const PAGE = 200;
 
 export function ZonesView({ zoneId }: { zoneId: string | null }) {
@@ -85,6 +88,7 @@ function ZoneDetail({ zone, onEdit }: { zone: Zone; onEdit: () => void }) {
   const [tab, setTab] = useState<"exposure" | "members" | "review">("exposure");
   const [offset, setOffset] = useState(0);
   const members = useAnalysis(() => api.zoneMembers(zone.id, offset, PAGE), `${zone.id}|${offset}|${generation}|${zone.member_count}`, tab === "members");
+  const isTier0 = zone.id === "tier0";
   const exposure = useAnalysis(
     () => (zone.id === "tier0" ? api.tier0(25) : api.zoneExposure(zone.id, 25)),
     `${zone.id}|${generation}|${zone.member_count}`,
@@ -247,6 +251,7 @@ function ZoneDetail({ zone, onEdit }: { zone: Zone; onEdit: () => void }) {
                       <th>Name</th>
                       <th>Kind</th>
                       <th>Status</th>
+                      {isTier0 && <th>Why Tier Zero</th>}
                       {byHand.size > 0 && <th aria-label="Actions" />}
                     </tr>
                   </thead>
@@ -259,12 +264,18 @@ function ZoneDetail({ zone, onEdit }: { zone: Zone; onEdit: () => void }) {
                         </td>
                         <td>
                           <span className="tags">
-                          {!n.enabled && <span className="tag off">disabled</span>}
+                          {!n.enabled && ACCOUNT_KINDS.has(n.kind) && <span className="tag off">disabled</span>}
                           {n.tier0 && <span className="tag tier0">Tier Zero</span>}
                           {n.owned && <span className="tag owned">owned</span>}
                           {byHand.has(n.objectid.toUpperCase()) && <span className="tag">added by hand</span>}
                           </span>
                         </td>
+                        {isTier0 && (
+                          <td className="small-text">
+                            {n.tier0_reason ?? <span className="muted">—</span>}
+                            {n.tier0_derived && <span className="tag small-tag">derived</span>}
+                          </td>
+                        )}
                         {byHand.size > 0 && (
                           <td>
                             {byHand.has(n.objectid.toUpperCase()) && (

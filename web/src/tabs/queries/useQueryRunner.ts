@@ -6,6 +6,9 @@ import { useSettings } from "../../settings/SettingsContext";
 import { useApp } from "../../state/AppContext";
 import { ownLimitReached } from "../../util/queryLimit";
 
+/** Above this many paths, a query result is listed as a table too. */
+const MANY_PATHS = 100;
+
 const RECENT_KEY = "copperhound.recentQueries";
 const RECENT_MAX = 20;
 
@@ -119,6 +122,8 @@ export function useQueryRunner() {
       setFailure(null);
       setSummary(null);
       setResult(null);
+      // A new query replaces the previous table, also when it returns a graph or fails.
+      setTable(null);
       remember(q, opts.title);
       try {
         const res = await track(
@@ -157,6 +162,18 @@ export function useQueryRunner() {
           loadResult(res, { path: isPath });
           parts.push(`${res.nodes.length} nodes`, `${res.edges.length} edges`);
           if (isPath) parts.push(`${res.paths!.length} paths`);
+          if (!isPath && res.edges.length === 0 && res.nodes.length > 20 && !(res.columns && res.rows)) {
+            // Many objects and no relationships (a member list) read better as a table.
+            const rows = res.nodes.map((n) => [n.name, n.kind, n.enabled, n.tier0, n.objectid]);
+            setTable({ title: opts.title ?? q, columns: ["name", "kind", "enabled", "tier0", "objectid"], rows, truncated: res.truncated });
+          }
+          if (isPath && res.paths!.length > MANY_PATHS && !(res.columns && res.rows)) {
+            // Hundreds of paths do not read as a drawing: list them as a table too.
+            const name = new Map(res.nodes.map((n) => [n.id, n.name]));
+            const rows = res.paths!.map((p) => [name.get(p[0]!) ?? String(p[0]), p.length - 1, name.get(p[p.length - 1]!) ?? String(p[p.length - 1])]);
+            setTable({ title: `${opts.title ?? q} · paths`, columns: ["start", "hops", "end"], rows, truncated: res.truncated });
+            notify(`${res.paths!.length} paths: listed in the table below as well, since a drawing that size is hard to read.`);
+          }
         }
         if (parts.length === 0) parts.push("no results");
         const limit = ownLimitReached(res);

@@ -216,3 +216,44 @@ fn esc15_only_when_cas_are_assumed_unpatched() {
     assert!(c.notes.iter().any(|n| n.contains("CVE-2024-49019")));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// ESC13: a template carrying an issuance policy linked to a group. Active
+/// Directory links policies only to empty universal groups and refuses
+/// members while linked, so a linked group with members gets no edge.
+#[test]
+fn esc13_needs_an_empty_linked_group() {
+    let d = dir("esc13");
+    fixture(&d, Ca::Trusted);
+    let mut t6 = template("T-0006", "POLICYEMPTY@PKI.LOCAL", "1102", 2, false, false, true);
+    t6["Properties"]["certificatepolicy"] = json!(["1.2.3.5"]);
+    let mut t7 = template("T-0007", "POLICYMEMBERS@PKI.LOCAL", "1103", 2, false, false, true);
+    t7["Properties"]["certificatepolicy"] = json!(["1.2.3.6"]);
+    write(&d, "u_certtemplates.json", "certtemplates", json!([t6, t7]));
+    let reg = json!({
+        "CASecurity": {"Collected": true, "Data": [ace("PKI.LOCAL-S-1-5-11", "Group", "Enroll")]},
+        "IsUserSpecifiesSanEnabled": {"Collected": true, "Value": false},
+        "EnrollmentAgentRestrictions": {"Collected": true, "Restrictions": []}
+    });
+    let tpl = |id: &str| json!({"ObjectIdentifier": id, "ObjectType": "CertTemplate"});
+    write(
+        &d,
+        "u_enterprisecas.json",
+        "enterprisecas",
+        json!([{"ObjectIdentifier": "E-0002", "HostingComputer": format!("{D}-1105"),
+                "Properties": {"name": "PKI-CA2@PKI.LOCAL", "certthumbprint": "BB", "certchain": ["BB", "AA"], "domainsid": D,
+                               "isuserspecifiessanenabledcollected": true},
+                "EnabledCertTemplates": [tpl("T-0006"), tpl("T-0007")], "CARegistryData": reg, "Aces": []}]),
+    );
+    let policy = |id: &str, oid: &str, group: u32| {
+        json!({"ObjectIdentifier": id, "GroupLink": {"ObjectIdentifier": format!("{D}-{group}"), "ObjectType": "Group"}, "Aces": [],
+               "Properties": {"name": format!("{oid}@PKI.LOCAL"), "certtemplateoid": oid, "domainsid": D}})
+    };
+    // 1201 has no members, 1200 has ALICE.
+    write(&d, "u_issuancepolicies.json", "issuancepolicies", json!([policy("I-0001", "1.2.3.5", 1201), policy("I-0002", "1.2.3.6", 1200)]));
+    let g = build(&d, false);
+    let id = |q: &str| g.lookup(q).unwrap_or_else(|| panic!("missing {q}"));
+    assert!(has(&g, id("BOB@PKI.LOCAL"), id(&format!("{D}-1201")), "ADCSESC13"), "empty linked group");
+    assert!(!has(&g, id("CAROL@PKI.LOCAL"), id(&format!("{D}-1200")), "ADCSESC13"), "linked group with members");
+    assert_eq!(count(&g, "ADCSESC13"), 1);
+    let _ = fs::remove_dir_all(&d);
+}

@@ -253,6 +253,25 @@ export function Planner() {
             ]}
           />
 
+          {(plan.levers?.length ?? 0) > 0 && (plan.steps.at(-1)?.cumulative_reduction_percent ?? 0) < 25 && (
+            <div className="notice">
+              <span>
+                <strong>These steps cut little: most principals have several routes.</strong> The practices behind them matter more.
+                Share of exposed principals that would lose every path if no one held this kind of access:
+                <ul className="plain-list">
+                  {plan.levers!.map((l) => (
+                    <li key={l.kind}>
+                      {l.action}: <strong>{formatPercent(l.percent)}</strong>{" "}
+                      <span className="muted">
+                        ({fmt.format(l.edges)} {l.kind} relationships)
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </span>
+            </div>
+          )}
+
           <div className="row gap wrap">
             <button type="button" onClick={() => show(plan.steps)}>
               Show step edges on canvas

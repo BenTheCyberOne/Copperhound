@@ -626,7 +626,7 @@ export const api = {
   setZoneWeight: (id: string, weight: number) =>
     call<{ id: string; weight: number }>("PUT", `/zones/${encodeURIComponent(id)}/weight`, { body: { weight } }),
   zoneMembers: (id: string, offset = 0, limit = 200) =>
-    call<Page<Node>>("GET", `/zones/${encodeURIComponent(id)}/members`, { query: { offset, limit } }),
+    call<Page<Node & { tier0_reason?: string | null; tier0_derived?: boolean }>>("GET", `/zones/${encodeURIComponent(id)}/members`, { query: { offset, limit } }),
   zoneReview: (id: string, status: ReviewStatus | "", offset = 0, limit = 200) =>
     call<ZoneReview>("GET", `/zones/${encodeURIComponent(id)}/review`, { query: { status: status || undefined, offset, limit } }),
   reviewZone: (id: string, objectids: string[], status: ReviewStatus, note = "") =>

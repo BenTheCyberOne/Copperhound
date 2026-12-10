@@ -40,6 +40,12 @@ export function DataQuality({ generation, loaded }: { generation: number | null;
       live = false;
     };
   }, [generation, loaded]);
+  // #/data/not-checked (the findings' "What's missing" link) scrolls to that list.
+  useEffect(() => {
+    if (q && window.location.hash.startsWith("#/data/not-checked")) {
+      document.getElementById("not-checked")?.scrollIntoView({ block: "start" });
+    }
+  }, [q]);
   if (error || !loaded) return null;
   const gaps = q?.not_checked ?? [];
   const drops = q?.data_drops ?? [];
@@ -64,6 +70,12 @@ export function DataQuality({ generation, loaded }: { generation: number | null;
       <h2>Data quality</h2>
       <p className="muted small-text">How complete the collection is. Low coverage means attack paths of that type may be missing, not absent.</p>
       <DataDropsNotice drops={drops} what="since the previous ingest" />
+      {(q.uncollected_domains?.length ?? 0) > 0 && (
+        <p className="muted small-text">
+          Referenced but not collected: {q.uncollected_domains!.map((d) => d.name).join(", ")}. Nothing inside them is analysed;
+          those outside your collected forests are not Tier Zero.
+        </p>
+      )}
       {q.domains.length > 0 && (
         <table className="data-table compact">
           <thead>
@@ -155,7 +167,7 @@ export function DataQuality({ generation, loaded }: { generation: number | null;
         </ul>
       )}
       {gaps.length > 0 && (
-        <div className="not-checked">
+        <div className="not-checked" id="not-checked">
           <h3>Not checked</h3>
           <p className="muted small-text">These findings need data that isn&apos;t loaded, so they can&apos;t report anything yet.</p>
           <ul className="plain-list">

@@ -7,7 +7,9 @@
 //!   `AdminTo` / `CanRDP` / `CanPSRemote` / `ExecuteDCOM`), and objects with
 //!   ACL data (an `isaclprotected` property, which SharpHound and the LDIF /
 //!   AD Explorer readers set whenever they read the security descriptor;
-//!   unknown when no object has it, e.g. older collectors).
+//!   when no object has it, e.g. older collectors or generated data, objects
+//!   with an ACE-derived edge in (an owner, GenericAll, WriteDacl, ...): a
+//!   lower bound, so it raises no warning).
 //! * **Entra** (objects a tenant `AZContains`): role assignments, group
 //!   memberships, application ownership and devices.
 //! * **Freshness**: the newest collection time of the sources naming the
@@ -58,6 +60,8 @@ struct Ad {
     with_local_groups: u64,
     objects: u64,
     with_acl: u64,
+    /// Objects with an ACE-derived edge in: their security descriptor was read.
+    with_owner: u64,
 }
 
 #[derive(Default)]
@@ -83,6 +87,10 @@ pub fn compute(g: &Graph, sources: &[Value]) -> Value {
     let k = |n: &str| g.edge_kind_id(n);
     let has_session = k("HasSession");
     let local: Vec<u16> = ["AdminTo", "CanRDP", "CanPSRemote", "ExecuteDCOM"].iter().filter_map(|n| k(n)).collect();
+    let ace_kinds: Vec<u16> = ["Owns", "GenericAll", "GenericWrite", "WriteDacl", "WriteOwner", "AllExtendedRights", "AddMember", "ForceChangePassword"]
+        .iter()
+        .filter_map(|n| k(n))
+        .collect();
     let (contains, has_role, member_of, az_owns) = (k("AZContains"), k("AZHasRole"), k("AZMemberOf"), k("AZOwns"));
     let n = g.node_count() as u32;
 
@@ -106,6 +114,9 @@ pub fn compute(g: &Graph, sources: &[Value]) -> Value {
         d.objects += 1;
         if g.props(id).contains("\"isaclprotected\"") {
             d.with_acl += 1;
+        }
+        if iks.iter().any(|k| ace_kinds.contains(k)) {
+            d.with_owner += 1;
         }
         match kind {
             NodeKind::User => {
@@ -211,7 +222,13 @@ pub fn compute(g: &Graph, sources: &[Value]) -> Value {
             let (at, age, nsrc, exact) = newest(&name, g.oid(dom));
             let sess = pct(d.with_sessions, d.computers_enabled);
             let lg = pct(d.with_local_groups, d.computers_enabled);
-            let acl = if d.with_acl == 0 { None } else { pct(d.with_acl, d.objects) };
+            let acl = if d.with_acl > 0 {
+                pct(d.with_acl, d.objects)
+            } else if d.with_owner > 0 {
+                pct(d.with_owner, d.objects)
+            } else {
+                None
+            };
             let mut warnings: Vec<(&str, String)> = Vec::new();
             if d.computers_enabled > 0 && sess.is_some_and(|p| p < SESSION_MIN * 100.0) {
                 warnings.push(("sessions", format!("Session data for {}% of enabled computers.", sess.unwrap_or(0.0))));
@@ -219,7 +236,7 @@ pub fn compute(g: &Graph, sources: &[Value]) -> Value {
             if d.computers_enabled > 0 && lg.is_some_and(|p| p < LOCAL_GROUP_MIN * 100.0) {
                 warnings.push(("local_groups", format!("Local group data for {}% of enabled computers.", lg.unwrap_or(0.0))));
             }
-            if d.objects > 0 && acl.is_some_and(|p| p < ACL_MIN * 100.0) {
+            if d.objects > 0 && d.with_acl > 0 && acl.is_some_and(|p| p < ACL_MIN * 100.0) {
                 warnings.push(("acl", format!("Only {}% of objects have ACL data.", acl.unwrap_or(0.0))));
             }
             if age.is_some_and(|a| a > STALE_DAYS) {
@@ -272,10 +289,17 @@ pub fn compute(g: &Graph, sources: &[Value]) -> Value {
         .collect();
     tenants.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()).then(a["objectid"].as_str().cmp(&b["objectid"].as_str())));
     let unknown = (0..g.node_count() as u32).filter(|&i| g.kind(i) == NodeKind::Unknown).count();
+    // Domains only referenced (by a trust, a foreign member): nothing of them was collected.
+    let mut uncollected: Vec<Value> = (0..g.node_count() as u32)
+        .filter(|&i| g.kind(i) == NodeKind::Domain && g.props(i).len() <= 2)
+        .map(|i| json!({"name": g.name(i), "objectid": g.oid(i), "tier0": g.has_flag(i, flags::TIER0)}))
+        .collect();
+    uncollected.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     json!({
         "domains": domains,
         "tenants": tenants,
         "unknown_objects": unknown,
+        "uncollected_domains": uncollected,
         "advice": ADVICE.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<String, Value>>(),
         "not_checked": not_checked(g),
     })

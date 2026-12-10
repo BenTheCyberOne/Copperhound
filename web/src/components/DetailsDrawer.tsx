@@ -4,7 +4,7 @@ import type { Direction, IdentityRisk, NodeDetail } from "../api/types";
 import { CATEGORY_ORDER } from "../graph/kinds";
 import { useCollapsed } from "../hooks/useCollapsed";
 import { useSources } from "../hooks/useSources";
-import { when } from "../util/format";
+import { collectedWhen } from "../util/format";
 import { collectedSourceHelp, collectedSourceLabel, sourceName } from "../util/sources";
 import { useResizableWidth } from "../hooks/useResizableWidth";
 import { useApp } from "../state/AppContext";
@@ -162,7 +162,7 @@ function SeenIn({ ids }: { ids: number[] }) {
                 </span>
                 {s.entry && <div className="muted break">{s.file}</div>}
                 <div className="muted">
-                  {s.collected_at ? when(s.collected_at) : <span className="warn-text">undated</span>}
+                  {s.collected_at ? collectedWhen(s.collected_at, s.collected_at_source) : <span className="warn-text">undated</span>}
                   <span title={collectedSourceHelp(s.collected_at_source)}> · {collectedSourceLabel(s.collected_at_source)}</span>
                   {i === 0 && ids.length > 1 && s.collected_at && <span className="tag ok small-tag">newest</span>}
                 </div>

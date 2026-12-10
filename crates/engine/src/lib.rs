@@ -220,13 +220,34 @@ pub fn all_shortest_paths(g: &Graph, sources: &[u32], targets: &[u32], f: &EdgeF
     Some(AllShortest { length: d as usize, nodes, edges, one, truncated })
 }
 
-/// Shortest path from any of `sources` to any of `targets`.
-pub fn shortest_path(
-    g: &Graph,
-    sources: &[u32],
-    targets: &[u32],
-    f: &EdgeFilter,
-) -> Option<PathResult> {
+/// Shortest path from any of `sources` to any of `targets`. Where several
+/// permitted edges join two consecutive nodes, the hop shows the strongest
+/// one (lowest effort cost, e.g. GenericAll over WriteGPLink), so a weaker
+/// right never hides a direct one.
+pub fn shortest_path(g: &Graph, sources: &[u32], targets: &[u32], f: &EdgeFilter) -> Option<PathResult> {
+    let mut p = shortest_path_any_edge(g, sources, targets, f)?;
+    strongest_hops(g, f, &mut p);
+    Some(p)
+}
+
+/// Replaces each hop's kind with the cheapest permitted parallel edge (by
+/// [`cost::default_cost`] for the effort profile); ties keep the found one.
+pub fn strongest_hops(g: &Graph, f: &EdgeFilter, p: &mut PathResult) {
+    let cost = |k: u16| cost::default_cost(cost::Profile::Effort, g.edge_kind_name(k)).unwrap_or(cost::DEFAULT_CUSTOM_COST);
+    for (i, w) in p.nodes.windows(2).enumerate() {
+        let (u, v) = (w[0], w[1]);
+        let (ds, ks) = g.out_edges(u);
+        let mut best = p.kinds[i];
+        for (&d, &k) in ds.iter().zip(ks) {
+            if d == v && k != best && f.permits(g, u, v, k) && cost(k) < cost(best) {
+                best = k;
+            }
+        }
+        p.kinds[i] = best;
+    }
+}
+
+fn shortest_path_any_edge(g: &Graph, sources: &[u32], targets: &[u32], f: &EdgeFilter) -> Option<PathResult> {
     let mut fw: AHashMap<u32, Mark> = AHashMap::new();
     let mut bw: AHashMap<u32, Mark> = AHashMap::new();
     let mut ff = Vec::new();
@@ -824,6 +845,27 @@ mod tests {
             assert_eq!(got_set, want, "seed {seed}");
             assert!(!got.truncated);
         }
+    }
+
+    #[test]
+    fn path_hops_show_the_strongest_parallel_edge() {
+        // 0 has WriteGPLink (listed first) and GenericAll on 1 (Tier Zero).
+        let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+        let (wgl, ga) = (ch_model::ek_of("WriteGPLink"), ch_model::ek_of("GenericAll"));
+        let (g, _) = Graph::build(GraphParts { sessions: Vec::new(),
+            kinds: vec![1, 2],
+            flags: vec![flags::ENABLED, flags::TIER0],
+            names: vec![None; 2],
+            oids: (0..2).map(|i| format!("S-{i}")).collect(),
+            props: vec![None; 2],
+            edge_chunks: vec![vec![Edge::new(0, 1, wgl), Edge::new(0, 1, ga)]],
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        })
+        .unwrap();
+        let p = shortest_path(&g, &[0], &[1], &EdgeFilter::traversable(&g)).unwrap();
+        assert_eq!(p.kinds, [ga]);
     }
 
     #[test]

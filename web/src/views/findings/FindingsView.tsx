@@ -14,13 +14,15 @@ import { Term } from "../../components/Term";
 import { pctText } from "../../util/format";
 import { GLOSSARY } from "../../util/glossary";
 
-/** The headline above the list: hygiene, share of principals that reach Tier Zero, report link. */
-function SummaryStrip() {
+/** The headline above the list: hygiene, share of principals that reach Tier Zero, report link.
+ * Hygiene is the live score (accepted risks count at once, as on Posture), not the last snapshot's. */
+function SummaryStrip({ refresh }: { refresh: string }) {
   const { generation } = useCatalog();
   const posture = useAnalysis(api.posture, `posture|${generation}`);
+  const compliance = useAnalysis(api.compliance, `compliance|${generation}|${refresh}`);
   const last = posture.data?.[posture.data.length - 1];
   if (!last) return null;
-  const hygiene = last.scores?.hygiene;
+  const hygiene = compliance.data?.hygiene ?? last.scores?.hygiene;
   return (
     <div className="summary-strip" role="group" aria-label="Summary">
       {hygiene !== undefined && (
@@ -33,7 +35,10 @@ function SummaryStrip() {
         <span className={`summary-value ${last.exposure_percent > 0 ? "warn-text" : "ok-text"}`}>{pctText(last.exposure_percent)}</span>
         <span className="summary-label">
           of <Term k="principals">principals</Term> can reach <Term k="tier0">Tier Zero</Term>
-          <span className="muted"> · {last.exposed_principals.toLocaleString()} of {last.total_principals.toLocaleString()}</span>
+          <span className="muted" title="Enabled principals outside Tier Zero (Tier Zero itself is the target, so Identities counts a few more)">
+            {" "}
+            · {last.exposed_principals.toLocaleString()} of {last.total_principals.toLocaleString()} outside Tier Zero
+          </span>
         </span>
       </a>
       <span className="spacer" />
@@ -122,7 +127,7 @@ function FindingsList() {
         </div>
       </header>
 
-      <SummaryStrip />
+      <SummaryStrip refresh={state.data ? `${state.data.accepted_count ?? 0}|${state.data.findings.reduce((n, f) => n + (f.accepted_items ?? 0), 0)}` : ""} />
       <StatusView state={state} what="findings" />
       {state.data && (
         <>

@@ -193,8 +193,9 @@ re-running the analysis without those edges.
 
 Open a finding to see its items, guidance and history across snapshots. From there you can:
 
-- **Simulate fix** to try it in the simulator;
-- add items to the **fix list**;
+- **Fix command** for one item: the PowerShell that removes it, to copy or send as a ticket
+  (account settings such as Kerberos pre-authentication get one too);
+- **Add to fix list** (one item, or **Add all to fix list**) to measure the change in the simulator;
 - **Accept risk** with a reason and an optional expiry date. Accepted findings move from
   the **Open** list to **Accepted risks**.
 

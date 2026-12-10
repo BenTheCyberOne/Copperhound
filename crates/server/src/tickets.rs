@@ -238,7 +238,11 @@ fn items_for(g: &Graph, edges: &[EdgeRef]) -> (Vec<FixItem>, Vec<Value>) {
             src: node_json(g, s),
             dst: node_json(g, d),
             kind: e.kind.clone(),
-            guidance: ch_model::edge_help(&e.kind).map(|h| h.remediation),
+            guidance: ch_model::edge_help(&e.kind).map(|h| h.remediation).or(match e.kind.as_str() {
+                ch_model::FIX_NO_PREAUTH => Some("Require Kerberos pre-authentication (clear 'Do not require Kerberos preauthentication'), then change the password."),
+                ch_model::FIX_SPN => Some("Remove service principal names the account no longer needs, or move the service to a gMSA; otherwise give it a long random password and no privileges."),
+                _ => None,
+            }),
             command: (e.kind == "DCSync").then(|| derived_dcsync(g, s, d)).flatten().or_else(|| ch_model::fix_command(&e.kind, end(s), end(d))),
         });
     }

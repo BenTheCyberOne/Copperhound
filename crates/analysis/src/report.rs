@@ -741,36 +741,66 @@ fn csv_field(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
-/// One row per finding item.
+/// One row per finding item of `r.findings`, all open.
 pub fn render_csv(r: &ReportInput) -> String {
-    let g = r.graph;
-    let mut c = String::from("finding_id,severity,finding,category,item_type,source,source_kind,relationship,target,target_kind,object_id,target_object_id\n");
-    for f in r.findings {
-        let head = format!("{},{},{},{}", csv_field(f.def.id), sev_str(f.def.severity), csv_field(f.def.title), csv_field(f.def.category));
+    render_csv_with_status(r.graph, r.findings, &|_, _| false)
+}
+
+/// One row per finding item, with a `status` column: `accepted` when
+/// `accepted(finding id, item key)` says so (item keys: [`crate::edge_key`]
+/// for edges, the object id for nodes), else `open`. Pass every finding,
+/// accepted ones included, so the export lists what was accepted rather than
+/// leaving it out.
+pub fn render_csv_with_status(g: &Graph, findings: &[FindingResult], accepted: &dyn Fn(&str, &str) -> bool) -> String {
+    let mut c = String::from("finding_id,severity,finding,category,item_type,source,source_kind,relationship,target,target_kind,object_id,target_object_id,status\n");
+    let status = |id: &str, key: &str| if accepted(id, key) { "accepted" } else { "open" };
+    for f in findings {
+        let id = f.def.id;
+        let head = format!("{},{},{},{}", csv_field(id), sev_str(f.def.severity), csv_field(f.def.title), csv_field(f.def.category));
         match &f.items {
             Items::Edges(es) => {
                 for &(s, d, k) in es {
                     let _ = writeln!(
                         c,
-                        "{head},edge,{},{},{},{},{},{},{}",
+                        "{head},edge,{},{},{},{},{},{},{},{}",
                         csv_field(g.name(s)),
                         g.kind(s).as_str(),
                         csv_field(g.edge_kind_name(k)),
                         csv_field(g.name(d)),
                         g.kind(d).as_str(),
                         csv_field(g.oid(s)),
-                        csv_field(g.oid(d))
+                        csv_field(g.oid(d)),
+                        status(id, &crate::edge_key(g, (s, d, k)))
                     );
                 }
             }
             Items::Nodes(ns) => {
                 for &n in ns {
-                    let _ = writeln!(c, "{head},node,{},{},,,,{},", csv_field(g.name(n)), g.kind(n).as_str(), csv_field(g.oid(n)));
+                    let _ = writeln!(c, "{head},node,{},{},,,,{},,{}", csv_field(g.name(n)), g.kind(n).as_str(), csv_field(g.oid(n)), status(id, g.oid(n)));
                 }
             }
         }
     }
     c
+}
+
+/// The practice that removes a kind of access, for the levers.
+pub fn lever_action(kind: &str) -> String {
+    match kind {
+        "HasSession" => "Keep privileged and service accounts off hosts others administer (tiered logons)".into(),
+        "AdminTo" => "Cut local administrator rights (LAPS, per-host admin groups)".into(),
+        "CanRDP" | "CanPSRemote" | "ExecuteDCOM" => "Limit who can log on remotely".into(),
+        "GenericAll" | "GenericWrite" | "WriteDacl" | "WriteOwner" | "Owns" | "AllExtendedRights" | "ForceChangePassword" | "AddMember" | "AddSelf" => {
+            format!("Remove delegated directory rights ({kind})")
+        }
+        "ReadLAPSPassword" | "SyncLAPSPassword" | "ReadGMSAPassword" => "Narrow who can read managed passwords".into(),
+        "AllowedToDelegate" | "AllowedToAct" | "AddAllowedToAct" | "CoerceToTGT" => "Remove unneeded Kerberos delegation".into(),
+        "SharedPassword" => "Stop reusing passwords across accounts".into(),
+        "DCSync" | "GetChanges" | "GetChangesAll" => "Remove replication rights outside Tier Zero".into(),
+        k if k.starts_with("ADCS") || k == "Enroll" => "Lock down certificate templates and CAs".into(),
+        k if k.starts_with("CoerceAndRelay") => "Require signing and channel binding (stop NTLM relay)".into(),
+        k => format!("Remove {k} relationships"),
+    }
 }
 
 // ------------------------------------------------------ Document model
@@ -1331,11 +1361,28 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
             .collect();
         b.push(Block::Steps(steps));
     }
+    // When single fixes cut little, which practice matters most.
+    if by_cut.first().is_none_or(|f| f.exposure.as_ref().is_some_and(|e| e.percent_of_exposed < 25.0)) && r.tier0.exposed_principals > 0 {
+        let targets = r.graph.nodes_with_flag(ch_model::flags::TIER0);
+        let levers = crate::simulate::kind_levers(r.graph, &targets, 3);
+        if !levers.is_empty() {
+            b.push(Block::Para(vec![
+                Span::bold("Biggest levers. "),
+                Span::muted("Most principals have several routes, so the practices behind them matter more than single fixes. Share of exposed principals that would lose every path if no one held this kind of access:"),
+            ]));
+            b.push(Block::Steps(
+                levers
+                    .iter()
+                    .map(|l| vec![Span::bold(lever_action(&l.kind)), Span::plain(format!(": {:.0}% ({} {} relationships).", l.percent, num(l.edges), l.kind))])
+                    .collect(),
+            ));
+        }
+    }
     match r.plan.filter(|p| !p.steps.is_empty()) {
         Some(p) => {
             b.push(Block::Para(vec![
                 Span::bold("Smallest changes with the most effect. "),
-                Span::muted("A stepping stone is an object many attack paths pass through; removing a few of its permissions cuts all of those paths. Percentages are running totals."),
+                Span::muted("A stepping stone is an object many attack paths pass through; removing a few of its relationships (rights, memberships, sessions) cuts all of those paths. Percentages are running totals."),
             ]));
             let steps: Vec<Vec<Span>> = p
                 .steps
@@ -1345,7 +1392,7 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
                     let n = s.edges.len();
                     let mut v = vec![
                         Span::bold(format!(
-                            "Remove {} permission{} that make{} {} a stepping stone",
+                            "Remove {} relationship{} that make{} {} a stepping stone",
                             n,
                             if n == 1 { "" } else { "s" },
                             if n == 1 { "s" } else { "" },

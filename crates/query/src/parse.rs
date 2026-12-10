@@ -1007,6 +1007,21 @@ impl<'s> Parser<'s> {
             Tok::LBrace => Err(QueryError::at("map literals are not supported", pos)),
             Tok::LBracket => {
                 self.bump();
+                // Pattern comprehension [(a)-[r]->(b) | expr]: not supported, say so
+                // rather than failing on the pattern as a list item.
+                if self.peek() == &Tok::LParen {
+                    let (save, depth) = (self.p, self.depth);
+                    if let Ok((_, rels)) = self.chain() {
+                        if !rels.is_empty() {
+                            return Err(QueryError::at(
+                                "pattern comprehensions ([(a)-[r]->(b) | …]) are not supported; MATCH the pattern and use collect()",
+                                pos,
+                            ));
+                        }
+                    }
+                    self.p = save;
+                    self.depth = depth;
+                }
                 // List comprehension: [x IN list WHERE pred | expr]
                 if self.is_ident() && self.is_kw_at(1, "IN") {
                     let var = self.ident("variable")?;
@@ -1227,5 +1242,9 @@ mod tests {
         assert_eq!(e.position, Some(22));
         let e = parse("MATCH (n) RETURN n,").unwrap_err();
         assert!(e.message.contains("found end of query"), "{e}");
+        let e = parse("MATCH (u:User) RETURN [(u)-[:MemberOf]->(g) | g.name] AS groups").unwrap_err();
+        assert!(e.message.contains("pattern comprehensions"), "{e}");
+        // A parenthesised value inside a list is still a list item.
+        assert!(parse("MATCH (n) RETURN [(1 + 2), 3] AS x").is_ok());
     }
 }

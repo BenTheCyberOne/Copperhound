@@ -631,6 +631,7 @@ pub async fn node(State(st): St, axum::Extension(who): axum::Extension<crate::au
         if let Some(o) = v.as_object_mut() {
             o.insert("tier0_reason".into(), json!(tier0_reason));
             o.insert("tier0_unmarked".into(), json!(marks.tier0_remove.iter().any(|o| o == oid)));
+            o.insert("tier0_builtin".into(), json!(ch_model::is_well_known_tier0(oid)));
         }
         let props: Value = serde_json::from_str(g.props(id)).unwrap_or_else(|_| json!({}));
         let f = g.flags(id);
@@ -725,8 +726,13 @@ pub async fn node_edges(State(st): St, axum::Extension(who): axum::Extension<cra
 pub struct MarksReq {
     owned: Option<bool>,
     tier0: Option<bool>,
-    /// Why the operator changed the mark; kept in the audit log.
+    /// Why the operator changed the mark; kept in the audit log. Required to
+    /// remove a Tier Zero mark.
     reason: Option<String>,
+    /// Confirms unmarking a built-in Tier Zero object (Domain Admins,
+    /// Enterprise Admins, domain controllers, ...), which is refused otherwise.
+    #[serde(default)]
+    confirm_builtin: bool,
 }
 
 pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -> Result<Response, ApiError> {
@@ -739,6 +745,18 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
         check_id(g, id)?;
         let oid = g.oid(id).to_string();
         let name = g.name(id).to_string();
+        let reason = r.reason.as_deref().map(str::trim).filter(|w| !w.is_empty());
+        if r.tier0 == Some(false) && g.has_flag(id, flags::TIER0) {
+            if reason.is_none() {
+                return Err(ApiError::bad("a reason is required to remove a Tier Zero mark"));
+            }
+            if ch_model::is_well_known_tier0(&oid) && !r.confirm_builtin {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    format!("{name} is built-in Tier Zero: whoever controls it controls the domain whatever the mark says. Set confirm_builtin to unmark it anyway."),
+                ));
+            }
+        }
         let ingest_t0 = {
             let mut base = st2.ingest_tier0.write();
             *base.entry(id).or_insert(g.has_flag(id, flags::TIER0))
@@ -762,7 +780,7 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
         marks.save(&st2.marks_path())?;
         crate::view::invalidate(&st2);
         let mut detail = format!("{name} ({oid}): {}", detail.join(", "));
-        if let Some(why) = r.reason.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        if let Some(why) = reason {
             detail.push_str(&format!("; reason: {}", why.chars().take(500).collect::<String>()));
         }
         Ok((Json(node_json(&loaded.graph, id)), detail))

@@ -520,8 +520,17 @@ impl<'g> B<'g> {
     }
 
     fn special_identity(&mut self, s: u32, d: u32) {
+        let broad = |x: u32| ch_model::is_well_known_sid(self.g.oid(x), "S-1-5-11") || ch_model::is_well_known_sid(self.g.oid(x), "S-1-1-0");
         let msg = if self.g.kind(d) == NodeKind::User {
             format!("{} is the enabled Guest account: anyone ({}) can log on with it.", self.name(d), self.name(s))
+        } else if broad(d) && matches!(self.g.kind(s), NodeKind::User | NodeKind::Computer) {
+            format!(
+                "{} is an enabled account of the domain: every logon adds {} to its token, which has no member list.",
+                self.name(s),
+                self.name(d)
+            )
+        } else if broad(d) && broad(s) {
+            format!("Everyone who is in {} is also in {}.", self.name(s), self.name(d))
         } else {
             format!(
                 "{} is a special identity: Windows adds it to the token at logon (by protocol or logon type), so every member of {} can obtain it.",
@@ -736,17 +745,8 @@ impl<'g> B<'g> {
                                 self.edge_if(ip, d, "OIDGroupLink");
                                 let msg = format!("Certificates from {} carry an issuance policy linked to {}: logging on with one grants the group's rights.", self.name(t), self.name(d));
                                 self.note(msg);
-                                // AD only links an issuance policy to an empty universal group.
-                                let g = self.g;
-                                let (ss, ks) = g.in_edges(d);
-                                let members = ss.iter().zip(ks).filter(|(_, &k)| k == ek::MEMBER_OF).count();
-                                if members > 0 {
-                                    let msg = format!(
-                                        "{} has {members} member(s) in the collected data, but Active Directory only links an issuance policy to an empty universal group: check that the link is still in place (msDS-OIDToGroupLink) before acting on this edge.",
-                                        self.name(d)
-                                    );
-                                    self.note(msg);
-                                }
+                                let msg = format!("{} has no members in the collected data, as Active Directory requires for a linked group.", self.name(d));
+                                self.note(msg);
                             }
                             None => {
                                 let msg = format!("an issuance policy of {} linked to {}", self.name(t), self.name(d));

@@ -7,7 +7,9 @@
 //!   equals the base64-decoded `onPremisesImmutableId` (default Entra Connect
 //!   source anchor). Edges: `User -SyncedToEntraUser-> AZUser` and
 //!   `AZUser -SyncedToADUser-> User`, both traversable (password hash sync /
-//!   pass-through auth one way, password writeback the other).
+//!   pass-through auth one way, password writeback the other). The second
+//!   only with the `password_writeback` ingest option: writeback is off
+//!   unless configured, and the data cannot show it.
 //!   Synced groups get `Group -SyncedToEntraGroup-> AZGroup` (traversable:
 //!   members of the AD group become members of the cloud group) and
 //!   `AZGroup -SyncedToADGroup-> Group` (not traversable: membership of a
@@ -281,7 +283,7 @@ pub fn tier0_nodes(g: &Graph) -> Vec<u32> {
     out
 }
 
-pub fn pass(g: &Graph) -> Vec<Edge> {
+pub fn pass(g: &Graph, opts: &super::PassOptions) -> Vec<Edge> {
     let mut out: AHashSet<(u32, u32, u16)> = AHashSet::new();
     let mut emit = |s: u32, d: u32, kind: &str| {
         if s != d {
@@ -292,7 +294,9 @@ pub fn pass(g: &Graph) -> Vec<Edge> {
     let users = synced(g, NodeKind::AzUser);
     for (ad, az) in link(g, NodeKind::User, &users) {
         emit(ad, az, "SyncedToEntraUser");
-        emit(az, ad, "SyncedToADUser");
+        if opts.password_writeback {
+            emit(az, ad, "SyncedToADUser");
+        }
     }
     for (ad, az) in link(g, NodeKind::Group, &synced(g, NodeKind::AzGroup)) {
         emit(ad, az, "SyncedToEntraGroup");

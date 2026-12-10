@@ -65,7 +65,7 @@ function WatchStatusPanel({ data }: { data: SettingsResponse }) {
 }
 
 const DEFAULT_ANALYSIS: AnalysisSettings = { unified_tier0: true };
-const DEFAULT_INGEST: IngestSettings = { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0, esc15_unpatched_cas: false };
+const DEFAULT_INGEST: IngestSettings = { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0, esc15_unpatched_cas: false, password_writeback: false };
 
 /**
  * PUT /settings replaces the whole object and omitted sections reset to their defaults,
@@ -250,6 +250,19 @@ function IngestPanel({ data, onSaved }: { data: SettingsResponse; onSaved: (r: S
         Version 1 templates that let the requester supply the subject become <code>ADCSESC15</code> attack paths on CAs without the
         CVE-2024-49019 fix. Collected data cannot show whether a CA is patched, so this is off by default; the{" "}
         <em>Schema v1 templates with a supplied subject</em> finding lists the templates either way.
+      </span>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={form.password_writeback ?? false}
+          onChange={(e) => setForm((f) => ({ ...f, password_writeback: e.target.checked }))}
+        />
+        Entra Connect password writeback is on
+      </label>
+      <span className="muted small-text">
+        Then whoever can reset a synced user's password in Entra ID also sets it in AD, so synced Entra users get a{" "}
+        <code>SyncedToADUser</code> path to their AD account. Writeback is off unless someone configured it, and collected data
+        cannot show it.
       </span>
       <p className="notice">
         <span>

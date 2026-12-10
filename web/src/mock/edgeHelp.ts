@@ -306,7 +306,7 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     remediation: "Remove the UPN flag (0x4) from CertificateMappingMethods on domain controllers and remove write access to computer objects.",
   },
   ADCSESC13: {
-    description: "The source principal can enroll (template and CA) in a template without manager approval that allows authentication and carries an issuance policy linked to the target group (OIDGroupLink). Points to the group, not the domain.",
+    description: "The source principal can enroll (template and CA) in a template without manager approval that allows authentication and carries an issuance policy linked to the target group (OIDGroupLink). Points to the group, not the domain. Only for groups without members in the data: Active Directory links issuance policies to empty universal groups only and refuses members while the link exists.",
     abuse: "Enroll and authenticate with the certificate; the resulting logon token contains the linked group (ESC13).",
     remediation: "Remove the issuance policy's group link or restrict enrollment on the template; never link issuance policies to privileged groups.",
   },
@@ -557,7 +557,7 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
   },
   WriteGPLink: {
     description: "The source principal can write the gPLink attribute of the target domain or OU.",
-    abuse: "Link a GPO it controls to the scope and run code on, or change settings for, every user and computer in it (GPO abuse).",
+    abuse: "Link a GPO it controls to the scope and run code on, or change settings for, every user and computer in it (GPO abuse). No GPO is needed with default settings: a gPLink can point at a policy the attacker hosts, using a computer account it may create (ms-DS-MachineAccountQuota) and a DNS record any user may add (the OUned technique), which is why the edge counts on its own.",
     remediation: "Restrict write access to gPLink on scopes that contain Tier Zero objects to Tier Zero administrators; alert on gPLink changes.",
   },
   CoerceToTGT: {
@@ -666,7 +666,7 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     remediation: "Treat the host as at least as privileged as the account; do not grant sMSAs privileges beyond the service they run; prefer gMSAs with a tightly scoped PrincipalsAllowedToRetrieveManagedPassword.",
   },
   ClaimSpecialIdentity: {
-    description: "Membership of the target special identity is decided when a principal authenticates, not by a member list, so any authenticated principal (the source) can obtain it: for example Network (S-1-5-2), This Organization (S-1-5-15), NTLM Authentication (S-1-64-10), Schannel Authentication (S-1-64-14) or Key Trust (S-1-18-4). From Everyone, the edge points to the domain's Guest account when it is enabled.",
+    description: "Membership of the target special identity is decided when a principal authenticates, not by a member list, so any authenticated principal (the source) can obtain it: for example Network (S-1-5-2), This Organization (S-1-5-15), NTLM Authentication (S-1-64-10), Schannel Authentication (S-1-64-14) or Key Trust (S-1-18-4). Every enabled user and computer also gets the edge to its domain's Authenticated Users (S-1-5-11), and Authenticated Users to Everyone (S-1-1-0): these broad identities have no member list either. From Everyone, the edge points to the domain's Guest account when it is enabled.",
     abuse: "Authenticate in the way that adds the identity to the token (over the network, with NTLM, with a certificate over Schannel, with shadow credentials over PKINIT) and use the rights granted to it; log on as Guest when it is enabled.",
     remediation: "Do not grant rights to special identities; remove such ACEs and keep the Guest account disabled.",
   },

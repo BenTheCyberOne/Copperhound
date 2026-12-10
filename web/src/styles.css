@@ -4042,9 +4042,20 @@ details.disclosure[open] > summary {
   .findings-table .impact {
     min-width: 0;
   }
+  /* Titles wrap between words; only a word too long for the column breaks. */
   .findings-table td,
   .identities-table td {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+  }
+  /* The title gets the width: ATT&CK ids and the impact wording are on the finding page. */
+  .findings-table .mitre-chips,
+  .findings-table .impact-track,
+  .findings-table .impact-through {
+    display: none;
+  }
+  .findings-table .impact-cell {
+    width: auto;
+    max-width: 110px;
   }
   .identities-table th:first-child,
   .identities-table td:first-child {
@@ -4052,6 +4063,34 @@ details.disclosure[open] > summary {
   }
   .identities-table td:nth-child(6) {
     min-width: 0;
+  }
+  /* Users: sign-in, creation and token columns give way to the actions. */
+  .users-table th:nth-child(5),
+  .users-table td:nth-child(5),
+  .users-table th:nth-child(6),
+  .users-table td:nth-child(6),
+  .users-table th:nth-child(7),
+  .users-table td:nth-child(7) {
+    display: none;
+  }
+  /* A flex cell won't shrink inside the table: stack the buttons instead. */
+  .users-table .row-actions {
+    display: table-cell;
+    white-space: normal;
+  }
+  .users-table .row-actions button {
+    display: block;
+    width: 100%;
+    margin: 0 0 4px;
+    white-space: normal;
+  }
+  .users-table select {
+    max-width: 84px;
+  }
+  .users-table th,
+  .users-table td {
+    padding-left: 5px;
+    padding-right: 5px;
   }
   /* The reasons stay one tap away ("all N"). */
   .identities-table .reasons-text {

@@ -103,7 +103,7 @@ pub fn pass(g: &Graph) -> Vec<Edge> {
     for (dc, d) in dc_for(g) {
         out.insert((dc, d, ek_of("DCFor")));
     }
-    for (s, d) in special_identities(g) {
+    for (s, d) in special_identities(g).into_iter().chain(implicit_broad_groups(g)) {
         out.insert((s, d, ek_of("ClaimSpecialIdentity")));
     }
     for (s, d) in protected_by_adminsdholder(g) {
@@ -177,6 +177,55 @@ pub(crate) fn special_identities(g: &Graph) -> Vec<(u32, u32)> {
         let everyone = g.lookup(&format!("{}-S-1-1-0", g.name(d))).filter(|&x| g.kind(x) == NodeKind::Group);
         if let Some(e) = everyone {
             out.push((e, guest));
+        }
+    }
+    out
+}
+
+/// Implicit membership of the broad built-in identities, which have no member
+/// list: every enabled user and computer of a domain → its Authenticated Users
+/// (S-1-5-11), and Authenticated Users → Everyone (S-1-1-0); without
+/// Authenticated Users in the graph, accounts → Everyone directly. Without
+/// these, rights granted to (or groups nested under) Authenticated Users or
+/// Everyone reach nobody and never count as exposure. Accounts of other
+/// domains (which authenticate across trusts too) are not linked: an
+/// undercount, never an invented path.
+pub(crate) fn implicit_broad_groups(g: &Graph) -> Vec<(u32, u32)> {
+    let group = |name: &str, sid: &str| g.lookup(&format!("{name}-{sid}")).filter(|&x| g.kind(x) == NodeKind::Group);
+    // Per domain: the group accounts are linked to (Authenticated Users, else Everyone).
+    let mut entry: AHashMap<u32, u32> = AHashMap::new();
+    let mut out = Vec::new();
+    for d in (0..g.node_count() as u32).filter(|&i| g.kind(i) == NodeKind::Domain) {
+        let name = g.name(d);
+        let (au, everyone) = (group(name, "S-1-5-11"), group(name, "S-1-1-0"));
+        if let (Some(a), Some(e)) = (au, everyone) {
+            out.push((a, e));
+        }
+        if let Some(x) = au.or(everyone) {
+            entry.insert(d, x);
+        }
+    }
+    if entry.is_empty() {
+        return out;
+    }
+    for id in 0..g.node_count() as u32 {
+        if !matches!(g.kind(id), NodeKind::User | NodeKind::Computer) || !g.has_flag(id, flags::ENABLED) {
+            continue;
+        }
+        // The SID prefix names the domain for nearly every account; the
+        // property lookup (a JSON parse) is the fallback.
+        let oid = g.oid(id);
+        let by_sid = oid
+            .starts_with("S-1-5-21-")
+            .then(|| oid.rsplit_once('-'))
+            .flatten()
+            .and_then(|(p, _)| g.lookup(p))
+            .filter(|&d| g.kind(d) == NodeKind::Domain);
+        let Some(d) = by_sid.or_else(|| domain_of(g, id)) else { continue };
+        if let Some(&x) = entry.get(&d) {
+            if x != id {
+                out.push((id, x));
+            }
         }
     }
     out

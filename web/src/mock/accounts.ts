@@ -239,7 +239,7 @@ export function denied(who: Principal, req: ApiRequest, need: Role): ApiResponse
 let settings: ServerSettings = {
   watch: { enabled: false, dir: "", mode: "replace", settle_seconds: 30, archive: true, keep_archives: 5 },
   analysis: { unified_tier0: true },
-  ingest: { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0, esc15_unpatched_cas: false },
+  ingest: { merge_policy: "newest", session_window_hours: 0, session_max_age_days: 0, esc15_unpatched_cas: false, password_writeback: false },
   agent: { retention_days: 30, stale_days: 90 },
   retention: { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0, keep_graphs: 3 },
 };
@@ -432,6 +432,7 @@ export function routeAccounts(who: Principal, req: ApiRequest): ApiResponse | nu
         session_window_hours: hours,
         session_max_age_days: ingest?.session_max_age_days ?? 0,
         esc15_unpatched_cas: ingest?.esc15_unpatched_cas ?? false,
+        password_writeback: ingest?.password_writeback ?? false,
       },
       agent: { retention_days: keep, stale_days: stale },
       retention: { history_days: 0, archive_days: 0, uploads_days: 0, audit_days: 0, keep_graphs: 3, ...(b as Partial<ServerSettings>).retention },

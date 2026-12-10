@@ -156,7 +156,7 @@ fn change_since_previous_snapshot() {
     // Names are upper-cased on ingest; U0 is a plan step.
     assert!(!html.contains("<SCRIPT>") && html.contains("&lt;SCRIPT&gt;X&lt;/SCRIPT&gt;"), "escaped in HTML");
     let first = d.blocks.iter().filter_map(|b| if let Block::Steps(s) = b { Some(text(&s[0])) } else { None }).next_back().unwrap();
-    assert!(first.starts_with("Remove 1 permission that makes ") && first.contains(": 1 fewer principal can reach"), "{first}");
+    assert!(first.starts_with("Remove 1 relationship that makes ") && first.contains(": 1 fewer principal can reach"), "{first}");
     assert!(html.contains(&format!("New: </b>{}", title("tier0-control"))));
     let md = String::from_utf8(render_executive(&input, "md")).unwrap();
     assert!(!md.contains("<SCRIPT>") && md.contains("&lt;SCRIPT&gt;"), "escaped in Markdown");

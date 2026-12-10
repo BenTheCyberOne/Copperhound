@@ -101,6 +101,10 @@ pub struct IngestOptions {
     /// "EKUwu"): draw `ADCSESC15` from version 1 templates with a supplied
     /// subject. The data cannot tell whether a CA is patched.
     pub esc15_unpatched_cas: bool,
+    /// Entra Connect password writeback is on: draw `SyncedToADUser` (whoever
+    /// resets a synced user's password in Entra ID sets it in AD). Off by
+    /// default: writeback is a tenant feature the collected data cannot show.
+    pub password_writeback: bool,
 }
 
 impl Default for IngestOptions {
@@ -113,6 +117,7 @@ impl Default for IngestOptions {
             session_window_secs: 0,
             session_max_age_secs: 0,
             esc15_unpatched_cas: false,
+            password_writeback: false,
         }
     }
 }

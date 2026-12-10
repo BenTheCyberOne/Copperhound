@@ -22,6 +22,11 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   next posture snapshot will show the jump; it is the rule change, not the environment.
 - Rebuilds now keep the last 3 graphs for past-snapshot queries, each as large as the current one. Set
   **Data retention → Past graphs kept** lower (0 keeps none) if disk is tight.
+- Rebuild again after this release, and expect exposure to move: enabled accounts now count as members of
+  Authenticated Users and Everyone, so rights given to those groups (or groups nested under them) become
+  exposure; partner domains you only reference and templates no CA publishes are no longer Tier Zero;
+  `SyncedToADUser` needs the new `password_writeback` ingest setting (Admin → Server) if you use Entra password
+  writeback.
 
 ### Added
 
@@ -178,7 +183,34 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   groups offers one function per option; trust fixes name the real domains. Exec report "What to fix first"
   leads with the findings that cut the most paths, and the plan explains its running totals.
 - CHQL `EXISTS {…}` / `COUNT {…}` / `COLLECT {…}` give a hint, and an unknown label is a semantic error.
-  Query results carry `query_limit`.
+  Query results carry `query_limit`. Pattern comprehensions get a clear "not supported" error.
+- Second round of usability testing:
+  - Every enabled user and computer gets `ClaimSpecialIdentity` to its domain's Authenticated Users, and
+    Authenticated Users to Everyone; new critical finding `broad-group-in-tier0` (Domain Users, Authenticated
+    Users or Everyone nested into a Tier Zero group).
+  - Domains that were only referenced (by a trust) and share no forest with a collected domain are not Tier
+    Zero, nor are certificate templates no enterprise CA publishes. Data quality lists uncollected domains.
+  - `SyncedToADUser` only with the `password_writeback` ingest setting (CLI `--password-writeback`).
+  - `ADCSESC13` only to linked groups without members (AD refuses members in a linked group).
+  - Unmarking Tier Zero needs a reason; built-in Tier Zero (Domain Admins, domain controllers, ...) also needs
+    `confirm_builtin` (409 otherwise). Node details carry `tier0_builtin`; Tier Zero zone members carry
+    `tier0_reason` and `tier0_derived` (shown as "Why Tier Zero").
+  - Snapshot compare detects data that shrank in one domain (`data_drops[].domain`), not only overall.
+  - Identity risk: any path to Tier Zero is at least Medium.
+  - Fix commands: every AD and Group Policy cmdlet targets the changed object's domain (`-Server`), AD CS
+    objects are looked up in the configuration partition, the undo line prints correctly, trust fixes read the
+    trust type, and DCSync fixes for sync-looking accounts warn about password hash sync. Node findings
+    (`coerce-to-tgt`, `asrep-roastable`, `kerberoastable-privileged`) have fix commands again, and
+    `coerce-to-tgt` items can go to the fix list.
+  - Report CSV lists accepted findings and items with a `status` column instead of leaving them out. The
+    Findings header shows the live hygiene score.
+  - Planner and executive report show the biggest "levers" (kinds of access whose removal cuts most
+    exposure) when single fixes cut little. Shortest paths show the strongest of parallel edges.
+  - `tier0-control` leaves Entra Connect server admins to `entra-connect-admins`; `az-hybrid-group-roles`
+    covers Azure roles of synced groups; the Domain Admins share query counts enabled users only.
+  - Canvas: graphs up to 300 nodes keep their labels when zoomed out to fit (open legend), opening the
+    drawer keeps the scale and brings the selected node into view, long paths fold into rows, and large or
+    node-only query results are also listed as a table. A new query clears the previous table.
 
 ### Security
 

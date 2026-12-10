@@ -25,6 +25,8 @@ pub struct PassOptions {
     /// Enterprise CAs lack the November 2024 update (CVE-2024-49019), so
     /// version 1 templates with a supplied subject give `ADCSESC15` edges.
     pub esc15_unpatched_cas: bool,
+    /// Password writeback is on: `SyncedToADUser` edges.
+    pub password_writeback: bool,
 }
 
 pub type Pass = fn(&Graph, &PassOptions) -> Vec<Edge>;
@@ -36,7 +38,7 @@ pub const PASSES: &[(&str, Pass)] = &[
     ("adcs", adcs::pass),
     ("ntlm", |g, _| ntlm::pass(g)),
     ("azure", |g, _| azure::pass(g)),
-    ("hybrid", |g, _| hybrid::pass(g)),
+    ("hybrid", hybrid::pass),
     ("ca", |g, _| ca::pass(g)),
 ];
 
@@ -45,6 +47,53 @@ pub const PASSES: &[(&str, Pass)] = &[
 /// SSO computer account. See [`hybrid::tier0_nodes`].
 pub fn tier0_nodes(g: &Graph) -> Vec<u32> {
     hybrid::tier0_nodes(g)
+}
+
+/// Nodes the by-kind default makes Tier Zero at merge time that are not, now
+/// that edges exist:
+///
+/// - domains that were not collected (only referenced, e.g. by a trust) and
+///   share no forest with a collected domain: a partner forest is outside
+///   this security boundary; trust abuse edges (SID history, TGT
+///   delegation) still model what control of it gives;
+/// - certificate templates not published to any enterprise CA: no CA issues
+///   from them. Control of a published template is control of what its CAs
+///   issue (ESC4), whatever its current settings, so those stay Tier Zero.
+///
+/// Well-known Tier Zero and collector high-value flags are left alone.
+pub fn default_tier0_exceptions(g: &Graph) -> Vec<u32> {
+    let collected = |i: u32| g.props(i).len() > 2;
+    let sft = g.edge_kind_id("SameForestTrust");
+    let published_to = g.edge_kind_id("PublishedTo");
+    let mut out = Vec::new();
+    for i in 0..g.node_count() as u32 {
+        if !g.has_flag(i, ch_model::flags::TIER0) || g.has_flag(i, ch_model::flags::HIGHVALUE) {
+            continue;
+        }
+        match g.kind(i) {
+            NodeKind::Domain if !collected(i) => {
+                let in_forest = sft.is_some_and(|k| {
+                    let (os, oks) = g.out_edges(i);
+                    let (is, iks) = g.in_edges(i);
+                    os.iter().zip(oks).chain(is.iter().zip(iks)).any(|(&d, &kk)| kk == k && collected(d))
+                });
+                if !in_forest {
+                    out.push(i);
+                }
+            }
+            NodeKind::CertTemplate => {
+                let published = published_to.is_some_and(|k| {
+                    let (ds, ks) = g.out_edges(i);
+                    ds.iter().zip(ks).any(|(&d, &kk)| kk == k && g.kind(d) == NodeKind::EnterpriseCa)
+                });
+                if !published {
+                    out.push(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Built-in groups that hold (nearly) every principal: their members are never
@@ -365,7 +414,7 @@ pub fn tier0_reason(g: &Graph, id: u32) -> Option<String> {
         NodeKind::EnterpriseCa | NodeKind::RootCa | NodeKind::AiaCa | NodeKind::NtAuthStore => {
             Some("AD CS trust object: whoever controls it can issue certificates that log on as anyone.")
         }
-        NodeKind::CertTemplate => Some("Certificate template: write access lets anyone make it issue logon certificates for any user (ESC4)."),
+        NodeKind::CertTemplate => Some("Certificate template published to an enterprise CA: write access lets anyone make it issue logon certificates for any user (ESC4)."),
         NodeKind::AzTenant => Some("Entra tenant."),
         NodeKind::AzRole => Some("Tier Zero Entra role: its holders can take over the tenant."),
         _ => None,
@@ -383,9 +432,6 @@ pub fn tier0_reason(g: &Graph, id: u32) -> Option<String> {
         if out().any(|(_, k)| k == hosts_ca) {
             return Some("Hosts a certificate authority.".into());
         }
-    }
-    if hybrid::tier0_nodes(g).binary_search(&id).is_ok() {
-        return Some("Entra Connect: a sync account, the server that holds its credentials, or the Seamless SSO account.".into());
     }
     if g.has_flag(id, HIGHVALUE) {
         return Some("Marked high value by the collector.".into());
@@ -405,6 +451,10 @@ pub fn tier0_reason(g: &Graph, id: u32) -> Option<String> {
     }
     if let Some((d, _)) = out().find(|&(d, k)| k == ek::GP_LINK && t0(d)) {
         return Some(format!("Linked to {}: whoever edits this GPO runs code on the Tier Zero objects there.", named(d)));
+    }
+    // Last: detecting Entra Connect reads every account's properties.
+    if hybrid::tier0_nodes(g).binary_search(&id).is_ok() {
+        return Some("Entra Connect: a sync account, the server that holds its credentials, or the Seamless SSO account.".into());
     }
     Some("Tagged Tier Zero at ingest.".into())
 }

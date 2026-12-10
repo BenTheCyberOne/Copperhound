@@ -40,22 +40,22 @@ pub const SOURCES: &[Source] = &[
     Source {
         id: "ca_keys",
         label: "CA certificate keys",
-        how: "LDAP data: the built-in collector, an LDIF dump or AD Explorer. SharpHound doesn't read CA certificates. Graphs built before 1.0 need one rebuild.",
+        how: "LDAP data: the built-in collector, an LDIF dump or AD Explorer. SharpHound doesn't read CA certificates. Graphs built by an older version need one rebuild.",
     },
     Source {
         id: "template_keys",
         label: "Certificate template key sizes",
-        how: "LDAP data: the built-in collector, an LDIF dump or AD Explorer. Graphs built before 1.0 need one rebuild.",
+        how: "LDAP data: the built-in collector, an LDIF dump or AD Explorer. Graphs built by an older version need one rebuild.",
     },
     Source {
         id: "kerberos_enc",
         label: "Kerberos encryption types",
-        how: "SharpHound CE, or LDAP data. Graphs built before 1.0 need one rebuild.",
+        how: "SharpHound CE, or LDAP data. Graphs built by an older version need one rebuild.",
     },
     Source {
         id: "tiers",
         label: "Server and workstation tiers",
-        how: "Computers need their operating system (SharpHound or LDAP data) to be placed in Tier 1 or Tier 2. Graphs built before 1.0 need one rebuild.",
+        how: "Computers need their operating system (SharpHound or LDAP data) to be placed in Tier 1 or Tier 2. Graphs built by an older version need one rebuild.",
     },
     Source {
         id: "passwords",

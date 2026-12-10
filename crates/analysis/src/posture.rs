@@ -31,38 +31,81 @@ pub struct Snapshot {
     pub kinds: BTreeMap<String, u64>,
 }
 
+/// Separates the kind from the domain in per-domain keys (`User|CORP.LOCAL`).
+const DOMAIN_SEP: char = '|';
+
+/// Domain (or tenant) of a node, from its name: `BOB@CORP.LOCAL`,
+/// `WS01.CORP.LOCAL` (computers). `None` when the name carries none.
+fn name_domain(g: &Graph, i: u32) -> Option<&str> {
+    let n = g.name(i);
+    match n.rsplit_once('@') {
+        Some((_, d)) if !d.is_empty() => Some(d),
+        _ if g.kind_name(i) == "Computer" => n.split_once('.').map(|(_, d)| d).filter(|d| !d.is_empty()),
+        _ => None,
+    }
+}
+
 /// Objects per node kind that a collector described (placeholders created
-/// for objects only referenced by id carry no properties and don't count).
+/// for objects only referenced by id carry no properties and don't count):
+/// `User` for the whole graph, and `User|CORP.LOCAL` per domain, so one
+/// domain's missing file shows even when another domain grew.
 pub fn collected_kind_counts(g: &Graph) -> BTreeMap<String, u64> {
     let mut m = BTreeMap::new();
     for i in 0..g.node_count() as u32 {
         if g.props(i).len() > 2 {
-            *m.entry(g.kind_name(i).to_string()).or_default() += 1;
+            let kind = g.kind_name(i);
+            *m.entry(kind.to_string()).or_default() += 1;
+            if let Some(d) = name_domain(g, i) {
+                *m.entry(format!("{kind}{DOMAIN_SEP}{}", d.to_ascii_uppercase())).or_default() += 1;
+            }
         }
     }
     m
 }
 
-/// A node kind whose collected objects fell sharply between two snapshots.
+/// A node kind whose collected objects fell sharply between two snapshots,
+/// in the whole graph or (`domain`) in one domain.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DataDrop {
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     pub before: u64,
     pub after: u64,
 }
 
-/// Kinds that lost at least half their collected objects (and at least 5).
-/// Empty when either side has no counts (snapshots from before 1.0).
+impl DataDrop {
+    /// "User data of CORP.LOCAL" / "GPO data".
+    fn what(&self) -> String {
+        match &self.domain {
+            Some(d) => format!("{} data of {d}", self.kind),
+            None => format!("{} data", self.kind),
+        }
+    }
+}
+
+/// Kinds that lost at least half their collected objects (and at least 5),
+/// per domain and for the whole graph; a domain's drop is not repeated for
+/// the whole graph. Empty when either side has no counts (snapshots from
+/// before 1.0).
 pub fn data_drops(from: &BTreeMap<String, u64>, to: &BTreeMap<String, u64>) -> Vec<DataDrop> {
     if from.is_empty() || to.is_empty() {
         return Vec::new();
     }
-    from.iter()
+    let mut out: Vec<DataDrop> = from
+        .iter()
         .filter_map(|(k, &before)| {
             let after = to.get(k).copied().unwrap_or(0);
-            (before >= 5 && after * 2 <= before).then(|| DataDrop { kind: k.clone(), before, after })
+            let (kind, domain) = match k.split_once(DOMAIN_SEP) {
+                Some((kind, d)) => (kind.to_string(), Some(d.to_string())),
+                None => (k.clone(), None),
+            };
+            (before >= 5 && after * 2 <= before).then_some(DataDrop { kind, domain, before, after })
         })
-        .collect()
+        .collect();
+    let per_domain: Vec<String> = out.iter().filter(|d| d.domain.is_some()).map(|d| d.kind.clone()).collect();
+    out.retain(|d| d.domain.is_some() || !per_domain.contains(&d.kind));
+    out
 }
 
 /// Finding items per snapshot, for diffs: finding id → (key → label).
@@ -139,14 +182,15 @@ pub fn diff_with_data(from: &SnapshotItems, to: &SnapshotItems, drops: &[DataDro
             removed: removed.len(),
             added_items: to_labels(&added),
             removed_items: to_labels(&removed),
-            unmeasurable: def.filter(|_| !removed.is_empty()).and_then(|d| dropped_need(d.query, drops)),
+            unmeasurable: def.filter(|_| !removed.is_empty()).and_then(|d| dropped_need(d.query, drops, &removed)),
         });
     }
     out
 }
 
-/// "GPO data shrank from 12 to 0 objects" when `query` needs a dropped kind.
-fn dropped_need(query: &str, drops: &[DataDrop]) -> Option<String> {
+/// "GPO data shrank from 12 to 0 objects" when `query` needs a dropped kind
+/// (for a domain's drop: and an item of that domain was removed).
+fn dropped_need(query: &str, drops: &[DataDrop], removed: &[(&String, &String)]) -> Option<String> {
     if drops.is_empty() {
         return None;
     }
@@ -157,8 +201,17 @@ fn dropped_need(query: &str, drops: &[DataDrop]) -> Option<String> {
         .flatten()
         .filter_map(|n| if let ch_query::Need::Label(l) = n { Some(l) } else { None })
         .collect();
-    let d = drops.iter().find(|d| labels.iter().any(|l| l.eq_ignore_ascii_case(&d.kind)))?;
-    Some(format!("{} data shrank from {} to {} objects: these items may no longer be collected rather than fixed.", d.kind, d.before, d.after))
+    let in_domain = |d: &str| {
+        let (at, dot) = (format!("@{d}"), format!(".{d}"));
+        removed.iter().any(|(_, l)| {
+            let l = l.to_ascii_uppercase();
+            l.contains(&at) || l.contains(&dot)
+        })
+    };
+    let d = drops
+        .iter()
+        .find(|d| labels.iter().any(|l| l.eq_ignore_ascii_case(&d.kind)) && d.domain.as_deref().is_none_or(in_domain))?;
+    Some(format!("{} shrank from {} to {} objects: these items may no longer be collected rather than fixed.", d.what(), d.before, d.after))
 }
 
 #[cfg(test)]
@@ -174,12 +227,30 @@ mod tests {
         let before: BTreeMap<String, u64> = [("GPO".to_string(), 12), ("User".to_string(), 100)].into();
         let after: BTreeMap<String, u64> = [("User".to_string(), 99)].into();
         let drops = data_drops(&before, &after);
-        assert_eq!(drops, [DataDrop { kind: "GPO".into(), before: 12, after: 0 }]);
+        assert_eq!(drops, [DataDrop { kind: "GPO".into(), domain: None, before: 12, after: 0 }]);
         let d = diff_with_data(&a, &b, &drops, 10);
         let gpo = d.iter().find(|x| x.id == "gpo-control").unwrap();
         assert!(gpo.unmeasurable.as_deref().is_some_and(|m| m.starts_with("GPO data shrank from 12 to 0")), "{gpo:?}");
         assert!(d.iter().find(|x| x.id == "asrep-roastable").unwrap().unmeasurable.is_none());
         assert!(data_drops(&BTreeMap::new(), &after).is_empty(), "old snapshots have no counts");
+    }
+
+    #[test]
+    fn one_domain_losing_its_users_is_a_drop() {
+        // Forest-wide the users barely change (CORP grew), but CHILD lost them all.
+        let before: BTreeMap<String, u64> =
+            [("User".to_string(), 100), ("User|CORP.LOCAL".to_string(), 60), ("User|CHILD.CORP.LOCAL".to_string(), 40)].into();
+        let after: BTreeMap<String, u64> = [("User".to_string(), 90), ("User|CORP.LOCAL".to_string(), 90)].into();
+        let drops = data_drops(&before, &after);
+        assert_eq!(drops, [DataDrop { kind: "User".into(), domain: Some("CHILD.CORP.LOCAL".into()), before: 40, after: 0 }]);
+        let mut a = SnapshotItems::default();
+        a.findings.insert("asrep-roastable".into(), [("u1".into(), "SVC1@CHILD.CORP.LOCAL".into())].into());
+        a.findings.insert("kerberoastable-privileged".into(), [("u2".into(), "SVC2@CORP.LOCAL".into())].into());
+        let d = diff_with_data(&a, &SnapshotItems::default(), &drops, 10);
+        let child = d.iter().find(|x| x.id == "asrep-roastable").unwrap();
+        assert!(child.unmeasurable.as_deref().is_some_and(|m| m.starts_with("User data of CHILD.CORP.LOCAL shrank from 40 to 0")), "{child:?}");
+        // An item of the other domain was really fixed.
+        assert!(d.iter().find(|x| x.id == "kerberoastable-privileged").unwrap().unmeasurable.is_none());
     }
 
     #[test]

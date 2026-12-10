@@ -14,6 +14,60 @@ pub fn exposure_with(g: &Graph, targets: &[u32], removal: &Removal, top_k: usize
     exposure_analysis(g, targets, |s, d, k| f.allows(k) && !removal.blocks(s, d, k), top_k, |_, _, _| true)
 }
 
+/// A kind of access and how much exposure would go if no principal outside
+/// the targets held it: not one change, but a measure of which practice
+/// (tiered logons, local admin rights, ACL hygiene, ...) matters most when
+/// single fixes cut little because most principals have several paths.
+#[derive(Debug, Clone, Serialize)]
+pub struct Lever {
+    pub kind: String,
+    pub edges: u64,
+    pub principals_cut: u64,
+    pub percent: f64,
+}
+
+/// Structural kinds (membership, containment, forest and sync plumbing) that
+/// are not practices one can remove wholesale.
+const NOT_LEVERS: &[&str] = &[
+    "MemberOf", "AZMemberOf", "Contains", "AZContains", "ClaimSpecialIdentity", "SameForestTrust", "DCFor", "SyncedToEntraUser",
+    "SyncedToADUser", "SyncedToEntraGroup", "AZRunsAs", "AZScopedTo",
+];
+
+/// The `top` kinds whose removal (every edge of the kind) cuts the most
+/// principals off `targets`, largest first; kinds that cut nobody are left
+/// out.
+pub fn kind_levers(g: &Graph, targets: &[u32], top: usize) -> Vec<Lever> {
+    let base = exposure_with(g, targets, &Removal::default(), 0).exposed_principals;
+    if base == 0 || top == 0 {
+        return Vec::new();
+    }
+    let f = EdgeFilter::traversable(g);
+    let mut counts = vec![0u64; g.edge_kind_count()];
+    for &k in g.all_edge_kinds() {
+        counts[k as usize] += 1;
+    }
+    let kinds: Vec<u16> = (0..g.edge_kind_count() as u16)
+        .filter(|&k| counts[k as usize] > 0 && f.allows(k) && !NOT_LEVERS.contains(&g.edge_kind_name(k)))
+        .collect();
+    let mut out: Vec<Lever> = kinds
+        .par_iter()
+        .filter_map(|&k| {
+            let removal = Removal { kinds: [k].into_iter().collect(), ..Default::default() };
+            let after = exposure_with(g, targets, &removal, 0).exposed_principals;
+            let cut = base.saturating_sub(after);
+            (cut > 0).then(|| Lever {
+                kind: g.edge_kind_name(k).to_string(),
+                edges: counts[k as usize],
+                principals_cut: cut,
+                percent: 100.0 * cut as f64 / base as f64,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.principals_cut.cmp(&a.principals_cut).then_with(|| a.kind.cmp(&b.kind)));
+    out.truncate(top);
+    out
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SimResult {
     pub before: Tier0Report,

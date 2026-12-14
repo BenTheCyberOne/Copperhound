@@ -795,10 +795,6 @@ pub async fn zone_members_api(State(st): St, Extension(who): Extension<Principal
     .await
 }
 
-/// Choke points whose `cut` (principals that lose every path when only that
-/// edge goes) is measured: one exposure analysis each.
-const CHOKE_CUT_MAX: usize = 50;
-
 pub async fn zone_exposure(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Query(q): Query<PageQ>) -> Result<Json<Value>, ApiError> {
     let top = q.top.unwrap_or(25).min(1000);
     with_zone(st, who, id, move |g, m| {
@@ -806,24 +802,12 @@ pub async fn zone_exposure(State(st): St, Extension(who): Extension<Principal>, 
         let rep = exposure_with(g, m, &Removal::default(), top);
         // Flow counts shortest paths through an edge; most of those principals
         // have other routes. `cut` is what removing the edge alone changes:
-        // the principals that lose every path into the zone.
-        use rayon::prelude::*;
-        let cuts: Vec<u64> = rep
-            .choke_points
-            .par_iter()
-            .take(top.min(CHOKE_CUT_MAX))
-            .map(|c| {
-                let mut r = Removal::default();
-                r.edges.insert((c.src, c.dst, c.kind));
-                rep.exposed_principals.saturating_sub(exposure_with(g, m, &r, 0).exposed_principals)
-            })
-            .collect();
+        // the principals that lose every path into the zone. Same edge rule
+        // as `exposure_with`: traversable kinds.
+        let f = ch_engine::EdgeFilter::traversable(g);
+        let cuts = crate::api::choke_cuts(g, m, &rep, top.min(crate::api::CHOKE_CUT_MAX), |_, _, k| f.allows(k));
         let mut out = crate::api::tier0_json(g, &rep, top, 0.0);
-        if let Some(cps) = out["choke_points"].as_array_mut() {
-            for (cp, cut) in cps.iter_mut().zip(cuts) {
-                cp["cut"] = json!(cut);
-            }
-        }
+        crate::api::add_cuts(&mut out, &cuts);
         out["elapsed_ms"] = json!(t.elapsed().as_secs_f64() * 1e3);
         Ok(Json(out))
     })

@@ -4,7 +4,6 @@ use crate::auth::Auth;
 use ahash::AHashMap;
 use anyhow::{Context, Result};
 use parking_lot::{Mutex, RwLock};
-use ch_engine::Tier0Report;
 use ch_model::flags;
 use ch_store::Graph;
 use serde::{Deserialize, Serialize};
@@ -21,7 +20,7 @@ pub struct Loaded {
     pub loaded_at: SystemTime,
     pub node_kinds: Vec<(String, u64)>,
     pub edge_kinds: Vec<(String, u64)>,
-    pub tier0_cache: Option<(usize, Tier0Report, f64)>,
+    pub tier0_cache: Option<crate::api::Tier0Cached>,
     /// 0 for the loaded graph; an environment view's id otherwise
     /// ([`crate::view`]). Node ids differ between them.
     pub scope: u32,

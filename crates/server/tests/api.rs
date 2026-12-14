@@ -419,6 +419,21 @@ async fn v12_findings_simulation_zones_posture() {
     let (s, _) = call(&app, json_req("POST", "/api/v1/simulate", Some(t), json!({"remove_kinds": ["Nope"]}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 
+    // Each choke point's `cut` is exactly what the simulator reports for
+    // removing only that edge, on /tier0 (cached) and on the zone report.
+    for url in ["/api/v1/tier0?top=8", "/api/v1/tier0?top=8", "/api/v1/zones/tier0/exposure?top=8"] {
+        let (s, rep) = call(&app, get(url, t)).await;
+        assert_eq!(s, StatusCode::OK, "{rep}");
+        let cps = rep["choke_points"].as_array().unwrap();
+        assert!(!cps.is_empty(), "{rep}");
+        for cp in cps {
+            let edge = json!({"src": cp["src"]["id"], "dst": cp["dst"]["id"], "kind": cp["kind"]});
+            let (s, v) = call(&app, json_req("POST", "/api/v1/simulate", Some(t), json!({"remove_edges": [edge]}))).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            assert_eq!(cp["cut"].as_u64(), v["reduction"].as_u64(), "{url}: {cp}");
+        }
+    }
+
     let (s, v) = call(&app, json_req("POST", "/api/v1/remediation-plan", Some(t), json!({"steps": 3}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let steps = v["steps"].as_array().unwrap();

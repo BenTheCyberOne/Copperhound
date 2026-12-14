@@ -990,6 +990,51 @@ pub struct Tier0Q {
     session_max_age_days: Option<u64>,
 }
 
+/// Choke points whose `cut` is measured (one exposure analysis each).
+pub const CHOKE_CUT_MAX: usize = 25;
+
+/// A Tier Zero report as cached: choke points kept, report, compute time (ms)
+/// and the `cut` of the first choke points.
+pub type Tier0Cached = (usize, ch_engine::Tier0Report, f64, Vec<u64>);
+
+/// For the first `n` choke points: the principals that lose every path to
+/// `targets` when only that edge goes, under the same `allow` rule the report
+/// was computed with (so `cut` and `exposed_principals` agree).
+pub fn choke_cuts(g: &ch_store::Graph, targets: &[u32], rep: &ch_engine::Tier0Report, n: usize, allow: impl Fn(u32, u32, u16) -> bool + Sync) -> Vec<u64> {
+    use rayon::prelude::*;
+    rep.choke_points
+        .par_iter()
+        .take(n)
+        .map(|c| {
+            let without = ch_engine::exposure_analysis(g, targets, |s, d, k| !(s == c.src && d == c.dst && k == c.kind) && allow(s, d, k), 0, |_, _, _| true);
+            rep.exposed_principals.saturating_sub(without.exposed_principals)
+        })
+        .collect()
+}
+
+/// Puts each choke point's `cut` into a `tier0_json` object.
+pub fn add_cuts(out: &mut Value, cuts: &[u64]) {
+    if let Some(cps) = out["choke_points"].as_array_mut() {
+        for (cp, cut) in cps.iter_mut().zip(cuts) {
+            cp["cut"] = json!(cut);
+        }
+    }
+}
+
+/// `/tier0` with its cuts, for one edge filter.
+fn tier0_with_cuts(g: &ch_store::Graph, f: &EdgeFilter, top: usize) -> (ch_engine::Tier0Report, Vec<u64>) {
+    let rep = tier0_analysis(g, f, top.max(25));
+    let targets = g.nodes_with_flag(ch_model::flags::TIER0);
+    let cuts = choke_cuts(g, &targets, &rep, CHOKE_CUT_MAX, |s, d, k| f.permits(g, s, d, k));
+    (rep, cuts)
+}
+
+fn tier0_cached_json(g: &ch_store::Graph, c: &Tier0Cached, top: usize) -> Value {
+    let mut out = tier0_json(g, &c.1, top, c.2);
+    add_cuts(&mut out, &c.3);
+    out
+}
+
 pub async fn tier0(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Query(q): Query<Tier0Q>) -> ApiResult {
     let top = q.top.unwrap_or(25).min(1000);
     let st2 = st.clone();
@@ -1000,8 +1045,9 @@ pub async fn tier0(State(st): St, axum::Extension(who): axum::Extension<crate::a
             let l = crate::view::loaded(&st2, &who)?;
             let g = &l.graph;
             let f = EdgeFilter::traversable(g).unified_tier0(st2.settings.lock().analysis.unified_tier0).session_max_age(g, days);
-            let rep = tier0_analysis(g, &f, top.max(25));
+            let (rep, cuts) = tier0_with_cuts(g, &f, top);
             let mut out = tier0_json(g, &rep, top, t.elapsed().as_secs_f64() * 1e3);
+            add_cuts(&mut out, &cuts);
             out["session_max_age_days"] = json!(days);
             Ok(Json(out))
         })
@@ -1014,41 +1060,42 @@ pub async fn tier0(State(st): St, axum::Extension(who): axum::Extension<crate::a
             let l = crate::view::loaded(&st2, &who)?;
             let v = l.view().expect("scoped principals get a view").clone();
             drop(l);
-            if let Some((k, rep, ms)) = &*v.tier0.lock() {
-                if *k >= top {
-                    return Ok(Json(tier0_json(&v.loaded.graph, rep, top, *ms)));
+            if let Some(c) = &*v.tier0.lock() {
+                if c.0 >= top {
+                    return Ok(Json(tier0_cached_json(&v.loaded.graph, c, top)));
                 }
             }
             let t = Instant::now();
             let g = &v.loaded.graph;
             let f = EdgeFilter::traversable(g).unified_tier0(st2.settings.lock().analysis.unified_tier0);
-            let rep = tier0_analysis(g, &f, top.max(25));
-            let ms = t.elapsed().as_secs_f64() * 1e3;
-            let out = tier0_json(g, &rep, top, ms);
-            *v.tier0.lock() = Some((top.max(25), rep, ms));
+            let (rep, cuts) = tier0_with_cuts(g, &f, top);
+            let c: Tier0Cached = (top.max(25), rep, t.elapsed().as_secs_f64() * 1e3, cuts);
+            let out = tier0_cached_json(g, &c, top);
+            *v.tier0.lock() = Some(c);
             return Ok(Json(out));
         }
         // Fast path: cached report with enough choke points.
         {
             let guard = st2.graph.read_recursive();
             let l = guard.as_ref().ok_or_else(ApiError::no_graph)?;
-            if let Some((k, rep, ms)) = &l.tier0_cache {
-                if *k >= top {
-                    return Ok(Json(tier0_json(&l.graph, rep, top, *ms)));
+            if let Some(c) = &l.tier0_cache {
+                if c.0 >= top {
+                    return Ok(Json(tier0_cached_json(&l.graph, c, top)));
                 }
             }
         }
         let t = Instant::now();
-        let (rep, ms) = {
+        let c: Tier0Cached = {
             let guard = st2.graph.read_recursive();
             let g = &guard.as_ref().ok_or_else(ApiError::no_graph)?.graph;
             let f = EdgeFilter::traversable(g).unified_tier0(st2.settings.lock().analysis.unified_tier0);
-            (tier0_analysis(g, &f, top.max(25)), t.elapsed().as_secs_f64() * 1e3)
+            let (rep, cuts) = tier0_with_cuts(g, &f, top);
+            (top.max(25), rep, t.elapsed().as_secs_f64() * 1e3, cuts)
         };
         let mut guard = st2.graph.write();
         let l = guard.as_mut().ok_or_else(ApiError::no_graph)?;
-        let out = tier0_json(&l.graph, &rep, top, ms);
-        l.tier0_cache = Some((top.max(25), rep, ms));
+        let out = tier0_cached_json(&l.graph, &c, top);
+        l.tier0_cache = Some(c);
         Ok(Json(out))
     })
     .await

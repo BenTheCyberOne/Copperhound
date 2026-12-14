@@ -32,7 +32,7 @@ pub struct View {
     /// Findings for this view (computed on first request).
     pub analysis: RwLock<Analysis>,
     /// Cached Tier Zero report, like [`Loaded::tier0_cache`].
-    pub tier0: Mutex<Option<(usize, ch_engine::Tier0Report, f64)>>,
+    pub tier0: Mutex<Option<crate::api::Tier0Cached>>,
 }
 
 pub type Views = Mutex<ahash::AHashMap<Arc<[String]>, Arc<View>>>;

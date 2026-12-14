@@ -752,9 +752,13 @@ carries `"session_max_age_days": N`.
 ```json
 {"tier0_nodes": 7, "max_depth": 16, "exposed_principals": 11337124, "total_principals": 12000000,
  "exposure": [{"kind":"User","with_path":9989945,"total":10000000,"counted":true}],
- "choke_points": [{"src": Node, "dst": Node, "kind": "MemberOf", "flow": 2183032.6}],
+ "choke_points": [{"src": Node, "dst": Node, "kind": "MemberOf", "flow": 2183032.6, "cut": 0}],
  "elapsed_ms": 8050}
 ```
+`flow` counts the shortest paths through a choke point; most of those principals have other routes. `cut`
+(first 25 choke points) is how many lose every path when only that edge is removed, the same number
+[`/simulate`](#what-if-simulation) gives for removing it. `/tier0` computes them once after each rebuild or Tier Zero change
+and caches them with the report; each costs one exposure analysis.
 Principals are enabled users, computers, Entra users and service principals, and Entra devices, outside
 Tier Zero; disabled accounts are not counted (paths still run through them). `exposure` rows count the same
 population per kind (objects outside the targets and Tier Zero, enabled ones for kinds with an enabled
@@ -908,8 +912,7 @@ edited or deleted. A custom zone's members are the node results of its CHQL **se
 - `GET /zones/{id}/members?offset=0&limit=200` → `{"total": n, "items": [Node]}` (`limit` ≤ 20000). Tier Zero
   (`tier0`) members also carry `tier0_reason` (why, in one sentence) and `tier0_derived`
 - `GET /zones/{id}/exposure?top=25` → Tier0Report shape (see [`/tier0`](#tier-zero-exposure-and-choke-points)) for that zone;
-  each of the first 50 choke points also has `cut`: the principals that lose every path into the zone when only
-  that edge is removed (`flow` counts shortest paths through it, most of whose principals have other routes)
+  `cut` as above (computed on each request)
 - `GET /zones/{id}/levers` → `{"levers": [{"kind","action","edges","principals_cut","percent"}], "elapsed_ms"}`: the
   same `levers` as the [remediation plan](#remediation-planner), without computing the plan
 - `POST /zones/membership` `{"ids": [1, 2]}` → `{"1": ["tier0", "z-ab12"]}` (max 20000 ids; nodes in no zone omitted)

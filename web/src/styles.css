@@ -1701,7 +1701,7 @@ button.legend-item.is-hidden .legend-kind {
 }
 .rail {
   overflow-y: auto;
-  width: 76px;
+  width: 80px;
   flex: none;
   display: flex;
   flex-direction: column;

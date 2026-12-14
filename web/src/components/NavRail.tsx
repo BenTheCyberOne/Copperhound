@@ -104,7 +104,7 @@ const ICONS: Record<IconName, ReactNode> = {
  */
 const ITEMS: { view: View; label: string; need?: Role; global?: boolean; primary?: boolean; title?: string }[] = [
   { view: "explore", label: "Explore", primary: true },
-  { view: "filter", label: "Property search", title: "Find objects by kind and properties, without writing a query" },
+  { view: "filter", label: "Properties", title: "Property search: find objects by kind and properties, without writing a query" },
   { view: "findings", label: "Findings", primary: true },
   { view: "identities", label: "Identities", primary: true },
   { view: "detection", label: "Detection" },

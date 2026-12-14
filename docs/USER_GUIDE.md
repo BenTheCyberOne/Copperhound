@@ -59,7 +59,7 @@ themselves when you click them, and **Help → Glossary** has them all.
 | Draw a path from one object to another, or to Tier Zero | **Explore → Path** |
 | Run a Cypher-style query, or a prebuilt one | **Explore → Queries** |
 | See how exposed Tier Zero is, and the choke points | **Explore → To Tier Zero**, or **Tier Zero** |
-| Find objects by their properties, without a query | **Property search** |
+| Find objects by their properties, without a query | **Properties** (Property search) |
 | See the riskiest accounts | **Identities** |
 | Find the paths your SOC would not notice | **Detection** |
 | Decide what to fix, try it out, hand it off | **Remediation** |
@@ -237,7 +237,7 @@ table, by name.
 
 ![Property search](screenshots/filter.png)
 
-**Property search** finds objects by kind and properties without writing a query: nested AND / OR
+**Property search** (**Properties** in the left bar) finds objects by kind and properties without writing a query: nested AND / OR
 groups, comparisons, "90 days ago" for timestamps. It runs on typed property columns, so it
 stays fast on very large graphs. Pick one of the **Examples** to start.
 

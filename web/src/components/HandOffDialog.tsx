@@ -31,7 +31,7 @@ async function copy(text: string, notify: (m: string, k?: "error" | "info" | "wa
  */
 export function HandOffDialog({ edges, title: defaultTitle = "", more = 0, onClose }: { edges: HandOffEdge[]; title?: string; more?: number; onClose: () => void }) {
   const { notify, track } = useApp();
-  const { gate, atLeast } = useSession();
+  const { gate, lock, atLeast } = useSession();
   const refs: EdgeRef[] = useMemo(() => edges.map((e) => ({ src: e.src.objectid, kind: e.kind, dst: e.dst.objectid })), [edges]);
   const [items, setItems] = useState<FixItem[] | null>(null);
   const [missing, setMissing] = useState(0);
@@ -66,17 +66,32 @@ export function HandOffDialog({ edges, title: defaultTitle = "", more = 0, onClo
     if (!items) return "";
     const parts = items.map((i, n) => {
       const head = `# ${n + 1}. ${i.src.name} -[${i.kind}]-> ${i.dst.name}`;
-      return i.command ? `${head}\n${i.command}` : `${head}\n# No single scripted fix: ${i.guidance ?? "see the edge help"}`;
+      if (!i.command) return `${head}\n# No single scripted fix: ${i.guidance ?? "see the edge help"}`;
+      // Flagged items only run when asked for: a sync account's rights, or an accepted risk.
+      const sync = i.caution === "sync_account";
+      if (!sync && !i.accepted) return `${head}\n${i.command}`;
+      const flag = sync ? "IncludeSyncAccounts" : "IncludeAccepted";
+      const why = sync ? "the source looks like a directory sync account" : `accepted as a risk by ${i.accepted!.accepted_by}`;
+      const label = sync ? "sync account" : "accepted risk";
+      return [
+        head,
+        `# Skipped unless run with -${flag}: ${why}.`,
+        `if ($${flag}) {`,
+        i.command,
+        `} else { 'Skipped ${n + 1} (${label}): run with -${flag} to include it' }`,
+      ].join("\n");
     });
     return [
       "#Requires -Version 5.1",
-      "param([switch]$DryRun)",
+      "param([switch]$DryRun, [switch]$IncludeSyncAccounts, [switch]$IncludeAccepted)",
       "if ($DryRun) { $WhatIfPreference = $true }",
       "",
       "# CopperHound remediation. Review each command before running it.",
       "# Run with -DryRun first: changes are only shown (-WhatIf), nothing is written.",
       "# Each block stops at its own first error, and saves an object's ACL (as SDDL in",
       "# $env:TEMP\\copperhound-acl-*.sddl) before changing it.",
+      "# Fixes for directory sync accounts (removing their rights breaks password hash sync)",
+      "# and for accepted risks are skipped unless you add -IncludeSyncAccounts / -IncludeAccepted.",
       "",
       parts.join("\n\n"),
       "",
@@ -107,7 +122,7 @@ export function HandOffDialog({ edges, title: defaultTitle = "", more = 0, onClo
 
   const scripted = items?.filter((i) => i.command).length ?? 0;
   const g = gate("analyst");
-  const sendGate = { ...g, disabled: g.disabled || busy || !target || !items || items.length === 0 };
+  const sendGate = g.disabled ? lock("analyst") : { disabled: busy || !target || !items || items.length === 0 };
   return (
     <Modal title="Fix commands & tickets" onClose={onClose} wide>
       <div className="form-stack handoff">
@@ -130,6 +145,13 @@ export function HandOffDialog({ edges, title: defaultTitle = "", more = 0, onClo
                     <span className="edge-kind">{i.kind} →</span>
                     <KindBadge kind={i.dst.kind} dotOnly /> <span className="ellipsis">{i.dst.name}</span>
                   </div>
+                  {(i.caution === "sync_account" || i.accepted) && (
+                    <p className="small-text notice warn">
+                      {i.caution === "sync_account"
+                        ? "Looks like a directory sync account (Entra Connect or similar): removing its replication rights breaks password hash sync. The script skips it unless run with -IncludeSyncAccounts."
+                        : `Accepted as a risk by ${i.accepted!.accepted_by}: ${i.accepted!.reason}. The script skips it unless run with -IncludeAccepted.`}
+                    </p>
+                  )}
                   {i.guidance && <p className="small-text">{i.guidance}</p>}
                   {i.command ? (
                     <div className="handoff-cmd">

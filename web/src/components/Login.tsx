@@ -1,7 +1,19 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, api, errorMessage, isMockMode } from "../api/client";
 import type { AuthProviders, Role } from "../api/types";
+import { readLocal, writeLocal } from "../hooks/localStore";
 import { Logo } from "./Logo";
+
+/** The last user name that signed in on this browser (never the password). */
+const LAST_USER_KEY = "copperhound.lastUsername";
+
+/** Server messages come in lower case ("invalid credentials"): show them as a sentence. */
+function sentence(text: string): string {
+  const t = text.trim();
+  if (!t) return t;
+  const first = t.charAt(0).toUpperCase() + t.slice(1);
+  return /[.!?…]$/.test(first) ? first : `${first}.`;
+}
 
 /** Friendly text for /#/login?sso_error=<code> (details are only in the audit log). */
 const SSO_ERRORS: Record<string, string> = {
@@ -48,7 +60,7 @@ interface Props {
 }
 
 export function Login({ onLoggedIn, notice, ssoPending }: Props) {
-  const [username, setUsername] = useState("admin");
+  const [username, setUsername] = useState(() => readLocal<string>(LAST_USER_KEY, ""));
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -85,15 +97,16 @@ export function Login({ onLoggedIn, notice, ssoPending }: Props) {
     setError(null);
     try {
       const res = await api.login(username, password, needOtp ? otp.trim() : undefined);
+      writeLocal(LAST_USER_KEY, username.trim());
       onLoggedIn(res.username, res.role ?? "viewer");
     } catch (err) {
       if (err instanceof ApiError && err.mfaRequired) {
-        setError(needOtp ? errorMessage(err) : null);
+        setError(needOtp ? sentence(errorMessage(err)) : null);
         setNeedOtp(true);
         setOtp("");
         return;
       }
-      setError(errorMessage(err));
+      setError(sentence(errorMessage(err)));
     } finally {
       setBusy(false);
     }
@@ -147,11 +160,18 @@ export function Login({ onLoggedIn, notice, ssoPending }: Props) {
           <>
             <label>
               Username
-              <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required autoFocus={!sso} />
+              <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required autoFocus={!sso && !username} />
             </label>
             <label>
               Password
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                required
+                autoFocus={!sso && !!username && !needOtp}
+              />
             </label>
             {needOtp && (
               <label>
@@ -183,7 +203,14 @@ export function Login({ onLoggedIn, notice, ssoPending }: Props) {
           </>
         )}
         {offerBreakGlass && (
-          <button type="button" className="link-btn login-breakglass" onClick={() => setBreakGlass(true)}>
+          <button
+            type="button"
+            className="link-btn login-breakglass"
+            onClick={() => {
+              setBreakGlass(true);
+              if (!username) setUsername("admin");
+            }}
+          >
             Administrator sign-in
           </button>
         )}

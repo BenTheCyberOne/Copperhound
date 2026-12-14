@@ -101,6 +101,9 @@ const OPS: &[Op] = &[
     op("GET", "/api/v1/backup", "Server", "Download a backup zip of configuration and history", "backup-and-restore-admin", &["uploads:boolean", "tls:boolean"], Empty, Bytes("application/zip")),
     op("POST", "/api/v1/restore", "Server", "Stage a backup to apply at the next start", "backup-and-restore-admin", &[], Multipart, Any),
     op("POST", "/api/v1/database/clear", "Server", "Permanently delete stored data (confirm required)", "database-management-admin", &[], Json, Any),
+    op("POST", "/api/v1/database/demo", "Server", "Load made-up demo data into an empty server", "database-management-admin", &[], Empty, Json),
+    op("GET", "/api/v1/updates", "Server", "Result of the optional check for newer releases", "update-check", &[], Empty, Json),
+    op("POST", "/api/v1/updates/check", "Server", "Check for a newer release now", "update-check", &[], Empty, Json),
     // ---- data in
     op("POST", "/api/v1/upload", "Data", "Upload collector files (multipart field `files`)", "upload-ingest-and-jobs", &[], Multipart, Any),
     op("GET", "/api/v1/uploads", "Data", "Uploaded files and whether each is in the loaded graph", "upload-ingest-and-jobs", &[], Empty, JsonList),
@@ -185,6 +188,7 @@ const OPS: &[Op] = &[
     op("GET", "/api/v1/zones/{id}/review", "Zones", "Certification state of a zone's members", "zone-review", &[], Empty, Json),
     op("POST", "/api/v1/zones/{id}/review", "Zones", "Certify, revoke or reset members", "zone-review", &[], Json, Any),
     op("GET", "/api/v1/zones/{id}/exposure", "Zones", "Exposure and choke points toward a zone", "zones-privilege-zones", &[], Empty, Json),
+    op("GET", "/api/v1/zones/{id}/levers", "Zones", "Kinds of access whose removal cuts the most exposure", "zones-privilege-zones", &[], Empty, Json),
     op("POST", "/api/v1/zones/membership", "Zones", "Zones each node belongs to", "zones-privilege-zones", &[], Json, Any),
     // ---- remediation
     op("POST", "/api/v1/simulate", "Remediation", "What-if: exposure after removing edges or objects", "what-if-simulation", &[], Json, Any),

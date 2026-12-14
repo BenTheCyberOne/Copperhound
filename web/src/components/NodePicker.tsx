@@ -15,7 +15,13 @@ function MatchType({ q, node }: { q: string; node: Node }) {
   if (name === query) return null;
   if (node.objectid.toLowerCase() === query) return <span className="match-type">object ID</span>;
   if (name.startsWith(query)) return null;
-  if (name.includes(query)) return <span className="match-type">contains</span>;
+  if (name.includes(query)) {
+    return (
+      <span className="match-type" title="The name contains the text you typed">
+        contains
+      </span>
+    );
+  }
   return null;
 }
 

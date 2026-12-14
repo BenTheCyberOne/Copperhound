@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { api } from "../../api/client";
 import { NumberField } from "../../components/NumberField";
 import { hopsOf, PathHops } from "../../components/PathHops";
 import { useCatalog } from "../../state/CatalogContext";
 import { useSession } from "../../state/SessionContext";
 import { SYNTAX_SUMMARY, tokenize } from "./chqlHighlight";
+import { BUILTIN_PROPERTIES, completionAt, EXTRA_LABELS, filterCandidates, type CompletionContext } from "./chqlComplete";
 import type { HistoryGraph } from "../../api/types";
 import { graphLabel, type QueryFailure, type useQueryRunner } from "./useQueryRunner";
 
@@ -105,12 +107,51 @@ interface Props {
 }
 
 export function QueryEditor({ text, setText, limit, setLimit, runner, onRun, onSave, history, pastId, setPastId, onCompare }: Props) {
-  const saveGate = useSession().gate("analyst");
+  const { lock } = useSession();
   const editor = useRef<HTMLTextAreaElement>(null);
   const overlay = useRef<HTMLPreElement>(null);
   const [showHelp, setShowHelp] = useState(false);
-  const { health } = useCatalog();
+  const { health, nodeKinds, edgeKinds } = useCatalog();
   const { failure, running, summary, result } = runner;
+
+  // Autocomplete: labels, edge kinds and properties present in the data.
+  const [complete, setComplete] = useState<{ ctx: CompletionContext; items: string[]; active: number } | null>(null);
+  const [properties, setProperties] = useState<string[] | null>(null);
+  const loadProperties = () => {
+    if (properties) return;
+    setProperties(BUILTIN_PROPERTIES);
+    api.columns().then(
+      (c) => setProperties([...new Set([...BUILTIN_PROPERTIES, ...(c.columns ?? []).map((x) => x.key)])]),
+      () => undefined,
+    );
+  };
+  const candidates = (kind: CompletionContext["kind"]): string[] => {
+    if (kind === "label") return [...nodeKinds.filter((k) => k.count > 0).map((k) => k.name).sort(), ...EXTRA_LABELS];
+    if (kind === "edge") return edgeKinds.filter((k) => k.count > 0).map((k) => k.name).sort();
+    return properties ?? BUILTIN_PROPERTIES;
+  };
+  const updateCompletion = (value: string, caret: number) => {
+    const ctx = completionAt(value, caret);
+    if (!ctx) {
+      setComplete(null);
+      return;
+    }
+    if (ctx.kind === "property") loadProperties();
+    const items = filterCandidates(candidates(ctx.kind), ctx.prefix);
+    setComplete(items.length > 0 ? { ctx, items, active: 0 } : null);
+  };
+  const accept = (item: string) => {
+    if (!complete) return;
+    const { start, prefix } = complete.ctx;
+    const next = text.slice(0, start) + item + text.slice(start + prefix.length);
+    setText(next);
+    setComplete(null);
+    const caret = start + item.length;
+    window.requestAnimationFrame(() => {
+      editor.current?.focus();
+      editor.current?.setSelectionRange(caret, caret);
+    });
+  };
 
   // Put the caret on the reported error position.
   useEffect(() => {
@@ -123,6 +164,24 @@ export function QueryEditor({ text, setText, limit, setLimit, runner, onRun, onS
   }, [failure]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (complete && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const n = complete.items.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setComplete({ ...complete, active: (complete.active + (e.key === "ArrowDown" ? 1 : n - 1)) % n });
+        return;
+      }
+      if (e.key === "Tab" || e.key === "Enter") {
+        e.preventDefault();
+        accept(complete.items[complete.active]!);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setComplete(null);
+        return;
+      }
+    }
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       onRun();
@@ -188,12 +247,16 @@ export function QueryEditor({ text, setText, limit, setLimit, runner, onRun, onS
           aria-label="CHQL query"
           aria-invalid={errorIndex !== null}
           spellCheck={false}
-          rows={5}
+          rows={8}
           value={text}
+          aria-autocomplete="list"
+          aria-controls={complete ? "chql-complete" : undefined}
           onChange={(e) => {
             setText(e.target.value);
             runner.clearFailure();
+            updateCompletion(e.target.value, e.target.selectionStart);
           }}
+          onBlur={() => window.setTimeout(() => setComplete(null), 150)}
           onScroll={(e) => {
             if (overlay.current) {
               overlay.current.scrollTop = e.currentTarget.scrollTop;
@@ -202,10 +265,30 @@ export function QueryEditor({ text, setText, limit, setLimit, runner, onRun, onS
           }}
           onKeyDown={onKeyDown}
         />
+        {complete && (
+          <ul className="chql-complete" id="chql-complete" role="listbox" aria-label="Suggestions">
+            {complete.items.map((item, i) => (
+              <li
+                key={item}
+                role="option"
+                aria-selected={i === complete.active}
+                className={i === complete.active ? "active" : ""}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  accept(item);
+                }}
+              >
+                {item}
+                <span className="muted small-text">{complete.ctx.kind === "label" ? " label" : complete.ctx.kind === "edge" ? " edge" : " property"}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
+      {complete && <p className="muted small-text chql-complete-hint">Tab or Enter to insert, Esc to close.</p>}
       <div className="row gap wrap">
         {running ? (
-          <button type="button" className="danger" onClick={() => void runner.cancel()}>
+          <button type="button" onClick={() => void runner.cancel()}>
             Cancel
           </button>
         ) : (
@@ -213,7 +296,7 @@ export function QueryEditor({ text, setText, limit, setLimit, runner, onRun, onS
             Run
           </button>
         )}
-        <button type="button" onClick={onSave} disabled={!text.trim() || saveGate.disabled} title={saveGate.title ?? "Save to My queries"}>
+        <button type="button" onClick={onSave} {...lock("analyst", "Save to My queries")} disabled={!text.trim()}>
           Save…
         </button>
         <span className="muted small-text">{running ? "Running…" : "Ctrl+Enter"}</span>

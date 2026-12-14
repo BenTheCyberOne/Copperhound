@@ -6,6 +6,7 @@ import { api, errorMessage } from "../../api/client";
 import type { LdapTarget, LdapTargetInput } from "../../api/types";
 import { Modal } from "../../components/Modal";
 import { useApp } from "../../state/AppContext";
+import { useConfirm } from "../../components/ConfirmDialog";
 
 const EMPTY: LdapTargetInput = {
   name: "",
@@ -124,6 +125,7 @@ function Editor({ initial, onClose, onSaved }: { initial: LdapTargetInput; onClo
 }
 
 export function LdapTargets() {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const [list, setList] = useState<LdapTarget[] | null>(null);
   const [edit, setEdit] = useState<LdapTargetInput | null>(null);
@@ -223,7 +225,9 @@ export function LdapTargets() {
                   <button
                     type="button"
                     className="small danger"
-                    onClick={() => window.confirm(`Remove ${t.name}?`) && void act(() => api.deleteLdapTarget(t.id), `${t.name} removed.`)}
+                    onClick={() => void confirm({ title: `Remove ${t.name}?`, body: "The server stops collecting from this domain.", confirmLabel: "Remove", danger: true }).then((ok) => {
+                        if (ok) void act(() => api.deleteLdapTarget(t.id), `${t.name} removed.`);
+                      })}
                   >
                     Remove
                   </button>
@@ -244,6 +248,7 @@ export function LdapTargets() {
           }}
         />
       )}
+      {confirmDialog}
     </section>
   );
 }

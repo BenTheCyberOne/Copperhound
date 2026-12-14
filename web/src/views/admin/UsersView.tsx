@@ -6,6 +6,8 @@ import { useApp } from "../../state/AppContext";
 import { ROLE_LABEL, RoleBadge, useSession } from "../../state/SessionContext";
 import { when } from "../../util/format";
 import { TokenTable } from "../AccountView";
+import { useConfirm } from "../../components/ConfirmDialog";
+import { routeHref } from "../../hooks/useRoute";
 
 const MIN_PASSWORD = 12;
 
@@ -178,6 +180,7 @@ function ResetPasswordDialog({ user, onClose, onDone }: { user: UserInfo; onClos
 }
 
 export function UsersView() {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const { username: self, reloadMe } = useSession();
   const [users, setUsers] = useState<UserInfo[] | null>(null);
@@ -217,8 +220,21 @@ export function UsersView() {
     }
   };
 
+  const changeRole = async (u: UserInfo, role: Role) => {
+    if (u.username === self) {
+      const ok = await confirm({
+        title: `Change your own role to ${ROLE_LABEL[role].toLowerCase()}?`,
+        body: role === "admin" ? undefined : "You will lose access to this page, and someone else will have to change it back.",
+        confirmLabel: "Change role",
+        danger: role !== "admin",
+      });
+      if (!ok) return;
+    }
+    await update(u, { role }, `role set to ${ROLE_LABEL[role].toLowerCase()}`);
+  };
+
   const remove = async (u: UserInfo) => {
-    if (!window.confirm(`Delete user ${u.username}? Their API tokens stop working.`)) return;
+    if (!(await confirm({ title: `Delete user ${u.username}?`, body: "The account is removed and its API tokens stop working. The audit log keeps its history.", confirmLabel: "Delete user", danger: true }))) return;
     try {
       await track(api.deleteUser(u.username));
       setUsers((us) => us?.filter((x) => x.username !== u.username) ?? null);
@@ -228,7 +244,7 @@ export function UsersView() {
   };
 
   const revoke = async (u: UserInfo, t: ApiTokenInfo) => {
-    if (!window.confirm(`Revoke ${u.username}'s token “${t.name}”?`)) return;
+    if (!(await confirm({ title: `Revoke ${u.username}'s token “${t.name}”?`, body: "Scripts using it stop working immediately.", confirmLabel: "Revoke", danger: true }))) return;
     try {
       await track(api.revokeUserToken(u.username, t.id));
       load();
@@ -238,7 +254,7 @@ export function UsersView() {
   };
 
   const resetMfa = async (u: UserInfo) => {
-    if (!window.confirm(`Turn off two-factor sign-in for ${u.username}? Their sessions end; they can set it up again.`)) return;
+    if (!(await confirm({ title: `Turn off two-factor sign-in for ${u.username}?`, body: "Their sessions end; they can set it up again at their next sign-in.", confirmLabel: "Turn off", danger: true }))) return;
     try {
       await api.resetUserMfa(u.username);
       setUsers((us) => (us ?? []).map((x) => (x.username === u.username ? { ...x, mfa: false } : x)));
@@ -254,7 +270,8 @@ export function UsersView() {
         <div>
           <h1>Users</h1>
           <p className="muted">
-            Accounts, roles and API tokens. Every change is recorded in the audit log. SSO accounts are created on first
+            Accounts and roles. Personal API tokens are in the account menu (<a href={routeHref("account")}>Account &amp; API tokens</a>); you
+            can revoke anyone&apos;s here. Every change is recorded in the audit log. SSO accounts are created on first
             sign-in; their role is set again from the identity provider each time they sign in, and they have no password.
           </p>
         </div>
@@ -303,7 +320,7 @@ export function UsersView() {
                   self={u.username === self}
                   expanded={expanded === u.username}
                   onToggleTokens={() => setExpanded((x) => (x === u.username ? null : u.username))}
-                  onRole={(role) => void update(u, { role }, `role set to ${ROLE_LABEL[role].toLowerCase()}`)}
+                  onRole={(role) => void changeRole(u, role)}
                   onToggleDisabled={() => void update(u, { disabled: !u.disabled }, u.disabled ? "enabled" : "disabled")}
                   onReset={() => setResetting(u)}
                   onResetMfa={() => void resetMfa(u)}
@@ -350,6 +367,7 @@ export function UsersView() {
           }}
         />
       )}
+      {confirmDialog}
     </div>
   );
 }
@@ -396,7 +414,7 @@ function UserRow({ u, envs, onAccess, self, expanded, onToggleTokens, onRole, on
             value={u.role}
             onChange={(e) => {
               const r = e.target.value as Role;
-              if (!self || window.confirm("Change your own role? You may lose access to this page.")) onRole(r);
+              onRole(r);
             }}
           >
             {ROLES.map((r) => (

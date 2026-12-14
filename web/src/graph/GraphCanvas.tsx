@@ -1,27 +1,26 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type Sigma from "sigma";
 import type { Node } from "../api/types";
-import { Derivation } from "../components/Derivation";
-import { EdgeHelpView } from "../components/EdgeHelp";
-import { KindBadge } from "../components/KindBadge";
-import { SessionInfo } from "../components/SessionInfo";
 import { useNodeActions, type NodeAction } from "../components/useNodeActions";
 import { edgeLabelsShown, EDGE_LABELS_AUTO_MAX } from "../settings/settings";
 import { useSettings } from "../settings/SettingsContext";
 import { useApp } from "../state/AppContext";
+import { useConfirm } from "../components/ConfirmDialog";
 import { useCatalog } from "../state/CatalogContext";
 import { GetStarted } from "../components/GetStarted";
 import { useFixList } from "../state/FixListContext";
 import { useZones } from "../state/ZonesContext";
 import { downloadCanvas, parseCanvasFile, positionsOf, resolveCanvasFile } from "./canvasFile";
+import { dismissActionToast, drawAnyway, showEdge, useActionToast, useActivity, useShownEdge } from "./canvasUi";
 import { ContextMenu } from "./ContextMenu";
 import { downloadPathCsv } from "./hops";
-import { stopForceLayout } from "./layout";
+import { setViewAspect, stopForceLayout } from "./layout";
 import { Legend } from "./Legend";
-import { AUTO_LABEL_ALL_MAX, createRenderer, exportPng, fitCameraState, labelAwareBBox, readThemeColors, sigmaSettingsFor, type ViewState } from "./renderer";
+import { AUTO_LABEL_ALL_MAX, createRenderer, edgeLabelAt, exportPng, fitCameraState, labelAwareBBox, labelWidth, readThemeColors, sigmaSettingsFor, type ViewState } from "./renderer";
 import type { EdgeAttrs, NodeAttrs } from "./store";
+import { useListOnly } from "./useListOnly";
 
-type MenuState = { type: "node" | "edge" | "export"; id: string; x: number; y: number };
+type MenuState = { type: "node" | "edge" | "export" | "more"; id: string; x: number; y: number };
 
 /** Width of the open legend (bottom left) that a fitted graph should keep clear of. */
 function legendInset(container: HTMLElement): number {
@@ -37,61 +36,18 @@ function NodeMenu({ node, x, y, onClose }: { node: Node; x: number; y: number; o
   return <ContextMenu title={node.name} actions={actions} x={x} y={y} onClose={onClose} />;
 }
 
-/** Details for a clicked edge: every kind between the two nodes, with its help text. */
-function EdgePanel({ edgeKey, onClose }: { edgeKey: string; onClose: () => void }) {
-  const { store, select, notify } = useApp();
-  const { isComposite } = useCatalog();
-  const fixList = useFixList();
-  const g = store.graph;
-  const s = g.source(edgeKey);
-  const d = g.target(edgeKey);
-  const src = g.getNodeAttribute(s, "node");
-  const dst = g.getNodeAttribute(d, "node");
-  const kinds = g.edges(s, d).map((e) => g.getEdgeAttribute(e, "kind"));
-  const clicked = g.getEdgeAttribute(edgeKey, "kind");
-  const ordered = [clicked, ...kinds.filter((k) => k !== clicked)];
-  return (
-    <aside className="edge-panel" aria-label="Edge details">
-      <div className="drawer-head">
-        <h2 className="drawer-title">{kinds.length > 1 ? `${kinds.length} edges` : "Edge"}</h2>
-        <button type="button" className="icon-btn" aria-label="Close edge details" onClick={onClose}>
-          ×
-        </button>
-      </div>
-      <div className="edge-panel-body">
-        <div className="edge-ends">
-          <button type="button" className="hop-node" onClick={() => select(src.id)} title="Show details">
-            <KindBadge kind={src.kind} />
-            <span className="ellipsis">{src.name}</span>
-          </button>
-          <span className="muted" aria-hidden="true">
-            ↓
-          </span>
-          <button type="button" className="hop-node" onClick={() => select(dst.id)} title="Show details">
-            <KindBadge kind={dst.kind} />
-            <span className="ellipsis">{dst.name}</span>
-          </button>
-        </div>
-        {ordered.map((kind) => (
-          <div key={kind} className="edge-panel-kind">
-            <EdgeHelpView kind={kind} />
-            {isComposite(kind) && <Derivation key={`${src.id}-${dst.id}-${kind}`} src={src.id} dst={dst.id} kind={kind} />}
-            {kind === "HasSession" && <SessionInfo src={src.id} dst={dst.id} />}
-            <button
-              type="button"
-              className="small"
-              onClick={() => {
-                const added = fixList.addEdges([{ src, dst, kind }]);
-                notify(added > 0 ? `Added ${kind} edge to the fix list (Remediation).` : "That edge is already in the fix list.");
-              }}
-            >
-              Add to fix list
-            </button>
-          </div>
-        ))}
-      </div>
-    </aside>
-  );
+/** Typing in a field, or a dialog / the Help panel is open: canvas keys stay off. */
+function keysBlocked(e: KeyboardEvent): boolean {
+  const t = e.target;
+  if (t instanceof HTMLElement && (t.isContentEditable || t.closest("input, textarea, select") !== null)) return true;
+  return document.querySelector("dialog[open], .help-panel, .modal-backdrop") !== null;
+}
+
+/** Toolbar layout by canvas width: everything, the common buttons plus "⋯", or the fewest. */
+type ToolbarMode = "full" | "compact" | "narrow";
+
+function toolbarMode(width: number): ToolbarMode {
+  return width >= 940 ? "full" : width >= 540 ? "compact" : "narrow";
 }
 
 interface Tooltip {
@@ -112,6 +68,10 @@ export function GraphCanvas({
   onToggleTable: (open: boolean) => void;
 }) {
   const { store, selectedId, select, addToCanvas, setAddToCanvas, relayout, openSettings, stale, reloadCanvas, notify } = useApp();
+  const activity = useActivity();
+  const actionToast = useActionToast();
+  const shownEdge = useShownEdge();
+  const { listOnly, signature } = useListOnly();
   const { settings, theme, update } = useSettings();
   const { isTraversable, generation, kindStylesVersion, health } = useCatalog();
   useEffect(() => {
@@ -156,14 +116,18 @@ export function GraphCanvas({
   const selectRef = useRef(select);
   selectRef.current = select;
   const [menu, setMenu] = useState<MenuState | null>(null);
-  /** Edge whose details panel is open (clicked, or "About this edge"). */
-  const [edgePanel, setEdgePanel] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const [mode, setMode] = useState<ToolbarMode>("full");
+  /** Height the toolbar takes at the top: the graph is drawn below it. */
+  const [toolbarH, setToolbarH] = useState(46);
   const [tooltip, setTooltip] = useState<Tooltip | null>(null);
   const [layingOut, setLayingOut] = useState(false);
   const [reloading, setReloading] = useState(false);
 
   useSyncExternalStore(store.subscribe, store.version);
   const g = store.graph;
+  const [confirm, confirmDialog] = useConfirm();
 
   useEffect(() => {
     const container = containerRef.current;
@@ -175,24 +139,31 @@ export function GraphCanvas({
 
     let dragged: string | null = null;
     sigma.on("clickNode", ({ node }) => {
+      showEdge(null);
       selectRef.current(Number(node));
       setMenu(null);
     });
     sigma.on("rightClickNode", ({ node, event }) => {
       event.original.preventDefault();
-      setMenu({ type: "node", id: node, x: event.x, y: event.y });
+      setMenu({ type: "node", id: node, x: event.x, y: event.y + container.offsetTop });
     });
     sigma.on("rightClickEdge", ({ edge, event }) => {
       event.original.preventDefault();
-      setMenu({ type: "edge", id: edge, x: event.x, y: event.y });
+      setMenu({ type: "edge", id: edge, x: event.x, y: event.y + container.offsetTop });
     });
-    sigma.on("clickEdge", ({ edge }) => {
-      setEdgePanel(edge);
+    const openEdge = (edge: string) => {
+      showEdge(edge);
       setMenu(null);
-      // The panel shows the same and more; the tooltip would sit on top of it.
+      // The drawer shows the same and more.
       setTooltip(null);
+    };
+    sigma.on("clickEdge", ({ edge }) => openEdge(edge));
+    sigma.on("clickStage", ({ event }) => {
+      setMenu(null);
+      // Edge labels are clickable too: they sit beside the edge, outside its hit area.
+      const hit = edgeLabelAt(sigma, event.x, event.y);
+      if (hit) openEdge(hit);
     });
-    sigma.on("clickStage", () => setMenu(null));
     sigma.on("enterNode", ({ node }) => {
       view.current.hoveredNode = node;
       if (view.current.settings.labelMode === "selected") refreshItems([node], []);
@@ -203,11 +174,12 @@ export function GraphCanvas({
     });
     sigma.on("enterEdge", ({ edge, event }) => {
       view.current.hoveredEdge = edge;
+      container.style.cursor = "pointer";
       const s = store.graph.source(edge);
       const d = store.graph.target(edge);
       setTooltip({
         x: event.x,
-        y: event.y,
+        y: event.y + container.offsetTop,
         kinds: store.graph.edges(s, d).map((e) => store.graph.getEdgeAttribute(e, "kind")),
         src: store.graph.getNodeAttribute(s, "label"),
         dst: store.graph.getNodeAttribute(d, "label"),
@@ -216,6 +188,7 @@ export function GraphCanvas({
     });
     sigma.on("leaveEdge", ({ edge }) => {
       view.current.hoveredEdge = null;
+      container.style.cursor = "";
       setTooltip(null);
       refreshItems([], [edge]);
     });
@@ -301,6 +274,7 @@ export function GraphCanvas({
         const h = container.clientHeight;
         if (w === 0 || h === 0 || (w === size.w && h === size.h)) return;
         size = { w, h };
+        setViewAspect(w / h);
         // Pixels per unit of the framed graph: sigma rescales the drawing with the
         // canvas, so a narrower canvas (an opened drawer) would squeeze it.
         const probe = () => {
@@ -312,13 +286,14 @@ export function GraphCanvas({
         sigma.resize();
         const sel = view.current.selected;
         const d = sel ? sigma.getNodeDisplayData(sel) : undefined;
-        if (!d && !userMoved && store.graph.order > 0) {
+        // The drawer opened or closed, or the window changed: reframe the graph,
+        // labels included, unless the user moved the view themselves.
+        if (!userMoved && store.graph.order > 0) {
           fit(false);
           return;
         }
-        // A node is selected (its drawer opened) or the view was moved by hand: keep
-        // the on-screen scale, so labels do not pile up, and bring the selected node
-        // back into view if the narrower canvas hid it.
+        // The view was moved by hand: keep the on-screen scale, and bring the selected
+        // node (and its label) back into view if the narrower canvas hid it.
         const cam = sigma.getCamera();
         const after = probe();
         if (before > 0 && after > 0) cam.setState({ ratio: cam.ratio * (after / before) });
@@ -326,7 +301,8 @@ export function GraphCanvas({
         if (d) {
           const p = sigma.framedGraphToViewport({ x: d.x, y: d.y });
           const margin = 40;
-          if (p.x < margin || p.y < margin || p.x > w - margin || p.y > h - margin) {
+          const label = labelWidth(sigma, d.label ?? "");
+          if (p.x < margin || p.y < margin || p.x + label > w - margin || p.y > h - margin) {
             void cam.animate({ x: d.x, y: d.y }, { duration: 300 });
           }
         }
@@ -346,6 +322,9 @@ export function GraphCanvas({
       if (!userMoved) sigma.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 });
     });
 
+    // Highlight changes (a path picked in the hop list) are not graph events: redraw on store changes.
+    const offStore = store.subscribe(() => sigma.scheduleRefresh());
+
     // Centre the camera on a node (canvas table double-click, search pick).
     const offFocus = store.onFocusRequest((key) => {
       const d = sigma.getNodeDisplayData(key);
@@ -356,6 +335,7 @@ export function GraphCanvas({
     });
 
     return () => {
+      offStore();
       offFit();
       offLayout();
       offFocus();
@@ -411,14 +391,76 @@ export function GraphCanvas({
 
   const closeMenu = useCallback(() => setMenu(null), []);
 
+  // Toolbar layout follows the canvas width; the graph is drawn below the toolbar.
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const bar = toolbarRef.current;
+    if (!wrap || !bar) return;
+    const obs = new ResizeObserver(() => {
+      if (wrap.clientWidth > 0) setMode(toolbarMode(wrap.clientWidth));
+      if (bar.offsetHeight > 0) setToolbarH(bar.offsetTop + bar.offsetHeight + 6);
+    });
+    obs.observe(wrap);
+    obs.observe(bar);
+    return () => obs.disconnect();
+  }, []);
+
+  // An open edge that is no longer drawn (Back, Clear, a new result) closes.
+  useEffect(() => {
+    if (shownEdge !== null && !g.hasEdge(shownEdge)) showEdge(null);
+  });
+
+  const goBack = useCallback(() => {
+    if (!store.back()) return;
+    stopForceLayout();
+    if (selectedId !== null && !store.has(selectedId)) select(null);
+  }, [select, selectedId, store]);
+  const goForward = useCallback(() => {
+    if (!store.forward()) return;
+    stopForceLayout();
+    if (selectedId !== null && !store.has(selectedId)) select(null);
+  }, [select, selectedId, store]);
+
+  // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y): canvas back and forward. Esc closes the details drawer.
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || keysBlocked(e)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && !e.altKey && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) goForward();
+        else goBack();
+      } else if (mod && !e.altKey && !e.shiftKey && key === "y") {
+        e.preventDefault();
+        goForward();
+      } else if (e.key === "Escape" && !mod && document.querySelector(".context-menu") === null) {
+        if (shownEdge !== null) {
+          e.preventDefault();
+          showEdge(null);
+        } else if (selectedId !== null) {
+          e.preventDefault();
+          select(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, goBack, goForward, select, selectedId, shownEdge]);
+
   const runRelayout = () => {
     setLayingOut(true);
     sigmaRef.current?.setCustomBBox(null);
     relayout(() => setLayingOut(false));
   };
 
-  const clear = () => {
-    if (settings.confirmClear && !window.confirm(`Remove all ${g.order} nodes from the canvas?`)) return;
+  const clear = async () => {
+    if (
+      settings.confirmClear &&
+      !(await confirm({ title: `Remove all ${g.order} nodes from the canvas?`, body: "◀ Back brings them back.", confirmLabel: "Clear canvas" }))
+    )
+      return;
     store.clear();
     select(null);
   };
@@ -435,7 +477,7 @@ export function GraphCanvas({
     const dst = g.getNodeAttribute(g.target(key), "node");
     const kind = g.getEdgeAttribute(key, "kind");
     return [
-      { id: "about", label: "About this edge", run: () => setEdgePanel(key) },
+      { id: "about", label: "About this edge", run: () => showEdge(key) },
       {
         id: "fix",
         separatorBefore: true,
@@ -447,7 +489,7 @@ export function GraphCanvas({
       },
       { id: "src", label: `Select ${src.name}`, separatorBefore: true, run: () => select(src.id) },
       { id: "dst", label: `Select ${dst.name}`, run: () => select(dst.id) },
-      { id: "drop", label: "Remove edge from canvas", danger: true, separatorBefore: true, run: () => store.removeEdge(key) },
+      { id: "drop", label: "Remove edge from canvas", separatorBefore: true, run: () => store.removeEdge(key) },
     ];
   };
   const menuEdge = menu?.type === "edge" && g.hasEdge(menu.id) ? menu.id : null;
@@ -481,40 +523,137 @@ export function GraphCanvas({
     settings.edgeLabels === "auto"
       ? `Edge labels: automatic (shown for up to ${EDGE_LABELS_AUTO_MAX} edges). Click to turn ${edgeLabelsOn ? "off" : "on"}.`
       : `Edge labels: ${settings.edgeLabels}. Click to turn ${edgeLabelsOn ? "off" : "on"}.`;
-  const panelEdge = edgePanel !== null && g.hasEdge(edgePanel) ? edgePanel : null;
   const empty = g.order === 0;
   const hiddenCount = g.reduceNodes((n, _, a) => n + (settings.hiddenNodeKinds.includes(a.node.kind) ? 1 : 0), 0);
   const filtersActive =
     settings.hiddenNodeKinds.length + settings.hiddenEdgeKinds.length > 0 || settings.hideNonTraversable || settings.dimOffPath;
+  const canBack = store.canBack();
+  const canForward = store.canForward();
+
+  // Buttons that move into the "⋯" menu when the canvas is narrow.
+  const moreActions: NodeAction[] = [
+    ...(mode === "narrow"
+      ? [
+          { id: "relayout", label: "Re-layout", disabled: empty || layingOut, run: runRelayout },
+          { id: "clear", label: "Clear canvas", disabled: empty, run: clear },
+        ]
+      : []),
+    { id: "export-png", label: "Export image (PNG)", separatorBefore: mode === "narrow", disabled: empty, run: exportActions[0]!.run },
+    { id: "export-json", label: "Export canvas (JSON)", title: exportActions[1]!.title, disabled: empty, run: exportActions[1]!.run },
+    { id: "export-path", label: exportActions[2]!.label, title: exportActions[2]!.title, disabled: !path, run: exportActions[2]!.run },
+    { id: "import", label: "Import canvas…", run: () => importInput.current?.click() },
+    { id: "filters", label: filtersActive ? "Filters (active)…" : "Filters…", separatorBefore: true, run: () => openSettings("filters") },
+    { id: "edge-labels", label: edgeLabelsOn ? "Hide edge labels" : "Show edge labels", title: edgeLabelsTitle, disabled: empty, run: toggleEdgeLabels },
+    { id: "refresh", label: "Refresh from server", disabled: empty || reloading, run: () => void reload() },
+    {
+      id: "add",
+      label: addToCanvas ? "✓ Add results to canvas" : "Add results to canvas",
+      title: "When on, query, path and “Show on canvas” results are added to what is on the canvas; when off they replace it",
+      separatorBefore: true,
+      run: () => setAddToCanvas(!addToCanvas),
+    },
+  ];
+  const toggleMore = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const b = e.currentTarget;
+    setMenu(menu?.type === "more" ? null : { type: "more", id: "", x: b.offsetLeft, y: b.offsetTop + b.offsetHeight + 6 });
+  };
+
+  const full = mode === "full";
+  const narrow = mode === "narrow";
 
   return (
-    <div className="canvas-wrap">
-      <div className="canvas-toolbar" role="toolbar" aria-label="Canvas">
-        <button type="button" onClick={runRelayout} disabled={empty || layingOut} title="Apply the layout chosen in Preferences → Layout">
-          {layingOut ? "Laying out…" : "Re-layout"}
-        </button>
+    <div ref={wrapRef} className={`canvas-wrap tb-${mode}`}>
+      {confirmDialog}
+      <div ref={toolbarRef} className="canvas-toolbar" role="toolbar" aria-label="Canvas">
+        <span className="tb-group">
+          <button type="button" className="tb-icon" onClick={goBack} disabled={!canBack} aria-label="Back" title="Back to the previous canvas (Ctrl+Z)">
+            ◀
+          </button>
+          <button type="button" className="tb-icon" onClick={goForward} disabled={!canForward} aria-label="Forward" title="Forward (Ctrl+Shift+Z)">
+            ▶
+          </button>
+        </span>
+        {!narrow && (
+          <button type="button" onClick={runRelayout} disabled={empty || layingOut} title="Apply the layout chosen in Preferences → Layout">
+            {layingOut ? "Laying out…" : "Re-layout"}
+          </button>
+        )}
         <button type="button" onClick={() => store.requestFit()} disabled={empty} title="Fit graph to view">
           Fit
         </button>
-        <button type="button" onClick={clear} disabled={empty}>
-          Clear
-        </button>
+        {!narrow && (
+          <button type="button" onClick={() => void clear()} disabled={empty} title="Remove everything from the canvas (Back brings it back)">
+            Clear
+          </button>
+        )}
+        {full && (
+          <>
+            <button
+              type="button"
+              disabled={empty}
+              aria-haspopup="menu"
+              aria-expanded={menu?.type === "export"}
+              title="Save the canvas as an image or JSON, or the current path as a hop list"
+              onClick={(e) => {
+                const b = e.currentTarget;
+                setMenu(menu?.type === "export" ? null : { type: "export", id: "", x: b.offsetLeft + 10, y: b.offsetTop + b.offsetHeight + 14 });
+              }}
+            >
+              Export ▾
+            </button>
+            <button type="button" onClick={() => importInput.current?.click()} title="Load a canvas saved with Export JSON (re-resolved against the current graph)">
+              Import
+            </button>
+            <button
+              type="button"
+              className={filtersActive ? "active-filter" : ""}
+              onClick={() => openSettings("filters")}
+              aria-label={filtersActive ? "Filters (active)" : "Filters"}
+            >
+              Filters{filtersActive ? " •" : ""}
+            </button>
+            <button
+              type="button"
+              className={edgeLabelsOn ? "active-filter" : ""}
+              aria-pressed={edgeLabelsOn}
+              onClick={toggleEdgeLabels}
+              disabled={empty}
+              title={edgeLabelsTitle}
+            >
+              Edge labels
+            </button>
+            <button type="button" onClick={() => void reload()} disabled={empty || reloading} title="Re-fetch canvas nodes from the server">
+              {reloading ? "Refreshing…" : "Refresh"}
+            </button>
+          </>
+        )}
         <button
           type="button"
-          disabled={empty}
-          aria-haspopup="menu"
-          aria-expanded={menu?.type === "export"}
-          title="Save the canvas as an image or JSON, or the current path as a hop list"
-          onClick={(e) => {
-            const b = e.currentTarget;
-            setMenu(menu?.type === "export" ? null : { type: "export", id: "", x: b.offsetLeft + 10, y: b.offsetTop + b.offsetHeight + 14 });
-          }}
+          className={tableOpen ? "active-filter" : ""}
+          aria-pressed={tableOpen}
+          onClick={() => onToggleTable(!tableOpen)}
+          title="Show the canvas nodes as a sortable table"
         >
-          Export ▾
+          Table
         </button>
-        <button type="button" onClick={() => importInput.current?.click()} title="Load a canvas saved with Export JSON (re-resolved against the current graph)">
-          Import
-        </button>
+        {full ? (
+          <label className="toggle" title="When on, query, path and “Show on canvas” results are added to what is on the canvas; when off they replace it">
+            <input type="checkbox" checked={addToCanvas} onChange={(e) => setAddToCanvas(e.target.checked)} />
+            Add to canvas
+          </label>
+        ) : (
+          <button
+            type="button"
+            className={`tb-icon ${filtersActive ? "active-filter" : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={menu?.type === "more"}
+            aria-label={filtersActive ? "More canvas actions (filters active)" : "More canvas actions"}
+            title="More: export, import, filters, edge labels, refresh, add to canvas"
+            onClick={toggleMore}
+          >
+            ⋯{filtersActive ? " •" : ""}
+          </button>
+        )}
         <input
           ref={importInput}
           type="file"
@@ -526,46 +665,12 @@ export function GraphCanvas({
             if (file) void importCanvas(file);
           }}
         />
-        <button
-          type="button"
-          className={filtersActive ? "active-filter" : ""}
-          onClick={() => openSettings("filters")}
-          aria-label={filtersActive ? "Filters (active)" : "Filters"}
-        >
-          Filters{filtersActive ? " •" : ""}
-        </button>
-        <button
-          type="button"
-          className={edgeLabelsOn ? "active-filter" : ""}
-          aria-pressed={edgeLabelsOn}
-          onClick={toggleEdgeLabels}
-          disabled={empty}
-          title={edgeLabelsTitle}
-        >
-          Edge labels
-        </button>
-        <button type="button" onClick={() => void reload()} disabled={empty || reloading} title="Re-fetch canvas nodes from the server">
-          {reloading ? "Refreshing…" : "Refresh"}
-        </button>
-        <button
-          type="button"
-          className={tableOpen ? "active-filter" : ""}
-          aria-pressed={tableOpen}
-          onClick={() => onToggleTable(!tableOpen)}
-          title="Show the canvas nodes as a sortable table"
-        >
-          Table
-        </button>
-        <label className="toggle" title="When on, query, path and “Show on canvas” results are added to what is on the canvas; when off they replace it">
-          <input type="checkbox" checked={addToCanvas} onChange={(e) => setAddToCanvas(e.target.checked)} />
-          Add to canvas
-        </label>
         <span className="muted canvas-count">
           {g.order} nodes · {g.size} edges{hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}
         </span>
       </div>
 
-      <div className="canvas-banners">
+      <div className="canvas-banners" style={{ top: toolbarH }}>
         {stale && (
           <div className="canvas-banner stale" role="alert">
             <span>Graph was rebuilt — canvas ids are stale.</span>
@@ -585,9 +690,28 @@ export function GraphCanvas({
         )}
       </div>
 
-      <div ref={containerRef} className="sigma-container" aria-label="Graph canvas" />
+      <div
+        ref={containerRef}
+        className={`sigma-container ${listOnly ? "list-only" : ""}`}
+        style={{ top: toolbarH }}
+        aria-label="Graph canvas"
+      />
 
-      {empty && (
+      {listOnly && !activity && (
+        <div className="canvas-empty canvas-list-only">
+          <div className="canvas-card">
+            <p>
+              <strong>{g.order.toLocaleString()} objects</strong>, no relationships between them.
+            </p>
+            <p className="muted">They are listed in the table below.</p>
+            <button type="button" className="small" onClick={() => drawAnyway(signature)}>
+              Draw them anyway
+            </button>
+          </div>
+        </div>
+      )}
+
+      {empty && !activity && (
         <div className="canvas-empty">
           {health && !health.graph_loaded ? (
             <GetStarted compact />
@@ -595,8 +719,29 @@ export function GraphCanvas({
             <>
               <p>The canvas is empty.</p>
               <p className="muted">Search for an object above, run a prebuilt query, or find a path.</p>
+              {canBack && (
+                <p>
+                  <button type="button" className="small canvas-empty-action" onClick={goBack}>
+                    ◀ Back to the previous canvas
+                  </button>
+                </p>
+              )}
             </>
           )}
+        </div>
+      )}
+
+      {activity && (
+        <div className="canvas-activity" role="status" aria-live="polite">
+          <div className="canvas-card">
+            <span className="spinner" aria-hidden="true" />
+            <span>{activity.label}</span>
+            {activity.cancel && (
+              <button type="button" className="small" onClick={activity.cancel}>
+                Cancel
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -606,11 +751,13 @@ export function GraphCanvas({
           <div className="muted">
             {tooltip.src} → {tooltip.dst}
           </div>
+          <div className="muted small-text">Click for details</div>
         </div>
       )}
 
       {menu && menuNode && <NodeMenu node={menuNode} x={menu.x} y={menu.y} onClose={closeMenu} />}
       {menu?.type === "export" && <ContextMenu title="Export" actions={exportActions} x={menu.x} y={menu.y} onClose={closeMenu} />}
+      {menu?.type === "more" && <ContextMenu title="Canvas" actions={moreActions} x={menu.x} y={menu.y} onClose={closeMenu} />}
       {menu && menuEdge && (
         <ContextMenu
           title={`${g.getEdgeAttribute(menuEdge, "kind")} edge`}
@@ -621,7 +768,29 @@ export function GraphCanvas({
         />
       )}
 
-      {panelEdge && <EdgePanel edgeKey={panelEdge} onClose={() => setEdgePanel(null)} />}
+      {actionToast && (
+        <div className="action-toast" role="status">
+          <span>{actionToast.text}</span>
+          <div className="action-toast-actions">
+            {actionToast.actions.map((a) => (
+              <button
+                key={a.label}
+                type="button"
+                className="small"
+                onClick={() => {
+                  dismissActionToast();
+                  a.run();
+                }}
+              >
+                {a.label}
+              </button>
+            ))}
+            <button type="button" className="icon-btn" aria-label="Dismiss" onClick={dismissActionToast}>
+              ×
+            </button>
+          </div>
+        </div>
+      )}
 
       <Legend />
     </div>

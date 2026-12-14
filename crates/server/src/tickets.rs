@@ -223,9 +223,16 @@ pub struct FixItem {
     pub kind: String,
     pub guidance: Option<&'static str>,
     pub command: Option<String>,
+    /// Why this fix needs a second look (`sync_account`), see
+    /// [`ch_model::fix_caution`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caution: Option<&'static str>,
+    /// The risk acceptance covering this item, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<crate::risk::Acceptance>,
 }
 
-fn items_for(g: &Graph, edges: &[EdgeRef]) -> (Vec<FixItem>, Vec<Value>) {
+fn items_for(g: &Graph, edges: &[EdgeRef], accepted: &std::collections::HashMap<String, crate::risk::Acceptance>) -> (Vec<FixItem>, Vec<Value>) {
     let mut items = Vec::new();
     let mut missing = Vec::new();
     for e in edges {
@@ -244,6 +251,15 @@ fn items_for(g: &Graph, edges: &[EdgeRef]) -> (Vec<FixItem>, Vec<Value>) {
                 _ => None,
             }),
             command: (e.kind == "DCSync").then(|| derived_dcsync(g, s, d)).flatten().or_else(|| ch_model::fix_command(&e.kind, end(s), end(d))),
+            caution: ch_model::fix_caution(&e.kind, g.name(s)),
+            accepted: {
+                // The pseudo kinds stand for a node finding's item: the node.
+                let key = match e.kind.as_str() {
+                    ch_model::FIX_NO_PREAUTH | ch_model::FIX_SPN => g.oid(s).to_string(),
+                    _ => format!("{}|{}|{}", g.oid(s), e.kind, g.oid(d)),
+                };
+                accepted.get(&key).cloned()
+            },
         });
     }
     (items, missing)
@@ -306,7 +322,8 @@ async fn with_items(st: &std::sync::Arc<AppState>, who: &Principal, edges: Vec<E
     let who = who.clone();
     tokio::task::spawn_blocking(move || {
         let l = crate::view::loaded(&st, &who)?;
-        Ok(items_for(&l.graph, &edges))
+        let accepted = crate::risk::accepted_by_key(&st);
+        Ok(items_for(&l.graph, &edges, &accepted))
     })
     .await
     .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))?
@@ -345,6 +362,12 @@ fn describe(items: &[FixItem], note: &str, code: fn(&str) -> String) -> String {
     for (n, i) in items.iter().enumerate() {
         s.push_str(&format!("\n{}. {}\n", n + 1, edge_line(i)));
         s.push_str(&format!("   Source object id: {}\n   Target object id: {}\n", sv(&i.src, "objectid"), sv(&i.dst, "objectid")));
+        if i.caution == Some("sync_account") {
+            s.push_str("   WARNING: the source looks like a directory sync account (Entra Connect or similar). Removing its replication rights breaks password hash sync: confirm what uses it first.\n");
+        }
+        if let Some(a) = &i.accepted {
+            s.push_str(&format!("   Note: accepted as a risk by {} ({}).\n", a.accepted_by, a.reason));
+        }
         if let Some(g) = i.guidance {
             s.push_str(&format!("   Fix: {g}\n"));
         }
@@ -685,6 +708,8 @@ mod tests {
             kind: "MemberOf".into(),
             guidance: Some("Remove it."),
             command: Some("Remove-ADGroupMember x".into()),
+            caution: None,
+            accepted: None,
         };
         let d = describe(std::slice::from_ref(&item), "Q3 cleanup", jira_code);
         assert!(d.contains("1 attack path edge to remove") && d.contains("Q3 cleanup") && d.contains("{noformat}\nRemove-ADGroupMember x\n{noformat}"), "{d}");

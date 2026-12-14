@@ -7,6 +7,7 @@ import { useApp } from "../state/AppContext";
 import { RoleBadge, useSession } from "../state/SessionContext";
 import { when } from "../util/format";
 import { TwoFactor } from "./TwoFactor";
+import { useConfirm } from "../components/ConfirmDialog";
 
 const MIN_PASSWORD = 12;
 const EXPIRY_OPTIONS = [
@@ -144,6 +145,7 @@ function ChangePassword({ onSignedOut }: { onSignedOut: (notice: string) => void
 }
 
 function Tokens() {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify } = useApp();
   const [tokens, setTokens] = useState<ApiTokenInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -177,7 +179,7 @@ function Tokens() {
   };
 
   const revoke = async (t: ApiTokenInfo) => {
-    if (!window.confirm(`Revoke token “${t.name}”? Scripts using it stop working immediately.`)) return;
+    if (!(await confirm({ title: `Revoke token “${t.name}”?`, body: "Scripts using it stop working immediately.", confirmLabel: "Revoke", danger: true }))) return;
     try {
       await api.deleteToken(t.id);
       setTokens((ts) => ts?.filter((x) => x.id !== t.id) ?? null);
@@ -211,6 +213,7 @@ function Tokens() {
       {tokens && tokens.length === 0 && <EmptyState title="No API tokens">Tokens let scripts call the API without your password.</EmptyState>}
       {tokens && tokens.length > 0 && <TokenTable tokens={tokens} onRevoke={(t) => void revoke(t)} />}
       {created && <ShowOnceToken created={created} onClose={() => setCreated(null)} />}
+      {confirmDialog}
     </>
   );
 }

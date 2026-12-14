@@ -122,10 +122,10 @@ export function AuditView() {
                 <th>Time</th>
                 <th>User</th>
                 <th>Action</th>
+                <th>Detail</th>
                 <th>Path</th>
                 <th className="num">Status</th>
                 <th>Client</th>
-                <th>Detail</th>
               </tr>
             </thead>
             <tbody>
@@ -141,6 +141,7 @@ export function AuditView() {
                   <td>
                     <code>{e.action}</code>
                   </td>
+                  <td className="small-text audit-detail">{e.detail ?? <span className="muted">—</span>}</td>
                   <td className="audit-path">
                     <code>{e.path}</code>
                   </td>
@@ -148,7 +149,6 @@ export function AuditView() {
                     <span className="status-pill">{e.status}</span>
                   </td>
                   <td className="nowrap muted">{e.ip ?? ""}</td>
-                  <td className="small-text">{e.detail ?? ""}</td>
                 </tr>
               ))}
             </tbody>

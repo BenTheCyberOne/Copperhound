@@ -8,7 +8,7 @@ import { Tier0Tab } from "../tabs/Tier0Tab";
 const TABS: { id: SidebarTab; label: string }[] = [
   { id: "path", label: "Path" },
   { id: "queries", label: "Queries" },
-  { id: "tier0", label: "Exposure" },
+  { id: "tier0", label: "To Tier Zero" },
 ];
 
 export function Sidebar() {

@@ -7,6 +7,7 @@ import type { KindStyle } from "../../api/types";
 import { kindColor } from "../../graph/kinds";
 import { useApp } from "../../state/AppContext";
 import { useCatalog } from "../../state/CatalogContext";
+import { useUnsaved } from "./settingsGuard";
 
 export function KindStylesPanel() {
   const { notify, track } = useApp();
@@ -22,16 +23,9 @@ export function KindStylesPanel() {
       () => setStyles({}),
     );
   }, []);
-  if (!styles) return null;
-  const present = nodeKinds.filter((k) => k.count > 0).map((k) => k.name);
-  const kinds = [...new Set([...present, ...Object.keys(styles)])].sort((a, b) => {
-    const ca = nodeKinds.find((k) => k.name === a)?.custom ? 0 : 1;
-    const cb = nodeKinds.find((k) => k.name === b)?.custom ? 0 : 1;
-    return ca - cb || a.localeCompare(b);
-  });
-  const set = (k: string, patch: Partial<KindStyle>) => setStyles((s) => ({ ...(s ?? {}), [k]: { ...(s?.[k] ?? {}), ...patch } }));
-  const dirty = JSON.stringify(styles) !== saved;
-  const save = async () => {
+  const dirty = styles !== null && JSON.stringify(styles) !== saved;
+  const save = async (): Promise<boolean> => {
+    if (!styles) return true;
     try {
       const clean: Record<string, KindStyle> = {};
       for (const [k, v] of Object.entries(styles)) {
@@ -46,10 +40,21 @@ export function KindStylesPanel() {
       setSaved(JSON.stringify(r));
       reloadKindStyles();
       notify("Kind styles saved for everyone.");
+      return true;
     } catch (e) {
       notify(errorMessage(e), "error");
+      return false;
     }
   };
+  useUnsaved("kind-styles", "Node kind styles", dirty, save, () => setStyles(JSON.parse(saved) as Record<string, KindStyle>));
+  if (!styles) return null;
+  const present = nodeKinds.filter((k) => k.count > 0).map((k) => k.name);
+  const kinds = [...new Set([...present, ...Object.keys(styles)])].sort((a, b) => {
+    const ca = nodeKinds.find((k) => k.name === a)?.custom ? 0 : 1;
+    const cb = nodeKinds.find((k) => k.name === b)?.custom ? 0 : 1;
+    return ca - cb || a.localeCompare(b);
+  });
+  const set = (k: string, patch: Partial<KindStyle>) => setStyles((s) => ({ ...(s ?? {}), [k]: { ...(s?.[k] ?? {}), ...patch } }));
   return (
     <section className="card form-stack">
       <h2>Node kind styles</h2>
@@ -92,6 +97,11 @@ export function KindStylesPanel() {
         <button type="button" className="primary" disabled={!dirty} onClick={() => void save()}>
           Save styles
         </button>
+        {dirty && (
+          <button type="button" onClick={() => setStyles(JSON.parse(saved) as Record<string, KindStyle>)}>
+            Discard changes
+          </button>
+        )}
       </div>
     </section>
   );

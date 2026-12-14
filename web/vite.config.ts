@@ -6,6 +6,8 @@ export default defineConfig({
   base: "/",
   server: {
     port: 5173,
+    // Help bundles ../docs/*.md (src/help/docs.ts).
+    fs: { allow: [".."] },
     proxy: {
       // COPPERHOUND_API points the dev proxy at another server, e.g. http://127.0.0.1:8097.
       "/api": { target: process.env.COPPERHOUND_API ?? "http://127.0.0.1:8080", changeOrigin: false },

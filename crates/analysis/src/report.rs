@@ -530,8 +530,8 @@ pub fn render_html(r: &ReportInput) -> String {
     // Choke points
     if !r.tier0.choke_points.is_empty() {
         sec += 1;
-        let _ = write!(h, "<h2>{sec}. Choke points</h2><p class=\"muted\">Relationships carrying the most shortest attack paths into Tier Zero.</p>");
-        h.push_str("<table><thead><tr><th>From</th><th>Relationship</th><th>To</th><th class=\"n\">Paths routed</th></tr></thead><tbody>");
+        let _ = write!(h, "<h2>{sec}. Choke points</h2><p class=\"muted\">Relationships carrying the most shortest attack paths into Tier Zero. Most principals on those paths have another route, so removing one rarely cuts them off on its own: the remediation plan shows what does.</p>");
+        h.push_str("<table><thead><tr><th>From</th><th>Relationship</th><th>To</th><th class=\"n\">Paths through it</th></tr></thead><tbody>");
         for c in &r.tier0.choke_points {
             let _ = write!(
                 h,
@@ -1058,9 +1058,9 @@ pub fn full_doc(r: &ReportInput) -> Doc {
     if !r.tier0.choke_points.is_empty() {
         sec += 1;
         b.push(Block::Heading(format!("{sec}. Choke points")));
-        b.push(Block::Para(vec![Span::muted("Relationships carrying the most shortest attack paths into Tier Zero.")]));
+        b.push(Block::Para(vec![Span::muted("Relationships carrying the most shortest attack paths into Tier Zero. Most principals on those paths have another route, so removing one rarely cuts them off on its own: the remediation plan shows what does.")]));
         b.push(Block::Table(Table {
-            cols: vec![Col::text("From"), Col::text("Relationship"), Col::text("To"), Col::num("Paths routed")],
+            cols: vec![Col::text("From"), Col::text("Relationship"), Col::text("To"), Col::num("Paths through it")],
             rows: r
                 .tier0
                 .choke_points

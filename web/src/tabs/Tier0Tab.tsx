@@ -11,7 +11,7 @@ import { useCatalog } from "../state/CatalogContext";
 const fmt = new Intl.NumberFormat();
 
 /**
- * Explore → Exposure: the headline numbers and the cheapest routes to Tier Zero.
+ * Explore → To Tier Zero: the headline numbers and the cheapest routes to Tier Zero.
  * The full exposure report and its choke points live in Zones → Tier Zero.
  */
 export function Tier0Tab({ active }: { active: boolean }) {
@@ -24,11 +24,12 @@ export function Tier0Tab({ active }: { active: boolean }) {
   return (
     <div className="tab-body">
       <div className="section-head">
-        <h3>Exposure</h3>
+        <h3>Paths to Tier Zero</h3>
         <button type="button" className="small" onClick={report.reload} disabled={report.loading}>
           {report.loading ? "Analysing…" : "Refresh"}
         </button>
       </div>
+      <p className="muted small-text">Who can reach your most critical objects, and the cheapest ways in.</p>
       <StatusView state={report} what="Tier Zero exposure" />
       {r && (
         <>

@@ -5,6 +5,12 @@ import type { Node } from "../api/types";
 import { useSettings } from "../settings/SettingsContext";
 import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
+import { useSession } from "../state/SessionContext";
+import { ChecklistPill } from "../help/Checklist";
+import { openHelp } from "../help/events";
+import { HelpPanel } from "../help/HelpPanel";
+import { UpdateBadge } from "./UpdateBadge";
+import { useOnboardingTracker } from "../help/onboarding";
 import { KindSelect } from "./KindSelect";
 import { Logo } from "./Logo";
 import { NodePicker } from "./NodePicker";
@@ -15,6 +21,8 @@ export function TopBar({ onLogout }: { onLogout: () => void }) {
   const { health } = useCatalog();
   const { theme, update } = useSettings();
   const [kind, setKind] = useState("");
+  const { username } = useSession();
+  useOnboardingTracker(username);
 
   const pick = (n: Node) => {
     navigate("explore");
@@ -47,7 +55,11 @@ export function TopBar({ onLogout }: { onLogout: () => void }) {
       {health && !health.graph_loaded && <span className="tag warn">no graph loaded</span>}
       <span className="spacer" />
       {busy && <span className="spinner" role="status" aria-label="Working" />}
-      {health && <span className="muted small-text">v{health.version}</span>}
+      <ChecklistPill />
+      {health && <UpdateBadge version={health.version} />}
+      <button type="button" className="icon-btn help-btn" onClick={() => openHelp()} aria-label="Help" title="Help: getting started, glossary, docs, shortcuts (?)">
+        ?
+      </button>
       <button
         type="button"
         className="icon-btn"
@@ -58,6 +70,7 @@ export function TopBar({ onLogout }: { onLogout: () => void }) {
         {theme === "dark" ? "☀" : "☾"}
       </button>
       <UserMenu onLogout={onLogout} />
+      <HelpPanel />
     </header>
   );
 }

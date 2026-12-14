@@ -186,3 +186,41 @@ pub async fn clear(State(st): St, Extension(who): Extension<Principal>, Json(r):
     });
     Ok(Json(out))
 }
+
+/// Name of the uploads subfolder `POST /database/demo` writes.
+pub const DEMO_DIR: &str = "demo-synthetic";
+
+/// `POST /database/demo` (admin): fill an empty server with made-up demo
+/// data (one synthetic domain, collector-like properties) and ingest it, so a
+/// first look needs no collector run. Refused (`409`) when anything is
+/// uploaded already or an ingest is running. Delete it later under Data →
+/// Uploads (the `demo-synthetic` folder) or the Danger zone.
+pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result<Json<Value>, ApiError> {
+    let dir = st.uploads_dir();
+    let busy = st.jobs.lock().iter().any(|j| j.state == "queued" || j.state == "running");
+    let has_uploads = std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false);
+    if busy || has_uploads {
+        return Err(ApiError::new(StatusCode::CONFLICT, "demo data only loads into an empty server: delete the uploads first"));
+    }
+    let out = dir.join(DEMO_DIR);
+    tokio::task::spawn_blocking(move || {
+        let cfg = ch_synth::SynthConfig { users: 2000, computers: 400, groups: 150, seed: 7 };
+        ch_synth::generate_with(&cfg, &ch_synth::SynthOptions { domains: 1, rich_props: true }, &out)
+    })
+    .await
+    .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))?
+    .map_err(ApiError::from)?;
+    let job = queue_ingest(&st, "demo")?;
+    st.audit.record(AuditEntry {
+        ts: now_rfc3339(),
+        user: who.username,
+        role: who.role.as_str().into(),
+        action: "demo-data-loaded".into(),
+        method: "POST".into(),
+        path: "/api/v1/database/demo".into(),
+        status: 200,
+        ip: None,
+        detail: Some(format!("made-up demo data written to uploads/{DEMO_DIR}")),
+    });
+    Ok(Json(json!({ "job_id": job, "folder": DEMO_DIR })))
+}

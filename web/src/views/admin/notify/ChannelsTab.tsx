@@ -8,6 +8,7 @@ import { KEEP_SECRET, SecretField, secretPayload, type SecretEdit } from "../../
 import { EmptyState } from "../../../components/StatusView";
 import { useApp } from "../../../state/AppContext";
 import { DeliveryChip } from "./parts";
+import { useConfirm } from "../../../components/ConfirmDialog";
 
 export const CHANNEL_TYPE_LABEL: Record<ChannelType, string> = {
   webhook: "Webhook",
@@ -231,6 +232,7 @@ function ChannelDialog({ channel, onClose, onSave }: DialogProps) {
 }
 
 export function ChannelsTab({ channels, onChange }: { channels: ChannelOut[]; onChange: (c: ChannelOut[]) => void }) {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const [editing, setEditing] = useState<ChannelOut | "new" | null>(null);
   const [tests, setTests] = useState<Record<string, Delivery | "running">>({});
@@ -258,7 +260,7 @@ export function ChannelsTab({ channels, onChange }: { channels: ChannelOut[]; on
   };
 
   const remove = async (c: ChannelOut) => {
-    if (!window.confirm(`Delete channel ${c.name}? Schedules or alert rules that use it will report “unknown channel”.`)) return;
+    if (!(await confirm({ title: `Delete channel ${c.name}?`, body: "Schedules and alert rules that use it will report “unknown channel” until you pick another.", confirmLabel: "Delete", danger: true }))) return;
     try {
       await saveList(channels.filter((x) => x.id !== c.id).map(channelInput));
       notify(`Channel ${c.name} deleted.`);
@@ -355,6 +357,7 @@ export function ChannelsTab({ channels, onChange }: { channels: ChannelOut[]; on
         should not reach internal services.
       </p>
       {editing && <ChannelDialog channel={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSave={saveOne} />}
+      {confirmDialog}
     </>
   );
 }

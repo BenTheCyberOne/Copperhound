@@ -1,4 +1,7 @@
-import type { Node } from "../api/types";
+import { api } from "../api/client";
+import type { Node, NodeDetail } from "../api/types";
+import { showActionToast } from "../graph/canvasUi";
+import { OWNED_TO_TIER0, reachQuery, requestQueryRun } from "../tabs/queries/runRequest";
 import { useApp } from "../state/AppContext";
 import { useFixList } from "../state/FixListContext";
 import { useSession } from "../state/SessionContext";
@@ -58,12 +61,27 @@ export function useNodeActions(node: Node | null, opts: { includeRemove: boolean
       id: "owned",
       label: node.owned ? "Unmark owned" : "Mark owned",
       separatorBefore: true,
-      run: () => void setMarks(node.id, { owned: !node.owned }),
+      run: () => {
+        if (node.owned) {
+          void setMarks(node.id, { owned: false });
+          return;
+        }
+        void (async () => {
+          await setMarks(node.id, { owned: true });
+          // setMarks reports its own errors: offer the next steps only once the mark is set.
+          const now = store.has(node.id) ? store.graph.getNodeAttribute(String(node.id), "node") : await api.node(node.id).catch(() => null);
+          if (!now?.owned) return;
+          showActionToast(`${node.name} is marked owned. Next:`, [
+            { label: "Paths from owned to Tier Zero", run: () => requestQueryRun(OWNED_TO_TIER0, "Shortest paths from owned to Tier Zero") },
+            { label: "What it can reach", run: () => requestQueryRun(reachQuery(node.objectid), `What ${node.name} can reach`) },
+          ]);
+        })();
+      },
       ...markGate,
     },
     {
       id: "tier0",
-      label: node.tier0 ? "Unmark Tier Zero" : "Mark Tier Zero",
+      label: node.tier0 ? "Unmark Tier Zero" : (node as NodeDetail).tier0_unmarked ? "Restore Tier Zero (undo unmark)" : "Mark Tier Zero",
       // Unmarking changes findings and exposure for everyone: confirm first.
       run: () => (node.tier0 ? requestTier0Unmark(node) : void setMarks(node.id, { tier0: true })),
       ...markGate,

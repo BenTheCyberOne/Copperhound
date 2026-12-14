@@ -60,6 +60,8 @@ pub struct Settings {
     pub ingest: IngestSettings,
     pub agent: crate::agent::AgentSettings,
     pub retention: crate::retention::RetentionSettings,
+    /// Optional check for newer releases (off by default).
+    pub updates: crate::updates::UpdateSettings,
 }
 
 /// How uploads describing the same objects are combined (see
@@ -322,6 +324,9 @@ pub async fn put_settings(State(st): St, Json(new): Json<Settings>) -> Result<Js
         return Err(ApiError::bad("agent.stale_days must be 0-3650"));
     }
     new.retention.validate().map_err(ApiError::bad)?;
+    new.updates.validate().map_err(ApiError::bad)?;
+    let mut new = new;
+    new.updates.api_url = new.updates.api_url.trim_end_matches('/').to_string();
     let dir = watch_dir(&st, &new.watch);
     if new.watch.enabled {
         if dir.starts_with(st.uploads_dir()) || dir.starts_with(st.graphs_dir()) || dir == st.data_dir {
@@ -332,7 +337,10 @@ pub async fn put_settings(State(st): St, Json(new): Json<Settings>) -> Result<Js
     }
     store_json(&settings_path(&st), &new)?;
     let toggled = st.settings.lock().analysis.unified_tier0 != new.analysis.unified_tier0;
+    let old_updates = st.settings.lock().updates.clone();
+    let new_updates = new.updates.clone();
     *st.settings.lock() = new;
+    crate::updates::settings_changed(&st, &old_updates, &new_updates);
     if toggled {
         if let Some(l) = st.graph.write().as_mut() {
             l.tier0_cache = None;

@@ -10,7 +10,7 @@ mod help;
 mod help_sccm;
 mod os;
 pub use os::{os_end_of_support, os_end_of_support_epoch};
-pub use fix::{fix_command, FixEnd, FIX_NO_PREAUTH, FIX_SPN};
+pub use fix::{fix_caution, fix_command, FixEnd, FIX_NO_PREAUTH, FIX_SPN};
 pub use help::{edge_help, EdgeHelp};
 
 pub type NodeId = u32;

@@ -90,6 +90,8 @@ export interface GraphResult {
   snapshot?: string;
   /** POST /query: the query's own LIMIT, if it has one. */
   query_limit?: number | null;
+  /** Hints for a query that probably did not ask what was meant (e.g. the legacy `highvalue` flag). */
+  notices?: string[];
 }
 
 /** GET /history/graphs entry; counts are absent for accounts limited to environments. */
@@ -294,7 +296,10 @@ export interface ChokePoint {
   src: Node;
   dst: Node;
   kind: string;
+  /** Principals whose shortest paths go through it (split across equal paths). */
   flow: number;
+  /** Zone exposure: principals that lose every path if only this edge is removed. */
+  cut?: number;
 }
 
 export interface Tier0Report {
@@ -604,7 +609,7 @@ export interface NewCollectorResponse {
   token_id?: string;
   bloodhound_key?: string;
   note: string;
-  commands: { script_name: string; script: string; schedule: string };
+  commands: { script_name: string; setup: string; script: string; schedule: string };
 }
 
 /** POST /database/clear (admin). */
@@ -901,6 +906,8 @@ export interface FixItem {
   kind: string;
   guidance: string | null;
   command: string | null;
+  caution?: FixCaution;
+  accepted?: RiskAcceptance;
 }
 
 export interface TicketCreated {
@@ -1003,6 +1010,18 @@ export interface FindingHistory {
   } | null;
 }
 
+/** GET /findings/accepted: one acceptance (a whole finding, or one item when `item` is set). */
+export interface AcceptedEntry {
+  id: string;
+  /** The finding's title (null for an id no longer in the catalog). */
+  title: string | null;
+  item?: string;
+  /** The item in words, while it is still in the current analysis. */
+  label?: string | null;
+  active: boolean;
+  acceptance: RiskAcceptance;
+}
+
 export interface RiskAcceptance {
   reason: string;
   accepted_by: string;
@@ -1027,7 +1046,12 @@ export interface FindingsResponse {
 export type FindingItem = ({ src: Node; dst: Node; kind: string } | { node: Node; fix?: FindingFixEdge[]; fix_edges?: FindingFixEdge[] }) & {
   key?: string;
   accepted?: RiskAcceptance | null;
+  /** Edge items: why the fix needs a second look (a directory sync account's replication rights). */
+  caution?: FixCaution;
 };
+
+/** Why a fix needs a second look; bulk actions leave such items out. */
+export type FixCaution = "sync_account";
 
 /** For node findings: what the fix command acts on (`fix`; an account
  * setting shows as a pseudo edge from the account to itself) and the real
@@ -1438,6 +1462,32 @@ export interface ServerSettings {
   ingest?: IngestSettings;
   agent?: AgentSettings;
   retention?: RetentionSettings;
+  /** Optional release check (absent on older servers). */
+  updates?: UpdateSettings;
+}
+
+export interface UpdateSettings {
+  enabled: boolean;
+  /** owner/name */
+  repo: string;
+  /** GitHub-compatible API base: https://api.github.com, or https://<host>/api/v1 for Gitea / Forgejo. */
+  api_url: string;
+  prereleases: boolean;
+}
+
+/** GET /updates: the last check's result (fields beyond `enabled`/`current` only while enabled). */
+export interface UpdateStatus {
+  enabled: boolean;
+  current: string;
+  repo?: string;
+  checking?: boolean;
+  checked_at?: string | null;
+  /** Release tag, e.g. "v1.2.0". */
+  latest?: string | null;
+  newer?: boolean;
+  url?: string | null;
+  published_at?: string | null;
+  error?: string | null;
 }
 
 export interface ScimConfig {

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage } from "../../api/client";
 import type { CostProfile, PathCosts } from "../../api/types";
 import { useApp } from "../../state/AppContext";
+import { useUnsaved } from "./settingsGuard";
 
 const PROFILES: CostProfile[] = ["effort", "stealth"];
 type Draft = Record<CostProfile, Record<string, string>>;
@@ -40,30 +41,19 @@ export function PathCostsPanel() {
     return [...all].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   }, [costs]);
 
-  if (loadError) {
-    return (
-      <section className="card form-stack">
-        <h2>Path costs</h2>
-        <p className="error">{loadError}</p>
-      </section>
-    );
-  }
-  if (!costs) return null;
-
-  const max = costs.max;
-  const invalid = (v: string) => v.trim() !== "" && !(/^\d+$/.test(v.trim()) && Number(v) <= max);
-  const changed = (k: string) => PROFILES.some((p) => (draft[p][k] ?? "").trim() !== "");
-  const saved = toDraft(costs);
+  const savedDraft = costs ? toDraft(costs) : null;
   const norm = (d: Draft) => JSON.stringify(PROFILES.map((p) => Object.entries(d[p]).filter(([, v]) => v.trim() !== "").sort()));
-  const dirty = norm(draft) !== norm(saved);
+  const dirty = !!savedDraft && norm(draft) !== norm(savedDraft);
+  const max = costs?.max ?? 0;
+  const invalid = (v: string) => v.trim() !== "" && !(/^\d+$/.test(v.trim()) && Number(v) <= max);
   const anyInvalid = PROFILES.some((p) => Object.values(draft[p]).some(invalid));
-  const q = filter.trim().toLowerCase();
-  const rows = kinds.filter((k) => (!q || k.toLowerCase().includes(q)) && (!onlyChanged || changed(k)));
-  const overrideCount = kinds.filter(changed).length;
 
-  const set = (p: CostProfile, k: string, v: string) => setDraft((d) => ({ ...d, [p]: { ...d[p], [k]: v } }));
-
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
+    if (!costs) return true;
+    if (anyInvalid) {
+      setError(`Costs must be whole numbers from 0 to ${max}.`);
+      return false;
+    }
     const body = {
       effort: Object.fromEntries(Object.entries(draft.effort).filter(([, v]) => v.trim() !== "").map(([k, v]) => [k, Number(v)])),
       stealth: Object.fromEntries(Object.entries(draft.stealth).filter(([, v]) => v.trim() !== "").map(([k, v]) => [k, Number(v)])),
@@ -75,10 +65,30 @@ export function PathCostsPanel() {
       setDraft(toDraft(next));
       setError(null);
       notify("Path costs saved. They apply to the next path search.");
+      return true;
     } catch (e) {
       setError(errorMessage(e));
+      return false;
     }
   };
+  useUnsaved("path-costs", "Path costs", dirty, save, () => savedDraft && setDraft(savedDraft));
+
+  if (loadError) {
+    return (
+      <section className="card form-stack">
+        <h2>Path costs</h2>
+        <p className="error">{loadError}</p>
+      </section>
+    );
+  }
+  if (!costs) return null;
+
+  const changed = (k: string) => PROFILES.some((p) => (draft[p][k] ?? "").trim() !== "");
+  const q = filter.trim().toLowerCase();
+  const rows = kinds.filter((k) => (!q || k.toLowerCase().includes(q)) && (!onlyChanged || changed(k)));
+  const overrideCount = kinds.filter(changed).length;
+
+  const set = (p: CostProfile, k: string, v: string) => setDraft((d) => ({ ...d, [p]: { ...d[p], [k]: v } }));
 
   return (
     <section className="card form-stack">
@@ -149,7 +159,7 @@ export function PathCostsPanel() {
           Save path costs
         </button>
         {dirty && (
-          <button type="button" onClick={() => setDraft(saved)}>
+          <button type="button" onClick={() => savedDraft && setDraft(savedDraft)}>
             Discard changes
           </button>
         )}

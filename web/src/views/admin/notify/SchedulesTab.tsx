@@ -7,6 +7,7 @@ import { EmptyState } from "../../../components/StatusView";
 import { useApp } from "../../../state/AppContext";
 import { when as fmtWhen } from "../../../util/format";
 import { ChannelChecklist, DeliveryList, localHint, RunStatusTag, WEEKDAY_LABEL, whenText } from "./parts";
+import { useConfirm } from "../../../components/ConfirmDialog";
 
 const IDLE_POLL_MS = 15_000;
 const ACTIVE_POLL_MS = 2_000;
@@ -183,6 +184,7 @@ function ScheduleDialog({
 }
 
 export function SchedulesTab({ channels }: { channels: ChannelOut[] }) {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const [schedules, setSchedules] = useState<Schedule[] | null>(null);
   const [publicUrl, setPublicUrl] = useState<string | null>(null);
@@ -247,7 +249,7 @@ export function SchedulesTab({ channels }: { channels: ChannelOut[] }) {
   };
 
   const remove = async (s: Schedule) => {
-    if (!window.confirm(`Delete schedule ${s.name}?`)) return;
+    if (!(await confirm({ title: `Delete schedule ${s.name}?`, body: "No more reports are sent for it. Reports already sent are not affected.", confirmLabel: "Delete", danger: true }))) return;
     try {
       await track(api.deleteSchedule(s.id));
       load();
@@ -386,6 +388,7 @@ export function SchedulesTab({ channels }: { channels: ChannelOut[] }) {
           onSave={save}
         />
       )}
+      {confirmDialog}
     </>
   );
 }

@@ -9,9 +9,10 @@ import { routeHref } from "../hooks/useRoute";
 import { Term } from "../components/Term";
 import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
-import { useSession } from "../state/SessionContext";
+import { ReadOnlyNote, useSession } from "../state/SessionContext";
 import { when } from "../util/format";
 import { mitreHref, mitreTitle } from "../util/glossary";
+import { useConfirm } from "../components/ConfirmDialog";
 
 const fmt = new Intl.NumberFormat();
 
@@ -38,7 +39,8 @@ function saveBlob(blob: Blob, filename: string): void {
 
 /** The techniques the team detects: shown, replaced from a file or pasted text, or cleared. */
 function CoverageCard({ r, onChange }: { r: DetectionReport; onChange: () => void }) {
-  const { atLeast } = useSession();
+  const [confirm, confirmDialog] = useConfirm();
+  const { atLeast, lock } = useSession();
   const { notify } = useApp();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
@@ -70,7 +72,7 @@ function CoverageCard({ r, onChange }: { r: DetectionReport; onChange: () => voi
     await save(body, isLayer ? undefined : f.name);
   };
   const clear = async () => {
-    if (!window.confirm("Clear the detection coverage? Every attack path will count as silent again.")) return;
+    if (!(await confirm({ title: "Clear the detection coverage?", body: "Every attack path will count as silent again until you load coverage again.", confirmLabel: "Clear", danger: true }))) return;
     try {
       await api.clearDetectionCoverage();
       onChange();
@@ -83,23 +85,23 @@ function CoverageCard({ r, onChange }: { r: DetectionReport; onChange: () => voi
     <section className="card">
       <div className="section-head">
         <h2>Your detections</h2>
-        {canEdit && (
-          <div className="head-actions">
-            <input ref={file} type="file" accept=".json,.txt,.csv,application/json,text/plain" hidden onChange={(e) => void fromFile(e.target.files?.[0]).finally(() => (e.target.value = ""))} />
-            <button type="button" className="small" onClick={() => file.current?.click()} disabled={busy}>
-              Upload layer or list…
+        {/* Shown to everyone; below analyst they are locked with the reason (as on other pages). */}
+        <div className="head-actions">
+          <input ref={file} type="file" accept=".json,.txt,.csv,application/json,text/plain" hidden onChange={(e) => void fromFile(e.target.files?.[0]).finally(() => (e.target.value = ""))} />
+          <button type="button" className="small" onClick={() => file.current?.click()} disabled={busy} {...lock("analyst")}>
+            Upload layer or list…
+          </button>
+          <button type="button" className="small" onClick={() => setEditing((v) => !v)} disabled={busy} {...lock("analyst")}>
+            {editing ? "Cancel" : "Paste"}
+          </button>
+          {c && (
+            <button type="button" className="small danger" onClick={() => void clear()} disabled={busy} {...lock("analyst")}>
+              Clear
             </button>
-            <button type="button" className="small" onClick={() => setEditing((v) => !v)} disabled={busy}>
-              {editing ? "Cancel" : "Paste"}
-            </button>
-            {c && (
-              <button type="button" className="small danger" onClick={() => void clear()} disabled={busy}>
-                Clear
-              </button>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
+      <ReadOnlyNote need="analyst" what="changing the detection coverage" />
       {c ? (
         <p className="small-text">
           <strong>{fmt.format(c.techniques)} techniques</strong>
@@ -133,6 +135,7 @@ function CoverageCard({ r, onChange }: { r: DetectionReport; onChange: () => voi
         </div>
       )}
       {error && <p className="error small-text">{error}</p>}
+      {confirmDialog}
     </section>
   );
 }

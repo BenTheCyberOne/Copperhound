@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "../../api/client";
+import { useConfirm } from "../../components/ConfirmDialog";
 import type { HistoryGraph, PrebuiltQuery, SavedQuery } from "../../api/types";
 import { useSettings } from "../../settings/SettingsContext";
 import { useApp } from "../../state/AppContext";
@@ -8,12 +9,14 @@ import { QueryEditor } from "./QueryEditor";
 import { QueryLibrary, type RunRequest } from "./QueryLibrary";
 import { SavedQueries } from "./SavedQueries";
 import { SaveQueryDialog } from "./SaveQueryDialog";
+import { useQueryRunRequest } from "./runRequest";
 import { graphLabel, useQueryRunner, type PastGraph } from "./useQueryRunner";
 
 const DEFAULT_QUERY = "MATCH (n {tier0:true}) RETURN n";
 
 export function QueriesTab() {
-  const { notify, editorRequest } = useApp();
+  const { notify, editorRequest, setTab, select } = useApp();
+  const [confirm, confirmDialog] = useConfirm();
   const { settings } = useSettings();
   const runner = useQueryRunner();
   const [text, setText] = useState(() => runner.recent[0]?.query ?? DEFAULT_QUERY);
@@ -43,6 +46,20 @@ export function QueriesTab() {
     if (editorRequest) setText(editorRequest.text);
   }, [editorRequest]);
 
+  // A query run from elsewhere (the "marked owned" toast): show it here and run it on the current graph.
+  const runRequest = useQueryRunRequest();
+  const handledRun = useRef(0);
+  useEffect(() => {
+    if (!runRequest || runRequest.nonce === handledRun.current) return;
+    handledRun.current = runRequest.nonce;
+    setTab("queries");
+    // On a phone the details drawer covers the canvas: close it so the drawing shows.
+    if (window.matchMedia("(max-width: 700px)").matches) select(null);
+    setText(runRequest.query);
+    void runner.run(runRequest.query, { title: runRequest.title, limit, past: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per request
+  }, [runRequest]);
+
   // A changed default limit in Settings applies to the editor too.
   useEffect(() => setLimit(settings.queryLimit), [settings.queryLimit]);
 
@@ -59,7 +76,7 @@ export function QueriesTab() {
   };
 
   const remove = async (q: SavedQuery) => {
-    if (!window.confirm(`Delete saved query “${q.name}”?`)) return;
+    if (!(await confirm({ title: `Delete saved query “${q.name}”?`, body: "This cannot be undone.", confirmLabel: "Delete", danger: true }))) return;
     try {
       await api.deleteSavedQuery(q.id);
       setSaved((s) => s.filter((x) => x.id !== q.id));
@@ -70,6 +87,7 @@ export function QueriesTab() {
 
   return (
     <div className="tab-body">
+      {confirmDialog}
       <QueryEditor
         text={text}
         setText={setText}

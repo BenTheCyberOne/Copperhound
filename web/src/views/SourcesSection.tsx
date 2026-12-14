@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { Source, SourcesResponse } from "../api/types";
 import { MergeHelp } from "../components/MergeHelp";
-import { when } from "../util/format";
+import { collectedWhen } from "../util/format";
 import { collectedSourceHelp, collectedSourceLabel, MERGE_POLICY_HELP, sourceWarnings, LOGON_FORMATS } from "../util/sources";
 
 const fmt = new Intl.NumberFormat();
@@ -51,7 +51,7 @@ export function SourceRow({ s, all }: { s: Source; all: Source[] }) {
         )}
       </td>
       <td className="nowrap">
-        {s.collected_at ? when(s.collected_at) : <span className="warn-text">undated</span>}
+        {s.collected_at ? collectedWhen(s.collected_at, s.collected_at_source) : <span className="warn-text">undated</span>}
         <div className={`small-text ${s.collected_at_source === "whenchanged" || !s.collected_at_source ? "warn-text" : "muted"}`} title={collectedSourceHelp(s.collected_at_source)}>
           {collectedSourceLabel(s.collected_at_source)}
           {s.collected_at_source === "whenchanged" && " (lower bound)"}

@@ -1,0 +1,259 @@
+/* Graph canvas, details drawer, path and query tabs. */
+
+/* ---------- legend markers ---------- */
+.legend .swatch.ring.owned {
+  border-width: 3.5px;
+  width: 12px;
+  height: 12px;
+}
+.legend .swatch.selected-halo {
+  width: 12px;
+  height: 12px;
+  border: 2px dashed var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--surface-3);
+}
+
+/* ---------- canvas toolbar: one row, the rest in "⋯" ---------- */
+.canvas-toolbar {
+  flex-wrap: nowrap;
+}
+.canvas-toolbar .tb-group {
+  display: inline-flex;
+  gap: 2px;
+}
+.canvas-toolbar .tb-icon {
+  min-width: 30px;
+  padding-left: 7px;
+  padding-right: 7px;
+}
+.canvas-toolbar button:disabled {
+  opacity: 0.5;
+}
+.canvas-wrap.tb-narrow .canvas-count {
+  display: none;
+}
+.canvas-wrap.tb-full .canvas-toolbar {
+  flex-wrap: wrap;
+}
+/* The graph is drawn below the toolbar (its top is set from the toolbar height). */
+.sigma-container {
+  bottom: 0;
+}
+.sigma-container.list-only {
+  visibility: hidden;
+}
+
+/* ---------- canvas overlays ---------- */
+.canvas-activity {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--canvas-bg) 55%, transparent);
+}
+.canvas-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  max-width: min(440px, calc(100% - 24px));
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+}
+.canvas-list-only .canvas-card {
+  flex-direction: column;
+  gap: 4px;
+}
+.canvas-empty-action {
+  pointer-events: auto;
+  margin-top: 8px;
+}
+
+/* A toast with follow-up actions (after "Mark owned"). */
+.action-toast {
+  position: fixed;
+  z-index: 45;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 10px 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.action-toast-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.edge-tooltip .small-text {
+  margin-top: 2px;
+}
+
+/* ---------- edge details in the drawer ---------- */
+.edge-details {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* A member list without relationships: the table gets most of the column. */
+.bottom-dock.dock-tall {
+  height: calc(100% - 150px) !important;
+}
+
+/* ---------- path tab ---------- */
+.path-stepper {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+.path-story {
+  margin: 8px 0;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.path-story summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.path-story ol {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+.path-story li {
+  margin: 3px 0;
+  line-height: 1.45;
+}
+.path-story-note {
+  color: var(--warn);
+}
+.excluded-help {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.edge-lookup select {
+  max-width: 100%;
+  flex: 1;
+}
+.edge-lookup-help {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.phone-only {
+  display: none;
+}
+.path-phone {
+  display: none;
+}
+@media (max-width: 700px) {
+  .phone-only {
+    display: inline-flex;
+  }
+  .path-phone {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+  }
+  .path-phone-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .path-phone-head strong {
+    flex: 1;
+    font-size: 13px;
+  }
+  .path-phone-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 12px 24px;
+  }
+}
+
+/* ---------- details drawer: access and control ---------- */
+.control-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+.control-row {
+  display: grid;
+  grid-template-columns: 118px 1fr;
+  gap: 8px;
+  align-items: baseline;
+}
+.control-row dt {
+  color: var(--text-muted);
+}
+.control-row dd {
+  margin: 0;
+}
+.control-count .link-btn {
+  font-weight: 600;
+}
+
+/* ---------- CHQL editor ---------- */
+.chql-wrap .chql-editor {
+  min-height: 170px;
+}
+.chql-complete {
+  position: absolute;
+  z-index: 8;
+  left: 8px;
+  right: 8px;
+  top: calc(100% - 4px);
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  font-size: 12px;
+}
+.chql-complete li {
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.chql-complete li.active,
+.chql-complete li:hover {
+  background: var(--accent-soft);
+}
+.chql-complete-hint {
+  margin: 2px 0 0;
+}

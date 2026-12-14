@@ -1,0 +1,46 @@
+/* In-app help: Help menu, docs viewer, glossary popovers, getting-started checklist. */
+.help-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); z-index: 60; display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.3); }
+.help-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; }
+.help-head h2 { margin: 0; font-size: 16px; }
+.help-tabs { padding: 0 10px; flex-wrap: wrap; }
+.help-body { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.doc-body img { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
+.glossary div { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.glossary div.highlight { background: var(--surface-2); }
+.glossary dt { font-weight: 600; }
+.glossary dd { margin: 2px 0 0; color: var(--text-muted); }
+.term-wrap { position: relative; }
+.term { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
+.term-pop { position: fixed; z-index: 70; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); font-size: 13px; font-weight: 400; line-height: 1.45; text-align: left; white-space: normal; }
+.checklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.checklist li { display: flex; gap: 10px; }
+.checklist .check { flex: none; width: 20px; height: 20px; border: 1px solid var(--border); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+.checklist li.done .check { background: var(--ok); color: #000; border-color: var(--ok); }
+.checklist li.done strong { color: var(--text-muted); }
+.checklist p { margin: 2px 0 4px; }
+.checklist-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.checklist-head h2 { margin: 0; font-size: 15px; }
+.checklist-card { padding: 12px 14px; margin-bottom: 12px; }
+.help-btn { font-weight: 700; }
+
+/* Findings (lead): impact cell lines, levers box. */
+.impact-line { display: block; }
+.levers-box { padding: 12px 14px; margin-bottom: 12px; }
+.levers-box h2 { margin: 0 0 4px; font-size: 15px; }
+.levers-box ul { margin: 6px 0; padding-left: 20px; }
+
+/* Top bar: version and the optional update notice. */
+.topbar-version { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.update-pill { padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--text); text-decoration: none; font-weight: 600; }
+.update-pill:hover, .update-pill:focus-visible { text-decoration: underline; }
+.doc-body [data-anchor] { scroll-margin-top: 8px; }
+.doc-body tr[data-anchor] { scroll-margin-top: 44px; }
+/* Findings card: one line per step, the next one explained. */
+.checklist.compact { gap: 4px; }
+.checklist.compact li:not(.next) > div { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.checklist.compact li.next { padding: 6px 0; }
+.checklist.compact .check { width: 18px; height: 18px; }
+/* Phones: the search box needs the room; version and update notice stay in Help → About and Settings → System. */
+@media (max-width: 900px) {
+  .topbar-version { display: none; }
+}

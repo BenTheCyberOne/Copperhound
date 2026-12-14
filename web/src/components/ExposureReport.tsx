@@ -104,6 +104,7 @@ interface Props {
 
 /** Exposure summary, per-kind bars and choke points for one zone (Tier Zero tab, Zones view). */
 export function ExposureReport({ report, zoneName, activeKey, onShowChoke, onAddToFixList }: Props) {
+  const hasCuts = report.choke_points.some((cp) => cp.cut !== undefined);
   return (
     <>
       <div className="stat-grid">
@@ -129,14 +130,22 @@ export function ExposureReport({ report, zoneName, activeKey, onShowChoke, onAdd
         <Term k="chokePoint">Choke points</Term>
       </h3>
       <p className="muted small-text">
-        Edges carrying the most shortest paths into {zoneName}. Click a row to draw it, or add it to the fix list (＋).
+        Edges carrying the most shortest paths into {zoneName}. Most principals on those paths have another route, so removing one
+        edge rarely cuts them off: <strong>Cuts</strong> is how many lose every path. Click a row to draw it, or add it to the fix list (＋).
       </p>
       <div className="table-scroll">
         <table className="data-table choke-table">
           <thead>
             <tr>
               <th>Source → edge → target</th>
-              <th className="num">Flow</th>
+              <th className="num" title="Principals whose shortest paths go through this edge (split across equally short paths)">
+                Paths through it
+              </th>
+              {hasCuts && (
+                <th className="num" title="Principals that lose every path if only this edge is removed">
+                  Cuts
+                </th>
+              )}
               <th>
                 <span className="sr-only">Actions</span>
               </th>
@@ -170,6 +179,7 @@ export function ExposureReport({ report, zoneName, activeKey, onShowChoke, onAdd
                     </div>
                   </td>
                   <td className="num">{fmt.format(Math.round(cp.flow))}</td>
+                  {hasCuts && <td className="num">{cp.cut === undefined ? "—" : fmt.format(cp.cut)}</td>}
                   <td>
                     <button
                       type="button"
@@ -189,7 +199,7 @@ export function ExposureReport({ report, zoneName, activeKey, onShowChoke, onAdd
             })}
             {report.choke_points.length === 0 && (
               <tr>
-                <td colSpan={3} className="muted">
+                <td colSpan={hasCuts ? 4 : 3} className="muted">
                   No choke points — nothing reaches {zoneName}.
                 </td>
               </tr>

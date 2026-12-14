@@ -108,12 +108,13 @@ fn header(modules: &str, server: Option<&str>) -> String {
 }
 
 /// `$path` for `Get-Acl`/`Set-Acl` on `$target`. The `AD:` drive is bound to
-/// the signed-in user's domain, so another domain gets its own drive.
+/// the signed-in user's domain, so another domain gets its own drive. The
+/// drive is created even under `-WhatIf`: without it a dry run fails at `Get-Acl`.
 fn acl_path(server: Option<&str>) -> String {
     match server {
         Some(d) => format!(
             "$drive = 'New-PSDrive -Name CHAD -PSProvider ActiveDirectory -Root ''//RootDSE/'' -Server {qq} | Out-Null; '
-$null = New-PSDrive -Name CHAD -PSProvider ActiveDirectory -Root '//RootDSE/' -Server {q}
+$null = New-PSDrive -Name CHAD -PSProvider ActiveDirectory -Root '//RootDSE/' -Server {q} -WhatIf:$false
 $path = \"CHAD:$($target.DistinguishedName)\"",
             q = q(d),
             qq = q(d).replace('\'', "''"),
@@ -130,6 +131,16 @@ fn looks_like_sync_account(name: &str) -> bool {
     n.starts_with("MSOL_") || n.starts_with("AAD_") || n.contains("SYNC")
 }
 
+/// Why the fix for `src -[kind]-> dst` needs a second look before it runs:
+/// `"sync_account"` for the replication rights of what looks like a
+/// directory sync account, whose removal breaks password hash sync. Bulk
+/// actions (Add all to fix list, the downloaded script) leave such items out
+/// unless they are chosen one by one.
+pub fn fix_caution(kind: &str, src_name: &str) -> Option<&'static str> {
+    let replication = matches!(kind, "DCSync" | "GetChanges" | "GetChangesAll" | "GetChangesInFilteredSet" | "AllExtendedRights");
+    (replication && looks_like_sync_account(src_name)).then_some("sync_account")
+}
+
 /// DNS host name of a computer node (`WS01.CORP.LOCAL`).
 fn host(c: &FixEnd) -> String {
     c.name.to_string()
@@ -137,10 +148,11 @@ fn host(c: &FixEnd) -> String {
 
 /// Save the object's current security descriptor (SDDL) before `Set-Acl`, so
 /// the change can be undone. Expects `$target` (an AD object), `$path` and
-/// `$drive` (from [`acl_path`]), and `$acl`. The undo line is single-quoted text filled in with `-f`, so it
+/// `$drive` (from [`acl_path`]), and `$acl`. The backup is written even
+/// under `-WhatIf` (a dry run), so its "saved" line is true. The undo line is single-quoted text filled in with `-f`, so it
 /// prints `$a` as written and both paths quoted, ready to paste.
 const BACKUP_ACL: &str = "$backup = Join-Path $env:TEMP ('copperhound-acl-{0}-{1}.sddl' -f $target.ObjectGUID, (Get-Date -Format 'yyyyMMddHHmmss'))
-$acl.Sddl | Set-Content -Path $backup -Encoding ascii
+$acl.Sddl | Set-Content -Path $backup -Encoding ascii -WhatIf:$false
 \"Previous ACL saved to $backup\"
 'To undo: {2}$a = Get-Acl -Path ''{0}''; $a.SetSecurityDescriptorSddlForm((Get-Content -Path ''{1}'')); Set-Acl -Path ''{0}'' -AclObject $a' -f ($path -replace \"'\", \"''\"), ($backup -replace \"'\", \"''\"), $drive";
 
@@ -235,7 +247,7 @@ fn local_group(src: &FixEnd, dst: &FixEnd, group_sid: &str, group: &str) -> Opti
     let s = sid(src.oid)?;
     Some(format!(
         "# Remove {src_name} from {group} on {host}
-Invoke-Command -ComputerName {h} -ScriptBlock {{ Remove-LocalGroupMember -SID {g} -Member {m} }}
+Invoke-Command -ComputerName {h} -ArgumentList $WhatIfPreference -ScriptBlock {{ param($whatIf) Remove-LocalGroupMember -SID {g} -Member {m} -WhatIf:$whatIf }}
 # If a GPO (Restricted Groups / Group Policy Preferences) adds it, fix the GPO or it returns.",
         src_name = src.name,
         host = host(dst),
@@ -553,6 +565,27 @@ netdom trust {trusting} /domain:{trusted} /EnableTGTDelegation:No"
         }
 
         // ---------------------------------------------------------- Entra ID
+        // A synced account holding an Entra role (az-hybrid-tier0): the fix is
+        // the role, not the sync. List the account's roles, active and
+        // eligible, its own and its groups'; nothing is changed.
+        "SyncedToEntraUser" if is_guid(dst.oid) => Some(format!(
+            "Connect-MgGraph -Scopes 'RoleManagement.Read.Directory', 'GroupMember.Read.All'
+# {} is synced to {}, which holds Entra roles (directly, through a role-assignable group, or eligible in PIM).
+# Give those roles to a cloud-only admin account first. This only lists them; nothing is changed.
+$id = {}
+$principals = @($id) + @(Get-MgUserTransitiveMemberOf -UserId $id -All | Select-Object -ExpandProperty Id)
+foreach ($p in $principals) {{
+  Get-MgRoleManagementDirectoryRoleAssignment -Filter \"principalId eq '$p'\" -ExpandProperty RoleDefinition -All |
+    Select-Object @{{n='Principal';e={{$p}}}}, @{{n='Role';e={{$_.RoleDefinition.DisplayName}}}}, @{{n='Type';e={{'active'}}}}, Id
+  Get-MgRoleManagementDirectoryRoleEligibilitySchedule -Filter \"principalId eq '$p'\" -ExpandProperty RoleDefinition -All |
+    Select-Object @{{n='Principal';e={{$p}}}}, @{{n='Role';e={{$_.RoleDefinition.DisplayName}}}}, @{{n='Type';e={{'eligible'}}}}, Id
+}}
+# Then remove the account's own assignments (Principal = $id) with the AZHasRole / AZRoleEligible fix,
+# or take it out of the role-assignable group (Remove-MgGroupMemberByRef) when the role comes from one.",
+            src.name,
+            dst.name,
+            q(&dst.oid.to_ascii_lowercase()),
+        )),
         "AZMemberOf" if is_guid(dst.oid) && is_guid(src.oid) => Some(format!(
             "Connect-MgGraph -Scopes 'GroupMember.ReadWrite.All'
 # Remove {} from group {}
@@ -662,6 +695,8 @@ mod tests {
         assert!(m.contains("Remove-ADGroupMember -Identity 'S-1-5-21-1-2-3-512' -Members 'S-1-5-21-1-2-3-1105'"), "{m}");
         let a = fix_command("AdminTo", u, c).unwrap();
         assert!(a.contains("-ComputerName 'WS01.CORP.LOCAL'") && a.contains("-SID 'S-1-5-32-544' -Member 'S-1-5-21-1-2-3-1105'"), "{a}");
+        // A remote session does not inherit -WhatIf: a dry run passes it in.
+        assert!(a.contains("-ArgumentList $WhatIfPreference") && a.contains("-WhatIf:$whatIf"), "{a}");
         let ga = fix_command("GenericAll", u, g).unwrap();
         assert!(ga.contains("objectSid -eq 'S-1-5-21-1-2-3-512'") && ga.contains("-eq 'S-1-5-21-1-2-3-1105'") && ga.contains("-eq $r)"), "{ga}");
         let am = fix_command("AddMember", u, g).unwrap();
@@ -686,7 +721,7 @@ mod tests {
         assert!(ga.starts_with("& {\n$ErrorActionPreference = 'Stop'\n") && ga.ends_with("\n}"), "{ga}");
         // ACL changes: nothing is written when no ACE matches, and the old ACL is saved first.
         let no_op = ga.find("if ($aces.Count -eq 0)").unwrap();
-        let backup = ga.find("$acl.Sddl | Set-Content").unwrap();
+        let backup = ga.find("$acl.Sddl | Set-Content -Path $backup -Encoding ascii -WhatIf:$false").unwrap();
         let set = ga.find("Set-Acl -Path $path").unwrap();
         assert!(no_op < backup && backup < set, "{ga}");
         // Ownership goes to Domain Admins of the object's own domain, and only when it changes.
@@ -714,7 +749,7 @@ mod tests {
         // Every AD cmdlet goes to the changed object's domain, ACLs through a drive bound to it.
         let ga = fix_command("GenericAll", u, g).unwrap();
         assert!(ga.contains("$PSDefaultParameterValues = @{ '*-AD*:Server' = 'child.corp.local'; '*-GP*:Server' = 'child.corp.local' }"), "{ga}");
-        assert!(ga.contains("-Server 'child.corp.local'\n$path = \"CHAD:$($target.DistinguishedName)\""), "{ga}");
+        assert!(ga.contains("-Server 'child.corp.local' -WhatIf:$false\n$path = \"CHAD:$($target.DistinguishedName)\""), "{ga}");
         // The undo hint is single-quoted text: `$a` is printed, not expanded.
         assert!(ga.contains("'To undo: {2}$a = Get-Acl -Path ''{0}''"), "{ga}");
         assert!(!ga.contains("(undo: $a"), "{ga}");
@@ -784,7 +819,7 @@ mod tests {
         "GenericAll", "GenericWrite", "WriteDacl", "WriteOwner", "AllExtendedRights", "ForceChangePassword", "AddMember", "AddSelf", "WriteSPN", "AddKeyCredentialLink",
         "AddAllowedToAct", "WriteAccountRestrictions", "WriteGPLink", "GetChanges", "GetChangesAll", "GetChangesInFilteredSet", "DCSync", "Enroll", "AZMemberOf", "AZHasRole",
         "AZRoleEligible", "AZOwns", "AZMGGrantRole", "AZMGGrantAppRoles", "AZOwner", "AZContributor", "AZUserAccessAdministrator", "AZKeyVaultContributor", "AZVMContributor",
-        "AZVMAdminLogin", "AZAvereContributor", "AZWebsiteContributor", "AZLogicAppContributor", "AZAutomationContributor", "AZAKSContributor",
+        "AZVMAdminLogin", "AZAvereContributor", "AZWebsiteContributor", "AZLogicAppContributor", "AZAutomationContributor", "AZAKSContributor", "SyncedToEntraUser",
     ];
 
     /// Sample ends that make every scripted kind produce a command.
@@ -800,6 +835,7 @@ mod tests {
             "GetChanges" | "GetChangesAll" | "GetChangesInFilteredSet" | "DCSync" | "WriteGPLink" => (user, end("S-1-5-21-1-2-3", "CORP.LOCAL", "Domain")),
             "ReadGMSAPassword" => (comp, end("S-1-5-21-1-2-3-1300", "GMSA_SQL$@CORP.LOCAL", "User")),
             "Enroll" => (user, end("6A1B2C3D-0000-0000-0000-00000000000B", "USERTEMPLATE@CORP.LOCAL", "CertTemplate")),
+            "SyncedToEntraUser" => (user, az),
             "AZMemberOf" => (az, end("5A5A0000-0000-0000-0000-000000000002", "ADMINS@CONTOSO", "AZGroup")),
             "AZHasRole" | "AZRoleEligible" => (az, end("62E90394-69F5-4237-9190-012177145E10@6C12B0B0-0000-0000-0000-000000000000", "GLOBAL ADMINISTRATOR@CONTOSO", "AZRole")),
             "AZOwns" => (az, end("1A2B0000-0000-0000-0000-000000000000", "APP@CONTOSO", "AZApp")),

@@ -13,6 +13,7 @@
 //! stable key of [`ch_analysis::findings::FindingResult::item_labels`]).
 
 use crate::api::{ApiError, St};
+use crate::audit::json_with_detail;
 use crate::auth::Principal;
 use crate::state::{load_json, now_rfc3339, store_json, AppState};
 use axum::extract::{Path, State};
@@ -20,7 +21,7 @@ use axum::{Extension, Json};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -96,6 +97,33 @@ pub fn active(st: &AppState) -> BTreeMap<String, Acceptance> {
     out
 }
 
+/// Acceptances in force now by item key (`src|kind|dst` object ids for an
+/// edge, the object id for a node), across all findings: accepted items, plus
+/// every current item of a finding accepted as a whole.
+pub fn accepted_by_key(st: &AppState) -> std::collections::HashMap<String, Acceptance> {
+    let mut out = std::collections::HashMap::new();
+    for m in active_items(st).into_values() {
+        for (k, a) in m {
+            out.entry(k).or_insert(a);
+        }
+    }
+    let now = SystemTime::now();
+    let whole: BTreeMap<String, Acceptance> = all(st).into_iter().filter(|(_, a)| a.active(now)).collect();
+    if whole.is_empty() {
+        return out;
+    }
+    let Some(a) = crate::analysis::current_analysis(st) else { return out };
+    let guard = st.graph.read_recursive();
+    let Some(l) = guard.as_ref().filter(|l| l.generation == a.generation) else { return out };
+    for f in a.findings.iter() {
+        let Some(acc) = whole.get(f.def.id) else { continue };
+        for (k, _) in f.item_labels(&l.graph) {
+            out.entry(k).or_insert_with(|| acc.clone());
+        }
+    }
+    out
+}
+
 #[derive(Deserialize)]
 pub struct AcceptReq {
     reason: String,
@@ -108,7 +136,7 @@ pub struct AcceptReq {
     items: Option<Vec<String>>,
 }
 
-pub async fn accept(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Json(r): Json<AcceptReq>) -> Result<Json<Value>, ApiError> {
+pub async fn accept(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Json(r): Json<AcceptReq>) -> Result<axum::response::Response, ApiError> {
     if !ch_analysis::findings::CATALOG.iter().any(|d| d.id == id) {
         return Err(ApiError::not_found(format!("no finding '{id}'")));
     }
@@ -129,14 +157,23 @@ pub async fn accept(State(st): St, Extension(who): Extension<Principal>, Path(id
         if keys.is_empty() || keys.len() > 10_000 || keys.iter().any(|k| k.is_empty() || k.len() > 1024) {
             return Err(ApiError::bad("items: 1-10000 item keys"));
         }
-        let _g = LOCK.lock();
-        let mut m = all_items(&st);
-        let e = m.entry(id.clone()).or_default();
-        for k in &keys {
-            e.insert(k.clone(), a.clone());
+        {
+            let _g = LOCK.lock();
+            let mut m = all_items(&st);
+            let e = m.entry(id.clone()).or_default();
+            for k in &keys {
+                e.insert(k.clone(), a.clone());
+            }
+            store_json(&items_path(&st), &m)?;
         }
-        store_json(&items_path(&st), &m)?;
-        return Ok(Json(json!({ "id": id, "items": keys, "acceptance": a })));
+        let what = if keys.len() == 1 {
+            let named = item_labels(&st, |f| f == id).remove(&(id.clone(), keys[0].clone()));
+            format!("item {}", named.unwrap_or_else(|| keys[0].clone()))
+        } else {
+            format!("{} items", keys.len())
+        };
+        let detail = format!("accepted {what} of {id}{}; reason: {}", until(&a), a.reason);
+        return Ok(json_with_detail(json!({ "id": id, "items": keys, "acceptance": a }), &detail));
     }
     {
         let _g = LOCK.lock();
@@ -144,7 +181,8 @@ pub async fn accept(State(st): St, Extension(who): Extension<Principal>, Path(id
         m.insert(id.clone(), a.clone());
         store_json(&path(&st), &m)?;
     }
-    Ok(Json(json!({ "id": id, "acceptance": a })))
+    let detail = format!("accepted {id}{}; reason: {}", until(&a), a.reason);
+    Ok(json_with_detail(json!({ "id": id, "acceptance": a }), &detail))
 }
 
 #[derive(Deserialize, Default)]
@@ -154,7 +192,11 @@ pub struct RevokeQ {
     item: Option<String>,
 }
 
-pub async fn revoke(State(st): St, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<RevokeQ>) -> Result<Json<Value>, ApiError> {
+fn until(a: &Acceptance) -> String {
+    a.expires_at.as_deref().map(|e| format!(" until {}", &e[..e.len().min(10)])).unwrap_or_default()
+}
+
+pub async fn revoke(State(st): St, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<RevokeQ>) -> Result<axum::response::Response, ApiError> {
     let _g = LOCK.lock();
     if let Some(item) = q.item {
         let mut m = all_items(&st);
@@ -164,22 +206,56 @@ pub async fn revoke(State(st): St, Path(id): Path<String>, axum::extract::Query(
         }
         m.retain(|_, e| !e.is_empty());
         store_json(&items_path(&st), &m)?;
-        return Ok(Json(json!({ "id": id, "item": item, "acceptance": null })));
+        let detail = format!("revoked item {item} of {id}");
+        return Ok(json_with_detail(json!({ "id": id, "item": item, "acceptance": null }), &detail));
     }
+    // Without `item`: the whole-finding acceptance and every item accepted
+    // one by one (a finding whose items are all accepted reads as accepted).
     let mut m = all(&st);
-    if m.remove(&id).is_none() {
+    let whole = m.remove(&id).is_some();
+    let mut items = all_items(&st);
+    let revoked_items = items.remove(&id).map_or(0, |e| e.len());
+    if !whole && revoked_items == 0 {
         return Err(ApiError::not_found(format!("finding '{id}' is not accepted")));
     }
-    store_json(&path(&st), &m)?;
-    Ok(Json(json!({ "id": id, "acceptance": null })))
+    if whole {
+        store_json(&path(&st), &m)?;
+    }
+    if revoked_items > 0 {
+        store_json(&items_path(&st), &items)?;
+    }
+    let detail = format!("revoked {id}{}", if revoked_items > 0 { format!(" and {revoked_items} item acceptance(s)") } else { String::new() });
+    Ok(json_with_detail(json!({ "id": id, "acceptance": null, "revoked_items": revoked_items }), &detail))
+}
+
+/// Item keys are object ids: name them from the current analysis, for the
+/// findings `want` picks (items no longer present get no label).
+fn item_labels(st: &AppState, want: impl Fn(&str) -> bool) -> HashMap<(String, String), String> {
+    let mut labels = HashMap::new();
+    if let Some(a) = crate::analysis::current_analysis(st) {
+        let guard = st.graph.read_recursive();
+        if let Some(l) = guard.as_ref().filter(|l| l.generation == a.generation) {
+            for f in a.findings.iter().filter(|f| want(f.def.id)) {
+                for (k, label) in f.item_labels(&l.graph) {
+                    labels.insert((f.def.id.to_string(), k), label);
+                }
+            }
+        }
+    }
+    labels
 }
 
 pub async fn list(State(st): St) -> Json<Value> {
     let now = SystemTime::now();
-    let mut v: Vec<Value> = all(&st).into_iter().map(|(id, a)| json!({"id": id, "active": a.active(now), "acceptance": a})).collect();
-    for (id, m) in all_items(&st) {
+    let title = |id: &str| ch_analysis::findings::CATALOG.iter().find(|d| d.id == id).map(|d| d.title);
+    let items = all_items(&st);
+    let labels = item_labels(&st, |id| items.contains_key(id));
+    let mut v: Vec<Value> =
+        all(&st).into_iter().map(|(id, a)| json!({"id": id, "title": title(&id), "active": a.active(now), "acceptance": a})).collect();
+    for (id, m) in items {
         for (item, a) in m {
-            v.push(json!({"id": id, "item": item, "active": a.active(now), "acceptance": a}));
+            let label = labels.get(&(id.clone(), item.clone()));
+            v.push(json!({"id": id, "title": title(&id), "item": item, "label": label, "active": a.active(now), "acceptance": a}));
         }
     }
     Json(json!(v))

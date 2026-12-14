@@ -5,6 +5,7 @@ import { Modal } from "../../../components/Modal";
 import { KEEP_SECRET, SecretField, secretPayload, type SecretEdit } from "../../../components/SecretField";
 import { EmptyState } from "../../../components/StatusView";
 import { useApp } from "../../../state/AppContext";
+import { useConfirm } from "../../../components/ConfirmDialog";
 
 const TYPE_LABEL: Record<SiemType, string> = { syslog: "Syslog", splunk: "Splunk HEC", sentinel: "Microsoft Sentinel", http: "HTTP (JSON lines)" };
 const KIND_LABEL: Record<SiemKind, string> = { audit: "Audit log", alert: "Change alerts", posture: "Posture snapshots", finding: "Finding status" };
@@ -318,6 +319,7 @@ function DestDialog({ dest, onClose, onSave }: { dest: SiemDest | null; onClose:
 
 /** Notifications → SIEM: continuous export of audit, alert, posture and finding events. */
 export function SiemTab() {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const [cfg, setCfg] = useState<SiemConfig | null>(null);
   const [dialog, setDialog] = useState<{ dest: SiemDest | null } | null>(null);
@@ -354,7 +356,7 @@ export function SiemTab() {
   };
 
   const skip = async (d: SiemDest) => {
-    if (!window.confirm(`Drop the ${d.status.pending} events waiting for “${d.name}”? They stay available from the pull API while they are stored.`)) return;
+    if (!(await confirm({ title: `Drop ${d.status.pending} waiting events for “${d.name}”?`, body: "They are not sent to this destination. They stay available from the pull API while they are stored.", confirmLabel: "Drop events", danger: true }))) return;
     try {
       setCfg(await track(api.skipSiemBacklog(d.id)));
     } catch (e) {
@@ -363,7 +365,7 @@ export function SiemTab() {
   };
 
   const remove = async (d: SiemDest) => {
-    if (!cfg || !window.confirm(`Delete SIEM destination “${d.name}”?`)) return;
+    if (!cfg || !(await confirm({ title: `Delete SIEM destination “${d.name}”?`, body: "Events stop going to it.", confirmLabel: "Delete", danger: true }))) return;
     try {
       await save(cfg.enabled, cfg.destinations.filter((x) => x.id !== d.id).map(toInput));
     } catch (e) {
@@ -454,6 +456,7 @@ export function SiemTab() {
           }}
         />
       )}
+      {confirmDialog}
     </section>
   );
 }

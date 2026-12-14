@@ -33,6 +33,7 @@ pub mod notify;
 pub mod openapi;
 pub mod quality;
 pub mod retention;
+pub mod updates;
 pub mod rfc3339;
 pub mod risk;
 pub mod saml;
@@ -88,6 +89,8 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/users/{name}/mfa", delete(users::reset_user_mfa))
         .route("/audit", get(users::audit))
         .route("/settings", get(watch::get_settings).put(watch::put_settings))
+        .route("/updates", get(updates::status))
+        .route("/updates/check", post(updates::check_now))
         .route("/stats", get(api::stats))
         .route("/search", get(api::search))
         .route("/nodes", get(api::nodes_batch))
@@ -126,6 +129,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/zones/{id}/objects", post(analysis::zone_objects))
         .route("/zones/{id}/review", get(zonereview::get_review).post(zonereview::post_review))
         .route("/zones/{id}/exposure", get(analysis::zone_exposure))
+        .route("/zones/{id}/levers", get(analysis::zone_levers))
         .route("/network", get(network::get_network).put(network::put_network).delete(network::delete_network))
         .route("/network/exposure", get(network::network_exposure))
         .route("/report", get(analysis::report))
@@ -141,6 +145,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/path-costs", get(costs::get_costs).put(costs::put_costs))
         .route("/tier0/cheapest", get(costs::cheapest))
         .route("/database/clear", post(dbadmin::clear))
+        .route("/database/demo", post(dbadmin::demo))
         .route("/backup", get(backup::backup))
         .route("/restore", post(backup::restore).layer(DefaultBodyLimit::disable()))
         .route("/quality", get(quality::quality))
@@ -267,6 +272,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
     ldapcollect::spawn(&st);
     entracollect::spawn(&st);
     retention::spawn(&st);
+    updates::spawn(&st);
     siem::spawn(&st);
     {
         // Session expiry extensions reach disk within a minute.

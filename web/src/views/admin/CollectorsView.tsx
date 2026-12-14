@@ -5,11 +5,13 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage } from "../../api/client";
 import type { AgentSettings, AgentStats, CollectorInfo, CollectorKind, NewCollectorResponse, SettingsResponse } from "../../api/types";
 import { NumberField } from "../../components/NumberField";
+import { CodeBlock } from "../../components/CodeBlock";
 import { Modal } from "../../components/Modal";
 import { EmptyState } from "../../components/StatusView";
 import { useApp } from "../../state/AppContext";
 import { EntraTargets } from "./EntraTargets";
 import { LdapTargets } from "./LdapTargets";
+import { useConfirm } from "../../components/ConfirmDialog";
 
 const KINDS: { id: CollectorKind; label: string }[] = [
   { id: "sharphound", label: "SharpHound (Windows)" },
@@ -39,12 +41,13 @@ function Created({ r, onClose }: { r: NewCollectorResponse; onClose: () => void 
       <div className="form-stack">
         <p className="notice warn">
           <span>
-            Upload token (shown once): <code className="break">{r.token}</code>
+            Upload token (shown once, also in the setup below): <code className="break">{r.token}</code>
           </span>
         </p>
         <p className="muted small-text">
           It belongs to the upload-only account <code>{r.collector.username}</code>: it can upload files and start an ingest, nothing
-          else. Save the script below as <code>{r.commands.script_name}</code> next to the collector and schedule it.
+          else. {r.commands.setup ? "Run the one-time setup, then save" : "Save"} the script below as <code>{r.commands.script_name}</code> next to
+          the collector and schedule it.
         </p>
         {r.bloodhound_key && r.token_id && (
           <p className="muted small-text">
@@ -57,10 +60,9 @@ function Created({ r, onClose }: { r: NewCollectorResponse; onClose: () => void 
             local admin on the computers it polls.
           </p>
         )}
-        <span className="field-title">{r.commands.script_name}</span>
-        <pre className="code-block">{r.commands.script}</pre>
-        <span className="field-title">Schedule</span>
-        <pre className="code-block">{r.commands.schedule}</pre>
+        {r.commands.setup && <CodeBlock title="One-time setup" text={r.commands.setup} />}
+        <CodeBlock title={r.commands.script_name} text={r.commands.script} />
+        <CodeBlock title="Schedule" text={r.commands.schedule} />
         <div className="row gap">
           <button type="button" className="primary" onClick={onClose}>
             Done
@@ -72,6 +74,7 @@ function Created({ r, onClose }: { r: NewCollectorResponse; onClose: () => void 
 }
 
 export function CollectorsView() {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const [list, setList] = useState<CollectorInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -103,7 +106,7 @@ export function CollectorsView() {
   };
 
   const remove = async (c: CollectorInfo) => {
-    if (!window.confirm(`Remove collector ${c.name}? Its account ${c.username} and token are deleted.`)) return;
+    if (!(await confirm({ title: `Remove collector ${c.name}?`, body: `Its account ${c.username} and its token are deleted, so its uploads are refused from now on.`, confirmLabel: "Remove", danger: true }))) return;
     try {
       await track(api.deleteCollector(c.id));
       notify(`Collector ${c.name} removed.`);
@@ -206,6 +209,7 @@ export function CollectorsView() {
       <LdapTargets />
       <EntraTargets />
       {created && <Created r={created} onClose={() => setCreated(null)} />}
+      {confirmDialog}
     </div>
   );
 }

@@ -221,6 +221,10 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Role {
     }
     // Notification channels, report schedules and alert rules hold webhook
     // targets and secrets: admin only. Alert history: analysts and up.
+    // Checking for updates makes an outbound request: admin only (reading the result is for everyone).
+    if p == "/updates/check" {
+        return Role::Admin;
+    }
     if p.starts_with("/notify") || p.starts_with("/schedules") || p.starts_with("/alerts/rules") {
         return Role::Admin;
     }
@@ -771,9 +775,17 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
         marks.mark(&oid, r.owned, r.tier0, ingest_t0);
         if let Some(t) = r.tier0 {
             let was = g.has_flag(id, flags::TIER0);
-            g.set_flag(id, flags::TIER0, t);
+            // Marking an object ingest made Tier Zero stores no mark: it goes
+            // back to ingest's own decision, derived again when the rules reach
+            // it (a member of Domain Admins), else a Tier Zero root.
+            let restore = t && ingest_t0;
+            g.set_flag(id, flags::TIER0, t && !restore);
             // Group members, containers and linked GPOs follow the mark.
-            let changed = reapply_tier0_marks(g, &marks);
+            let mut changed = reapply_tier0_marks(g, &marks);
+            if restore && !g.has_flag(id, flags::TIER0) {
+                g.set_flag(id, flags::TIER0, true);
+                changed = reapply_tier0_marks(g, &marks);
+            }
             loaded.tier0_cache = None;
             detail.push(format!("tier0 {was} -> {t} ({changed} derived)"));
         }
@@ -811,6 +823,17 @@ pub(crate) fn reapply_tier0_marks(g: &mut ch_store::Graph, marks: &crate::state:
         g.set_flag(k, flags::TIER0, true);
     }
     ch_ingest::postprocess::repropagate_tier0(g, &|i| keep.contains(&i), &|i| block.contains(&i))
+}
+
+/// Hints for a query that ran but probably did not ask what was meant:
+/// habits from BloodHound that CHQL reads differently.
+fn query_notices(query: &str, empty: bool) -> Vec<&'static str> {
+    let q = query.to_ascii_lowercase();
+    let mut out = Vec::new();
+    if empty && q.contains("highvalue") {
+        out.push("`highvalue` is BloodHound Legacy's flag, which current collectors rarely set. Tier Zero is `tier0` (n.tier0 = true), or system_tags CONTAINS 'admin_tier_0'.");
+    }
+    out
 }
 
 // --------------------------------------------------------------- path
@@ -1136,6 +1159,10 @@ pub async fn query(State(st): St, axum::Extension(who): axum::Extension<crate::a
             o.insert("path_hops".into(), path_hops(g, &res.paths, &res.edges));
         }
         o.insert("elapsed_ms".into(), json!(t.elapsed().as_secs_f64() * 1e3));
+        let notices = query_notices(&r.query, res.nodes.is_empty() && res.rows.is_empty());
+        if !notices.is_empty() {
+            o.insert("notices".into(), json!(notices));
+        }
         match generation {
             Some(gen) => o.insert("generation".into(), json!(gen)),
             None => o.insert("snapshot".into(), json!(r.snapshot)),
@@ -1376,7 +1403,7 @@ pub fn sanitize_upload_name(name: &str) -> Option<String> {
     ok.then_some(clean)
 }
 
-pub async fn upload(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, mut mp: Multipart) -> ApiResult {
+pub async fn upload(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, mut mp: Multipart) -> Result<Response, ApiError> {
     use tokio::io::AsyncWriteExt;
     let dir = st.uploads_dir();
     let mut saved = Vec::new();
@@ -1404,7 +1431,8 @@ pub async fn upload(State(st): St, axum::Extension(who): axum::Extension<crate::
         return Err(ApiError::bad("no files in upload (multipart field 'files')"));
     }
     crate::collectors::record_upload(&st, &who.username, &saved);
-    Ok(Json(json!({ "uploaded": saved })))
+    let detail = format!("uploaded {}", saved.join(", "));
+    Ok(crate::audit::json_with_detail(json!({ "uploaded": saved }), &detail))
 }
 
 /// The `ingest` provenance object of the loaded graph's `meta.json`.

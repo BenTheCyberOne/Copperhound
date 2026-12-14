@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../../api/client";
 import type { ExtensionSummary } from "../../api/types";
+import { useConfirm } from "../../components/ConfirmDialog";
 import { useApp } from "../../state/AppContext";
 import { useCatalog } from "../../state/CatalogContext";
 
@@ -14,6 +15,7 @@ export function ExtensionsPanel() {
   const [list, setList] = useState<ExtensionSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const [confirm, confirmDialog] = useConfirm();
 
   const load = () =>
     api.extensions().then(
@@ -46,7 +48,13 @@ export function ExtensionsPanel() {
   };
 
   const remove = async (x: ExtensionSummary) => {
-    if (!window.confirm(`Remove ${x.display_name || x.name}? Its relationships go back to the default attack-path setting; colours stay.`)) return;
+    const ok = await confirm({
+      title: `Remove ${x.display_name || x.name}?`,
+      body: "Its relationships go back to the default attack-path setting; colours stay.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       const r = await track(api.removeExtension(x.name));
       notify(`${x.display_name || x.name} removed.${r.reanalysing ? " Re-analysing." : ""}`);
@@ -120,6 +128,7 @@ export function ExtensionsPanel() {
         />
       </div>
       {error && <p className="error">{error}</p>}
+      {confirmDialog}
     </section>
   );
 }

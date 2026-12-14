@@ -126,7 +126,7 @@ Roles are resolved on every request, so changes apply immediately. Roles are ord
 | `uploader` | upload-only (collector service accounts): `POST /upload`, `POST /ingest`, `GET /uploads`, `GET /jobs`, `GET /jobs/{id}`, the `/api/v2/file-upload…` endpoints, `/logout` and own account (`/me…`, incl. API tokens); nothing else, not even reads of the graph. The web UI shows only an upload page. Anything else → `403 {"error":"upload-only accounts may only upload files and start an ingest"}`. |
 | `viewer` | every `GET` except the admin-only ones below (and `GET /alerts`, analyst), plus read-only analysis that takes a request body: `POST /query`, `POST /query/compare`, `DELETE /query/{id}`, `/path`, `/subgraph`, `/nodes/resolve`, `/nodes/filter`, `/simulate`, `/remediation-plan`, `/zones/membership`, `/report`, `/remediation/commands`; own account (`/me…`) and `/logout` |
 | `analyst` | viewer + every other change not listed under admin: marks, saved queries, zones and zone review, uploads (`POST /upload`, `DELETE /uploads/{name}`), ingest, risk acceptance, creating tickets (`POST /tickets`), alert history (`GET /alerts`) |
-| `admin` | analyst + `/users…`, `/audit`, `/settings…` (including `/settings/sso` and `/settings/saml`), `/database/…`, `/collectors…`, `/collect/…`, `/backup`, `/restore`, `/notify/…`, `/schedules…`, `/alerts/rules`, `DELETE /posture/{id}`, changing or testing `/tickets/targets`, `PUT /kind-styles`, `POST /api/v2/custom-nodes`, changing `/extensions` and `PUT /api/v2/extensions` |
+| `admin` | analyst + `/users…`, `/audit`, `/settings…` (including `/settings/sso` and `/settings/saml`), `/database/…`, `/collectors…`, `/collect/…`, `/backup`, `/restore`, `POST /updates/check`, `/notify/…`, `/schedules…`, `/alerts/rules`, `DELETE /posture/{id}`, changing or testing `/tickets/targets`, `PUT /kind-styles`, `POST /api/v2/custom-nodes`, changing `/extensions` and `PUT /api/v2/extensions` |
 
 Too low → `403 {"error":"this action requires the analyst role"}` (and a `denied` audit entry).
 `GET /me` returns `permissions: {analyse, upload, modify, admin}` so a client can adapt its UI.
@@ -246,7 +246,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | PUT, DELETE | `/zones/{id}` | analyst | [Zones](#zones-privilege-zones) |
 | PUT | `/zones/{id}/weight` | analyst | [Zones](#zones-privilege-zones) |
 | POST | `/zones/{id}/objects` | analyst | [Zones](#zones-privilege-zones) |
-| GET | `/zones/{id}/members`, `/zones/{id}/exposure` | viewer | [Zones](#zones-privilege-zones) |
+| GET | `/zones/{id}/members`, `/zones/{id}/exposure`, `/zones/{id}/levers` | viewer | [Zones](#zones-privilege-zones) |
 | POST | `/zones/membership` | viewer | [Zones](#zones-privilege-zones) |
 | GET, POST | `/zones/{id}/review` | viewer, analyst | [Zone review](#zone-review) |
 | POST | `/simulate` | viewer | [Simulation](#what-if-simulation) |
@@ -279,6 +279,8 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | DELETE | `/users/{name}/mfa` | admin | [Two-factor](#two-factor-sign-in-totp) |
 | GET | `/audit` | admin | [Audit log](#audit-log-admin) |
 | GET, PUT | `/settings` | admin | [Settings](#settings-and-watch-folder-admin) |
+| GET | `/updates` | viewer | [Update check](#update-check) |
+| POST | `/updates/check` | admin | [Update check](#update-check) |
 | GET, PUT | `/collect/ldap` | admin | [LDAP collector](#built-in-ldap-collector-admin) |
 | DELETE | `/collect/ldap/{id}` | admin | [LDAP collector](#built-in-ldap-collector-admin) |
 | POST | `/collect/ldap/{id}/test`, `/collect/ldap/{id}/run` | admin | [LDAP collector](#built-in-ldap-collector-admin) |
@@ -294,7 +296,7 @@ Minimum role per endpoint (see [Roles](#roles)). "public" = no authentication.
 | GET, DELETE | `/extensions/{name}` | viewer, admin | [Extension schemas](#extension-schemas) |
 | GET | `/backup` | admin | [Backup](#backup-and-restore-admin) |
 | POST | `/restore` | admin | [Backup](#backup-and-restore-admin) |
-| POST | `/database/clear` | admin | [Database management](#database-management-admin) |
+| POST | `/database/clear`, `/database/demo` | admin | [Database management](#database-management-admin) |
 | GET | `/auth/providers` | public | [Sign-in providers](#sign-in-providers) |
 | GET | `/auth/oidc/login`, `/auth/oidc/callback` | public | [OpenID Connect](#openid-connect) |
 | POST | `/auth/oidc/exchange` | public | [OpenID Connect](#openid-connect) |
@@ -623,6 +625,8 @@ connect the same pair).
 - GraphResults that contain paths include `"path_hops"`: one hops list per entry of `paths`.
 - `query_limit`: the query's own `LIMIT`, or `null`. `truncated` is also true when that `LIMIT` stopped the
   result, so compare the row count with `query_limit` to tell "LIMIT reached" from a cap.
+- `notices` (only when there is one): hints for a query that probably did not ask what was meant, such as an
+  empty result that filtered on BloodHound Legacy's `highvalue` flag instead of `tier0`.
 - `"snapshot": "<snapshot_id>"` runs the query against a kept past graph (see
   [Past snapshots](#past-snapshots)); the result then carries `snapshot` instead of `generation`.
 
@@ -809,9 +813,11 @@ snapshots with stored items (up to 50 labels each).
 - `PUT /findings/{id}/acceptance` (analyst) `{"reason": "…", "expires_days"?: 90}` → `{"id", "acceptance": {"reason", "accepted_by", "accepted_at", "expires_at"?}}`
 - `PUT /findings/{id}/acceptance` with `"items": ["<item key>", …]` (1-10000 keys from the finding's items)
   accepts those items only → `{"id", "items", "acceptance"}`
-- `DELETE /findings/{id}/acceptance` (analyst) → `{"id", "acceptance": null}`; the finding is open again.
-  `?item=<item key>` revokes one item's acceptance instead.
-- `GET /findings/accepted` → `[{"id", "item"?, "active", "acceptance"}]` (expired ones listed with `"active": false`)
+- `DELETE /findings/{id}/acceptance` (analyst) → `{"id", "acceptance": null, "revoked_items"}`; revokes the
+  whole-finding acceptance and every item accepted one by one, so the finding is open again (404 when neither
+  exists). `?item=<item key>` revokes one item's acceptance instead.
+- `GET /findings/accepted` → `[{"id", "title", "item"?, "label"?, "active", "acceptance"}]` (expired ones listed with
+  `"active": false`; `label` names an item still in the current analysis, `null` when it no longer is)
 
 An accepted item is marked in the finding's items (`"accepted": {…}`), and `accepted_items` counts them. A
 finding whose every current item is accepted counts as accepted as a whole (its `accepted.reason` starts with
@@ -901,7 +907,11 @@ edited or deleted. A custom zone's members are the node results of its CHQL **se
 - `DELETE /zones/{id}` → `{}`
 - `GET /zones/{id}/members?offset=0&limit=200` → `{"total": n, "items": [Node]}` (`limit` ≤ 20000). Tier Zero
   (`tier0`) members also carry `tier0_reason` (why, in one sentence) and `tier0_derived`
-- `GET /zones/{id}/exposure?top=25` → Tier0Report shape (see [`/tier0`](#tier-zero-exposure-and-choke-points)) for that zone
+- `GET /zones/{id}/exposure?top=25` → Tier0Report shape (see [`/tier0`](#tier-zero-exposure-and-choke-points)) for that zone;
+  each of the first 50 choke points also has `cut`: the principals that lose every path into the zone when only
+  that edge is removed (`flow` counts shortest paths through it, most of whose principals have other routes)
+- `GET /zones/{id}/levers` → `{"levers": [{"kind","action","edges","principals_cut","percent"}], "elapsed_ms"}`: the
+  same `levers` as the [remediation plan](#remediation-planner), without computing the plan
 - `POST /zones/membership` `{"ids": [1, 2]}` → `{"1": ["tier0", "z-ab12"]}` (max 20000 ids; nodes in no zone omitted)
 
 `Zone = {"id","name","description","selector","color","builtin": bool,"member_count": n,"weight": n,"objects": [objectid]}`. `color` is a CSS
@@ -1071,7 +1081,7 @@ groups, below 90 % for ACLs, missing role assignments, memberships, owners or su
 30 days) and `warning_codes` (one per warning; `sessions`, `local_groups`, `acl`, `stale`, `az_roles`,
 `az_members`, `az_owners`, `az_subscriptions`). `advice` explains how to fix each code, and `unknown` the
 `unknown_objects` count (objects referenced but never described). `uncollected_domains`
-(`[{"name","objectid","tier0"}]`) lists domains only referenced (by a trust or a foreign member). `not_checked` lists the findings the data
+(`[{"name","objectid","tier0"}]`) lists domains with no user, group or computer collected (only referenced by a trust or a foreign member, or their objects never loaded). `not_checked` lists the findings the data
 can't support at all, by the data they need:
 `[{"source": "sessions", "label": "Sessions", "how": "…", "findings": [{"id", "title", "severity"}]}]`. A finding
 is listed when a label, relationship kind or property its query requires is absent from the graph and the source
@@ -1485,6 +1495,22 @@ an ingest or a change of marks; each limited account's findings are then compute
 - `retention`: `{"history_days","archive_days","uploads_days","audit_days"}`, each 0–36500, 0 (default) keeps
   forever, and `keep_graphs` (0–100, default 3): past graphs kept for [past snapshots](#past-snapshots). See
   [Retention](#retention-admin).
+- `updates`: `{"enabled": false, "repo": "BenTheCyberOne/Copperhound", "api_url": "https://api.github.com",
+  "prereleases": false}`. See [Update check](#update-check).
+
+### Update check
+
+Off by default, so the server makes no outbound request. When `settings.updates.enabled` is on, the server asks
+`{api_url}/repos/{repo}/releases` once a day (and when the setting changes) for the newest release that is not a
+draft, skipping pre-releases unless `prereleases` is on. Any GitHub-compatible releases API works: a fork on
+GitHub sets `repo`, one on Gitea or Forgejo also sets `api_url` to `https://<host>/api/v1`. The request sends
+only a fixed `User-Agent: CopperHound-update-check`: no version, token or instance id. `HTTPS_PROXY` is honoured.
+
+- `GET /updates` (any role) → `{"enabled": false, "current": "0.5.0"}` while off; when on
+  `{"enabled": true, "current", "repo", "checking", "checked_at", "latest", "newer": bool, "url", "published_at", "error"}`
+  (`latest` is the release tag, `url` its page; `null` until the first check). Nothing is fetched.
+- `POST /updates/check` (admin) → the same, after checking now (waits for a check already running).
+  `400` while off.
 - **Watch folder.** When enabled, the server polls the folder (default `<data>/watch`; see
   [`COPPERHOUND_WATCH_DIR`](#9-environment-variables)) every 10 s. A collector file (any upload extension) is imported once its size and
   mtime are unchanged for `settle_seconds` and every file in the drop has settled. Files are **moved** into
@@ -1564,7 +1590,7 @@ queues an ingest. The secret is stored in `<data>/entra_collect.json`.
 ### Collector clients (admin)
 
 - `POST /collectors` `{"name", "kind": "sharphound|azurehound|bloodhound-python|ldap|agent", "interval_hours"?: 24}`
-  → `{"collector": Collector, "token": "cht_…" (shown once), "token_id", "bloodhound_key", "note", "commands": {"script_name", "script", "schedule"}}`.
+  → `{"collector": Collector, "token": "cht_…" (shown once), "token_id", "bloodhound_key", "note", "commands": {"script_name", "setup", "script", "schedule"}}`. `setup` runs once and stores the token in a file only the task account can read (empty for `agent`, whose script does that); `script` reads the token from that file, keeps the collected file when the upload fails, and runs on every collection; `schedule` registers it at `interval_hours` (cron runs more often when it cannot express the interval exactly).
   Creates the upload-only account `collector-<name>` with an API token; the commands collect, upload with
   that token and start an ingest.
 - `GET /collectors` → `[Collector]` with `status`: `ok`, `stale` (no upload within twice `interval_hours`) or
@@ -1676,6 +1702,11 @@ returned while an ingest job runs:
 → `{"uploads_removed": [...], "graph_snapshots_removed": n, "marks_cleared": true, …, "job_id": "j-…"}` (only
 the parts that ran). Users, SSO / notification settings and the audit log are never touched; the action is
 audited as `database-cleared`. The web UI offers it under Data → Database management.
+
+`POST /database/demo` loads made-up demo data into an empty server: one synthetic domain (2,000 users,
+400 computers, 150 groups, with collector-like properties), written to `uploads/demo-synthetic/` and ingested
+→ `{"job_id", "folder": "demo-synthetic"}`. `409` when anything is uploaded already or an ingest is running.
+Delete the folder (or everything, above) before loading real data. Audited as `demo-data-loaded`.
 
 ---
 

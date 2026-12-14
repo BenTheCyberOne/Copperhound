@@ -14,11 +14,13 @@ import { PqcCard } from "./PqcCard";
 import { ComplianceCard } from "./ComplianceCard";
 import { TiersCard } from "./TiersCard";
 import { pctText } from "../../util/format";
+import { useConfirm } from "../../components/ConfirmDialog";
 
 const fmt = new Intl.NumberFormat();
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 export function PostureView({ route }: { route: Route }) {
+  const [confirm, confirmDialog] = useConfirm();
   const { generation } = useCatalog();
   const { notify, track } = useApp();
   const isAdmin = useSession().atLeast("admin");
@@ -37,7 +39,7 @@ export function PostureView({ route }: { route: Route }) {
   };
 
   const remove = async (s: Snapshot) => {
-    if (!window.confirm(`Delete snapshot ${s.snapshot_id} from the posture history?`)) return;
+    if (!(await confirm({ title: `Delete snapshot ${s.snapshot_id}?`, body: "It is removed from the posture history and trends. This cannot be undone.", confirmLabel: "Delete", danger: true }))) return;
     try {
       await track(api.deleteSnapshot(s.snapshot_id));
       if (selected.includes(s.snapshot_id)) navigate("posture");
@@ -189,12 +191,13 @@ export function PostureView({ route }: { route: Route }) {
             </div>
           </section>
 
-          {from && to && <PostureDiffView from={from} to={to} />}
+          {from && to && <PostureDiffView from={from} to={to} snapshots={snaps} />}
         </>
       )}
       <ComplianceCard />
       <TiersCard />
       <PqcCard />
+      {confirmDialog}
     </div>
   );
 }

@@ -7,6 +7,8 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
+# Help bundles the docs into the web build (web/src/help/docs.ts).
+COPY docs/ /src/docs/
 RUN npm run build
 
 # ---- server binary --------------------------------------------------------

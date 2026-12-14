@@ -4,7 +4,9 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../../api/client";
 import type { NetworkConfig, NetworkStatus } from "../../api/types";
+import { useConfirm } from "../../components/ConfirmDialog";
 import { useApp } from "../../state/AppContext";
+import { useUnsaved } from "./settingsGuard";
 
 const EXAMPLE: NetworkConfig = {
   attacker_zone: "IT",
@@ -31,15 +33,16 @@ export function NetworkPanel() {
       () => setStatus({ conduits: null, zones: [], error: null }),
     );
   }, []);
-  if (!status) return null;
+  const [confirm, confirmDialog] = useConfirm();
+  const dirty = status !== null && text !== pretty(status.conduits);
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     let parsed: NetworkConfig;
     try {
       parsed = JSON.parse(text) as NetworkConfig;
     } catch (e) {
       setError(`Not valid JSON: ${errorMessage(e)}`);
-      return;
+      return false;
     }
     try {
       const s = await track(api.saveNetwork(parsed));
@@ -47,11 +50,22 @@ export function NetworkPanel() {
       setText(pretty(s.conduits));
       setError(null);
       notify("Network conduits saved.");
+      return true;
     } catch (e) {
       setError(errorMessage(e));
+      return false;
     }
   };
+  useUnsaved("network", "Network conduits", dirty, save, () => status && setText(pretty(status.conduits)));
+  if (!status) return null;
   const remove = async () => {
+    const ok = await confirm({
+      title: "Remove the network conduits?",
+      body: "Paths and exposure stop taking firewall rules into account.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       const s = await track(api.deleteNetwork());
       setStatus(s);
@@ -109,15 +123,21 @@ export function NetworkPanel() {
         </table>
       )}
       <div className="row gap">
-        <button type="button" className="primary" onClick={() => void save()}>
+        <button type="button" className="primary" onClick={() => void save()} disabled={!dirty}>
           Save conduits
         </button>
+        {dirty && (
+          <button type="button" onClick={() => setText(pretty(status.conduits))}>
+            Discard changes
+          </button>
+        )}
         {status.conduits && (
           <button type="button" onClick={() => void remove()}>
             Remove
           </button>
         )}
       </div>
+      {confirmDialog}
     </section>
   );
 }

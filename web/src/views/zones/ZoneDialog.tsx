@@ -112,6 +112,8 @@ const TEMPLATE_GROUPS: { group: string; templates: { name: string; description: 
   },
 ];
 const TEMPLATES = TEMPLATE_GROUPS.flatMap((g) => g.templates);
+const NAME_MAX = 100;
+const SELECTOR_EXAMPLE = "MATCH (n:Computer) WHERE n.name STARTS WITH 'SRV' RETURN n";
 
 interface Props {
   editing: Zone | null;
@@ -124,7 +126,8 @@ export function ZoneDialog({ editing, onClose, onSaved }: Props) {
   const [name, setName] = useState(editing?.name ?? "");
   const [description, setDescription] = useState(editing?.description ?? "");
   const [color, setColor] = useState(editing?.color ?? "#a78bfa");
-  const [selector, setSelector] = useState(editing?.selector ?? "MATCH (n:Computer) WHERE n.name STARTS WITH 'SRV' RETURN n");
+  // A new zone starts empty: the example is only a placeholder, so nothing is saved by accident.
+  const [selector, setSelector] = useState(editing?.selector ?? "");
   const [weight, setWeight] = useState(editing?.weight ?? 1);
   const byHand = editing?.objects.length ?? 0;
   const [error, setError] = useState<{ message: string; position: number | null } | null>(null);
@@ -176,7 +179,10 @@ export function ZoneDialog({ editing, onClose, onSaved }: Props) {
         )}
         <label>
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
+          <input value={name} onChange={(e) => setName(e.target.value)} required data-autofocus maxLength={NAME_MAX} aria-describedby="zone-name-count" />
+          <span id="zone-name-count" className={`muted small-text field-count ${name.length >= NAME_MAX ? "warn-text" : ""}`}>
+            {name.length} / {NAME_MAX}
+          </span>
         </label>
         <label>
           Description
@@ -195,7 +201,15 @@ export function ZoneDialog({ editing, onClose, onSaved }: Props) {
         </label>
         <label>
           Selector (CHQL; the nodes it returns are the members{byHand > 0 ? `, plus ${byHand} added by hand; may be empty` : ""})
-          <textarea className="chql-editor" rows={4} value={selector} onChange={(e) => setSelector(e.target.value)} spellCheck={false} required={byHand === 0} />
+          <textarea
+            className="chql-editor"
+            rows={4}
+            value={selector}
+            onChange={(e) => setSelector(e.target.value)}
+            spellCheck={false}
+            required={byHand === 0}
+            placeholder={`e.g. ${SELECTOR_EXAMPLE}`}
+          />
         </label>
         {error && <ErrorExcerpt query={selector} message={error.message} position={error.position} />}
         <div className="row gap">
@@ -203,7 +217,12 @@ export function ZoneDialog({ editing, onClose, onSaved }: Props) {
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={saving || !name.trim() || (!selector.trim() && byHand === 0)}>
+          <button
+            type="submit"
+            className="primary"
+            disabled={saving || !name.trim() || (!selector.trim() && byHand === 0)}
+            title={!name.trim() ? "Give the zone a name" : !selector.trim() && byHand === 0 ? "Type a selector or choose a template" : undefined}
+          >
             {saving ? "Validating…" : "Save zone"}
           </button>
         </div>

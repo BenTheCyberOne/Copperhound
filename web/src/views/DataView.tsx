@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { api, errorMessage } from "../api/client";
-import type { Job, Source, SourcesResponse, Stats, UploadInfo } from "../api/types";
+import type { Job, QualityResponse, Source, SourcesResponse, Stats, UploadInfo } from "../api/types";
+import { useConfirm } from "../components/ConfirmDialog";
+import { useAnalysis } from "../hooks/useAnalysis";
+import { navigate, routeHref } from "../hooks/useRoute";
 import { useApp } from "../state/AppContext";
 import { useCatalog } from "../state/CatalogContext";
 import { collectedWhen, when } from "../util/format";
-import { ReadOnlyNote, useSession } from "../state/SessionContext";
+import { lockedProps, ReadOnlyNote, useSession } from "../state/SessionContext";
 import { DatabaseManagement } from "./DatabaseManagement";
 import { DataQuality } from "./DataQuality";
 import { MergeHelp } from "../components/MergeHelp";
@@ -161,11 +164,164 @@ function StatsSummary({ stats }: { stats: Stats }) {
   );
 }
 
-export function DataView() {
+const TABS = [
+  { id: "upload", label: "Upload & rebuild" },
+  { id: "graph", label: "Loaded graph & data quality" },
+  { id: "sources", label: "Sources" },
+  { id: "danger", label: "Danger zone", admin: true },
+] as const;
+type Tab = (typeof TABS)[number]["id"];
+
+/** #/data/<tab>; older links: #/data/not-checked (Data quality's list) opens the graph tab. */
+function tabOf(section: string | null | undefined): Tab {
+  if (section === "not-checked" || section === "quality") return "graph";
+  return TABS.some((t) => t.id === section) ? (section as Tab) : "upload";
+}
+
+/** One line: what the newest ingest job is doing or did. */
+function JobLine({ job }: { job: Job | undefined }) {
+  if (!job) return <p className="muted small-text">No graph built yet: upload files, then press Rebuild graph.</p>;
+  if (isActive(job)) {
+    return (
+      <div className="progress small" role="progressbar" aria-label={`Job ${job.id} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.percent ?? 0}>
+        <div className="progress-fill" style={{ width: `${job.percent ?? 0}%` }} />
+        <span className="progress-text">
+          Rebuilding: {job.phase ?? job.state} · {Math.round(job.percent ?? 0)}%
+        </span>
+      </div>
+    );
+  }
+  return (
+    <p className="small-text job-line" role="status">
+      Last rebuild <span className={`tag state-${job.state}`}>{job.state}</span> {when(job.created_at)}
+      {job.report && (
+        <span className="muted">
+          {" "}
+          · {fmt.format(job.report.files)} files → {fmt.format(job.report.nodes)} nodes, {fmt.format(job.report.edges)} edges in {job.report.seconds.toFixed(1)} s
+        </span>
+      )}
+      {job.state === "failed" && job.message && <span className="error"> · {job.message}</span>}
+    </p>
+  );
+}
+
+/** Ingest history as a compact table; the full report of a job is in its row's details. */
+function JobsTable({ jobs }: { jobs: Job[] }) {
+  if (jobs.length === 0) return <p className="muted small-text">No ingest jobs yet.</p>;
+  return (
+    <div className="x-scroll">
+      <table className="data-table compact jobs-table">
+        <thead>
+          <tr>
+            <th>Started</th>
+            <th>State</th>
+            <th>Trigger</th>
+            <th className="num">Files</th>
+            <th className="num">Nodes</th>
+            <th className="num">Edges</th>
+            <th className="num">Parse errors</th>
+            <th className="num">Time</th>
+            <th>Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((j) => (
+            <tr key={j.id}>
+              <td className="nowrap" title={j.id}>
+                {when(j.created_at)}
+              </td>
+              <td>
+                <span className={`tag state-${j.state}`}>{isActive(j) ? `${j.phase ?? j.state} ${Math.round(j.percent ?? 0)}%` : j.state}</span>
+              </td>
+              <td>{j.trigger ? <span title={TRIGGER_TITLE[j.trigger]}>{j.trigger}</span> : <span className="muted">—</span>}</td>
+              <td className="num">{j.report ? fmt.format(j.report.files) : "—"}</td>
+              <td className="num">{j.report ? fmt.format(j.report.nodes) : "—"}</td>
+              <td className="num">{j.report ? fmt.format(j.report.edges) : "—"}</td>
+              <td className={`num ${j.report && j.report.parse_errors > 0 ? "warn-text" : ""}`}>{j.report ? fmt.format(j.report.parse_errors) : "—"}</td>
+              <td className="num">{j.report ? `${j.report.seconds.toFixed(1)} s` : "—"}</td>
+              <td className="small-text">
+                {j.message && !isActive(j) && <span className={j.state === "failed" ? "error" : ""}>{j.message}</span>}
+                {j.report && (j.report.merge_policy || j.report.sources !== undefined) && (
+                  <span className="muted">
+                    {j.report.merge_policy && <span title={MERGE_POLICY_HELP[j.report.merge_policy]}> · merge: {j.report.merge_policy}</span>}
+                    {j.report.sources !== undefined && <> · {fmt.format(j.report.sources)} sources</>}
+                    {(j.report.superseded_objects ?? 0) + (j.report.superseded_edges ?? 0) > 0 && (
+                      <span title="Records overridden by a newer collection (objects / edges)">
+                        {" "}
+                        · superseded {fmt.format(j.report.superseded_objects ?? 0)} / {fmt.format(j.report.superseded_edges ?? 0)}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/**
+ * Shown once the newest rebuild finished: what loaded and where to go next. Counts come
+ * from /stats, /findings and /quality; a link appears only when its number is known.
+ */
+function GraphReady({ stats, generation }: { stats: Stats; generation: number }) {
+  const findings = useAnalysis(() => api.findings(), `ready-${generation}`);
+  const [quality, setQuality] = useState<QualityResponse | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.quality().then(
+      (q) => live && setQuality(q),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [generation]);
+  const sum = findings.data?.summary;
+  const severe = sum ? sum.critical + sum.high : null;
+  const gaps = quality ? (quality.not_checked ?? []).length : null;
+  return (
+    <section className="card graph-ready" aria-labelledby="graph-ready-title">
+      <h2 id="graph-ready-title">Graph ready</h2>
+      <p className="small-text">
+        {fmt.format(stats.nodes)} nodes, {fmt.format(stats.edges)} edges, {fmt.format(stats.tier0)} Tier Zero objects
+        {stats.loaded_at && <span className="muted"> · loaded {when(stats.loaded_at)}</span>}
+      </p>
+      <ul className="next-steps">
+        <li>
+          {severe === null ? (
+            <span className="muted">{findings.progress !== null ? `Findings are being computed (${Math.round(findings.progress)}%)…` : "Counting findings…"}</span>
+          ) : (
+            <a href={routeHref("findings")}>
+              {fmt.format(severe)} critical or high finding{severe === 1 ? "" : "s"} → Findings
+            </a>
+          )}
+        </li>
+        {gaps !== null && (
+          <li>
+            <a href={routeHref("data", "not-checked")}>
+              {gaps === 0 ? "Every check had the data it needs → Data quality" : `${fmt.format(gaps)} missing data source${gaps === 1 ? "" : "s"}, so some checks could not run → Data quality`}
+            </a>
+          </li>
+        )}
+        <li>
+          <a href={routeHref("zones")}>Review Tier Zero → Tier Zero &amp; zones</a>
+        </li>
+      </ul>
+    </section>
+  );
+}
+
+export function DataView({ section }: { section?: string | null }) {
   const { track, notify } = useApp();
   const { health, refreshHealth } = useCatalog();
-  const modify = useSession().gate("analyst");
-  const isAdmin = useSession().atLeast("admin");
+  const { lock, atLeast } = useSession();
+  const modify = lock("analyst");
+  const canModify = atLeast("analyst");
+  const isAdmin = atLeast("admin");
+  const tab = tabOf(section);
   const extensions = health?.limits.upload_extensions ?? DEFAULT_EXTENSIONS;
   const maxBytes = health?.limits.max_upload_bytes ?? null;
   const [stats, setStats] = useState<Stats | null>(null);
@@ -177,12 +333,11 @@ export function DataView() {
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [confirm, confirmDialog] = useConfirm();
 
   const refresh = useCallback(async () => {
     try {
-      const [s, u, j, src] = await track(
-        Promise.all([api.stats(), api.uploads(), api.jobs(), api.sources().catch(() => null)]),
-      );
+      const [s, u, j, src] = await track(Promise.all([api.stats(), api.uploads(), api.jobs(), api.sources().catch(() => null)]));
       setStats(s);
       setUploads(u);
       setJobs(j);
@@ -252,7 +407,13 @@ export function DataView() {
   };
 
   const remove = async (name: string) => {
-    if (!window.confirm(`Delete upload ${name}? The file is removed now; its objects and relationships leave the graph at the next Rebuild graph.`)) return;
+    const ok = await confirm({
+      title: `Delete upload ${name}?`,
+      body: "The file is removed now; its objects and relationships leave the graph at the next Rebuild graph.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await track(api.deleteUpload(name));
       setUploads((u) => u.filter((x) => x.name !== name));
@@ -274,12 +435,21 @@ export function DataView() {
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     setDragging(false);
-    if (modify.disabled) {
+    if (!canModify) {
       notify(modify.title ?? "Uploading requires the analyst role", "warn");
       return;
     }
     if (progress === null && e.dataTransfer.files.length > 0) void upload(e.dataTransfer.files);
   };
+
+  const latest = jobs[0];
+  const running = activeIds.length > 0;
+  const notLoaded = uploads.filter((u) => u.in_graph === false).length;
+  const rebuildLock = canModify
+    ? lockedProps(uploads.length === 0 || running, running ? "A rebuild is already running" : "Upload files first", "Rebuild the graph from all uploads")
+    : modify;
+  const graphLoaded = !!stats && stats.nodes > 0;
+  const showReady = graphLoaded && latest?.state === "done" && !running;
 
   return (
     <div className="view-page">
@@ -292,189 +462,180 @@ export function DataView() {
           Refresh
         </button>
       </header>
+      <div className="tabs inline-tabs x-scroll" role="tablist" aria-label="Data sections">
+        {TABS.filter((t) => !("admin" in t) || isAdmin).map((t) => (
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className={tab === t.id ? "active" : ""} onClick={() => navigate("data", t.id === "upload" ? null : t.id)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
       {error && <p className="error">{error}</p>}
-      <ReadOnlyNote need="analyst" what="uploading, deleting uploads and rebuilding the graph" />
-      <div className="data-grid">
-      <div className="col-stack">
-      <section className="card">
-        <div className="section-head">
-          <h2>Loaded graph</h2>
-          <MergeHelp />
-        </div>
-        {stats ? <StatsSummary stats={stats} /> : !error && <p className="muted">Loading…</p>}
-      </section>
-      <DataQuality generation={health?.generation ?? null} loaded={!!health?.graph_loaded} />
-      </div>
-      <section className="card">
-      <h2>Upload collector data</h2>
-      <div
-        className={`dropzone ${dragging ? "over" : ""}`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={onDrop}
-      >
-        {progress === null ? (
-          <>
-            <p>Drop {extensions.join(" / ")} files here</p>
-            <p className="muted small-text upload-help">
-              SharpHound / AzureHound JSON or zip, LDIF exports (<code>ldapsearch</code>, <code>ldifde</code>; also gzipped) and
-              Sysinternals AD Explorer snapshots (<code>.dat</code>), OpenGraph JSON for custom node and edge kinds from any other
-              system, and logon data for sessions (<code>Export-CopperHoundLogons.ps1</code> output, Defender XDR{" "}
-              <code>DeviceLogonEvents</code> as JSON or CSV), and DSInternals <code>Test-PasswordQuality</code> reports (text or
-              JSON) for weak and shared passwords, and <code>Export-CopperHoundSysvol.ps1</code> output for Group Policy local
-              groups and stored passwords.
-            </p>
-            {maxBytes !== null && <p className="muted small-text">Up to {humanSize(maxBytes)} per file</p>}
-            <button type="button" onClick={() => fileInput.current?.click()} {...modify}>
-              Choose files…
-            </button>
-          </>
-        ) : (
-          <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
-            <div className="progress-fill" style={{ width: `${progress * 100}%` }} />
-            <span className="progress-text">Uploading… {Math.round(progress * 100)}%</span>
-          </div>
-        )}
-        <input
-          ref={fileInput}
-          type="file"
-          accept={acceptAttr(extensions)}
-          multiple
-          hidden
-          onChange={(e) => e.target.files && void upload(e.target.files)}
-        />
-      </div>
 
-      <div className="section-head">
-        <h3>
-          Uploads <span className="muted num">{uploads.length}</span>
-        </h3>
-        <button type="button" className="primary small" onClick={() => void ingest()} disabled={uploads.length === 0 || activeIds.length > 0 || modify.disabled} title={modify.title}>
-          Rebuild graph
-        </button>
-      </div>
-      {uploads.length === 0 ? (
-        <p className="muted small-text">No uploads yet.</p>
-      ) : (
-        <ul className="upload-list">
-          {uploads.map((u) => (
-            <li key={u.name}>
-              <span className="ellipsis" title={u.name}>
-                {u.name}
-              </span>
-              <span className="muted num">{humanSize(u.size)}</span>
-              <span className="muted small-text">
-                {when(u.uploaded_at)}{" "}
-                {u.in_graph !== undefined &&
-                  (u.in_graph ? (
-                    <span className="tag ok small-tag" title="This file is part of the loaded graph">
-                      in graph
-                    </span>
-                  ) : (
-                    <span className="tag small-tag" title="Not part of the loaded graph yet: rebuild the graph to load it">
-                      not loaded
-                    </span>
-                  ))}
-              </span>
-              <button type="button" className="icon-btn danger" aria-label={`Delete ${u.name}`} onClick={() => void remove(u.name)} {...modify}>
-                ×
-              </button>
-              <UploadSources upload={u} all={sources?.sources ?? []} />
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <h3>Jobs</h3>
-      {jobs.length === 0 ? (
-        <p className="muted small-text">No ingest jobs yet.</p>
-      ) : (
-        <ul className="job-list">
-          {jobs.map((j) => (
-            <li key={j.id} className={`job ${j.state}`}>
-              <div className="job-head">
-                <strong>{j.id}</strong>
-                <span className={`tag state-${j.state}`}>{j.state}</span>
-                {j.trigger && (
-                  <span className={`tag trigger-${j.trigger}`} title={TRIGGER_TITLE[j.trigger]}>
-                    {j.trigger}
+      {tab === "upload" && (
+        <>
+          <ReadOnlyNote need="analyst" what="uploading, deleting uploads and rebuilding the graph" />
+          {showReady && stats && <GraphReady stats={stats} generation={stats.generation} />}
+          <div className="split-grid even">
+            <section className="card form-stack">
+              <h2>Upload collector data</h2>
+              <div
+                className={`dropzone compact ${dragging ? "over" : ""}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={onDrop}
+              >
+                {progress === null ? (
+                  <>
+                    <p>Drop files here, or</p>
+                    <button type="button" onClick={() => fileInput.current?.click()} {...modify}>
+                      Choose files…
+                    </button>
+                    <p className="muted small-text">
+                      {extensions.join(" ")}
+                      {maxBytes !== null && <> · up to {humanSize(maxBytes)} per file</>}
+                    </p>
+                  </>
+                ) : (
+                  <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
+                    <div className="progress-fill" style={{ width: `${progress * 100}%` }} />
+                    <span className="progress-text">Uploading… {Math.round(progress * 100)}%</span>
+                  </div>
+                )}
+                <input ref={fileInput} type="file" accept={acceptAttr(extensions)} multiple hidden onChange={(e) => e.target.files && void upload(e.target.files)} />
+              </div>
+              <details className="upload-formats">
+                <summary className="small-text">What can I upload?</summary>
+                <p className="muted small-text upload-help">
+                  SharpHound / AzureHound JSON or zip, LDIF exports (<code>ldapsearch</code>, <code>ldifde</code>; also gzipped) and
+                  Sysinternals AD Explorer snapshots (<code>.dat</code>), OpenGraph JSON for custom node and edge kinds from any other
+                  system, and logon data for sessions (<code>Export-CopperHoundLogons.ps1</code> output, Defender XDR{" "}
+                  <code>DeviceLogonEvents</code> as JSON or CSV), and DSInternals <code>Test-PasswordQuality</code> reports (text or
+                  JSON) for weak and shared passwords, and <code>Export-CopperHoundSysvol.ps1</code> output for Group Policy local
+                  groups and stored passwords.
+                </p>
+              </details>
+            </section>
+            <section className="card form-stack">
+              <div className="section-head">
+                <h2>Rebuild graph</h2>
+                <MergeHelp />
+              </div>
+              <p className="muted small-text">Builds the graph from all uploads below and swaps it in when done.</p>
+              <div className="row gap wrap">
+                <button type="button" className="primary" onClick={() => void ingest()} {...rebuildLock}>
+                  {notLoaded > 0 && !running ? "Rebuild now" : "Rebuild graph"}
+                </button>
+                {notLoaded > 0 && !running && (
+                  <span className="small-text">
+                    {notLoaded} upload{notLoaded === 1 ? " is" : "s are"} not in the graph yet.
                   </span>
                 )}
-                <span className="muted small-text">{when(j.created_at)}</span>
               </div>
-              {isActive(j) && (
-                <div
-                  className="progress small"
-                  role="progressbar"
-                  aria-label={`Job ${j.id} progress`}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={j.percent ?? 0}
-                >
-                  <div className="progress-fill" style={{ width: `${j.percent ?? 0}%` }} />
-                  <span className="progress-text">
-                    {j.phase ?? j.state} · {Math.round(j.percent ?? 0)}%
-                  </span>
-                </div>
-              )}
-              {j.message && !isActive(j) && <div className="small-text">{j.message}</div>}
-              {j.report && (
-                <dl className="job-report">
-                  <dt>files</dt>
-                  <dd>{fmt.format(j.report.files)}</dd>
-                  <dt>records</dt>
-                  <dd>{fmt.format(j.report.records)}</dd>
-                  <dt>nodes</dt>
-                  <dd>{fmt.format(j.report.nodes)}</dd>
-                  <dt>edges</dt>
-                  <dd>{fmt.format(j.report.edges)}</dd>
-                  <dt>parse errors</dt>
-                  <dd className={j.report.parse_errors > 0 ? "warn-text" : ""}>{fmt.format(j.report.parse_errors)}</dd>
-                  <dt>time</dt>
-                  <dd>{j.report.seconds.toFixed(1)} s</dd>
-                  {j.report.merge_policy && (
-                    <>
-                      <dt>merge</dt>
-                      <dd title={MERGE_POLICY_HELP[j.report.merge_policy]}>{j.report.merge_policy}</dd>
-                    </>
-                  )}
-                  {j.report.sources !== undefined && (
-                    <>
-                      <dt>sources</dt>
-                      <dd>{fmt.format(j.report.sources)}</dd>
-                    </>
-                  )}
-                  {j.report.superseded_objects !== undefined && (
-                    <>
-                      <dt title="Object records overridden by a newer collection">superseded objects</dt>
-                      <dd>{fmt.format(j.report.superseded_objects)}</dd>
-                    </>
-                  )}
-                  {j.report.superseded_edges !== undefined && (
-                    <>
-                      <dt title="Edge records dropped because a newer record of their owner claims that relationship type">superseded edges</dt>
-                      <dd>{fmt.format(j.report.superseded_edges)}</dd>
-                    </>
-                  )}
-                </dl>
-              )}
-            </li>
-          ))}
-        </ul>
+              <JobLine job={latest} />
+            </section>
+          </div>
+          <section className="card">
+            <div className="section-head">
+              <h2>
+                Uploads <span className="muted num">{uploads.length}</span>
+              </h2>
+            </div>
+            {uploads.length === 0 ? (
+              <p className="muted small-text">No uploads yet.</p>
+            ) : (
+              <div className="x-scroll">
+                <table className="data-table compact uploads-table">
+                  <thead>
+                    <tr>
+                      <th>File</th>
+                      <th className="num">Size</th>
+                      <th>Uploaded</th>
+                      <th>Status</th>
+                      <th>Sources</th>
+                      <th>
+                        <span className="sr-only">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {uploads.map((u) => (
+                      <tr key={u.name}>
+                        <td className="break" title={u.name}>
+                          {u.name}
+                        </td>
+                        <td className="num nowrap">{humanSize(u.size)}</td>
+                        <td className="nowrap small-text">{when(u.uploaded_at)}</td>
+                        <td>
+                          {u.in_graph === undefined ? (
+                            <span className="muted">—</span>
+                          ) : u.in_graph ? (
+                            <span className="tag ok small-tag" title="This file is part of the loaded graph">
+                              in graph
+                            </span>
+                          ) : (
+                            <span className="tag small-tag" title="Not part of the loaded graph yet: rebuild the graph to load it">
+                              not loaded
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <UploadSources upload={u} all={sources?.sources ?? []} />
+                        </td>
+                        <td className="row-actions">
+                          <button type="button" className="small" aria-label={`Delete ${u.name}`} onClick={() => void remove(u.name)} {...modify}>
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+          <section className="card">
+            <h2>Ingest history</h2>
+            <JobsTable jobs={jobs} />
+          </section>
+        </>
       )}
-      </section>
-      {sources !== undefined && (stats?.nodes ?? 0) > 0 && <SourcesSection data={sources} />}
-      </div>
-      {isAdmin && (
+
+      {tab === "graph" && (
+        <div className="data-grid">
+          <section className="card">
+            <div className="section-head">
+              <h2>Loaded graph</h2>
+              <MergeHelp />
+            </div>
+            {stats ? <StatsSummary stats={stats} /> : !error && <p className="muted">Loading…</p>}
+          </section>
+          <DataQuality generation={health?.generation ?? null} loaded={!!health?.graph_loaded} />
+        </div>
+      )}
+
+      {tab === "sources" &&
+        (sources !== undefined && graphLoaded ? (
+          <SourcesSection data={sources} />
+        ) : (
+          <EmptyState title="No sources yet">Sources appear here once a graph is built from uploads.</EmptyState>
+        ))}
+
+      {tab === "danger" && isAdmin && (
         <section className="danger-zone" aria-labelledby="danger-zone-title">
           <h2 id="danger-zone-title">Danger zone</h2>
           <p className="muted small-text">Permanent deletions. Nothing here can be undone.</p>
           <DatabaseManagement onCleared={() => void refresh()} />
         </section>
       )}
+      {tab === "danger" && !isAdmin && (
+        <EmptyState icon="lock" title="Administrators only">
+          Clearing the database needs the admin role.
+        </EmptyState>
+      )}
+      {confirmDialog}
     </div>
   );
 }

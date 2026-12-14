@@ -17,6 +17,16 @@ const ROTATE_BYTES: u64 = 64 << 20;
 #[derive(Debug, Clone)]
 pub struct AuditDetail(pub String);
 
+/// A JSON response carrying an audit detail (control characters dropped, at
+/// most 1000 characters).
+pub fn json_with_detail(v: serde_json::Value, detail: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let d: String = detail.chars().map(|c| if c.is_control() { ' ' } else { c }).take(1000).collect();
+    let mut resp = axum::Json(v).into_response();
+    resp.extensions_mut().insert(AuditDetail(d));
+    resp
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEntry {
     pub ts: String,

@@ -50,7 +50,7 @@ export function FindingDetailView({ id }: { id: string }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   /** Items whose acceptance form is open. */
   const [accepting, setAccepting] = useState<FindingItem[] | null>(null);
-  const analystGate = useSession().gate("analyst");
+  const { lock } = useSession();
   const [env, , envs] = useEnvironment(generation);
   const envName = envs.find((e) => e.id === env)?.name;
   const state = useAnalysis(() => api.finding(id, offset, PAGE, env), `${id}|${offset}|${generation}|${env}`);
@@ -61,9 +61,9 @@ export function FindingDetailView({ id }: { id: string }) {
     navigate("explore");
   };
 
-  const addToFixList = (edges: FixEdge[]) => {
+  const addToFixList = (edges: FixEdge[], skipped = "") => {
     const n = fixList.addEdges(edges);
-    notify(n > 0 ? `Added ${n} edge${n === 1 ? "" : "s"} to the fix list (Remediation).` : "Those edges are already in the fix list.");
+    notify((n > 0 ? `Added ${n} edge${n === 1 ? "" : "s"} to the fix list (Remediation).` : "Those edges are already in the fix list.") + skipped);
   };
 
   const itemLabel = (i: FindingItem) => (isEdge(i) ? `${i.src.name} → ${i.kind} → ${i.dst.name}` : i.node.name);
@@ -112,7 +112,15 @@ export function FindingDetailView({ id }: { id: string }) {
     if (!f) return;
     try {
       const items = await track(allItems(f.id, f.total, env));
-      addToFixList(items.flatMap((i) => (isEdge(i) ? [i] : (i.fix_edges ?? []))));
+      // Accepted risks and directory sync accounts' rights are added one by one, on purpose.
+      const accepted = items.filter((i) => i.accepted).length;
+      const sync = items.filter((i) => !i.accepted && i.caution === "sync_account").length;
+      const take = items.filter((i) => !i.accepted && i.caution !== "sync_account");
+      const skipped = [accepted > 0 && `${accepted} accepted`, sync > 0 && `${sync} sync account${sync === 1 ? "" : "s"}`].filter(Boolean).join(" and ");
+      addToFixList(
+        take.flatMap((i) => (isEdge(i) ? [i] : (i.fix_edges ?? []))),
+        skipped ? ` Skipped ${skipped}: add ${accepted + sync === 1 ? "it" : "them"} one by one if you mean to.` : "",
+      );
     } catch (e) {
       notify(errorMessage(e), "error");
     }
@@ -127,7 +135,15 @@ export function FindingDetailView({ id }: { id: string }) {
       <nav className="breadcrumbs" aria-label="Breadcrumb">
         <a href={routeHref("findings")}>Findings</a> <span aria-hidden="true">/</span> <span>{f?.title ?? id}</span>
       </nav>
-      <StatusView state={state} what="this finding" />
+      {state.error && !state.data && /^no finding/i.test(state.error) ? (
+        // A stale link or a finding this snapshot doesn't have: retrying won't help.
+        <EmptyState title="Finding not found" icon="missing">
+          “{id}” is not among the findings of the current data (it may have been fixed, or the link is old).{" "}
+          <a href={routeHref("findings")}>All findings</a>
+        </EmptyState>
+      ) : (
+        <StatusView state={state} what="this finding" />
+      )}
       {state.error && state.data && <p className="error">{state.error}</p>}
       {f && (
         <>
@@ -149,7 +165,7 @@ export function FindingDetailView({ id }: { id: string }) {
                 Show on canvas
               </button>
               {(f.kind === "edges" || f.items.some((i) => !isEdge(i) && i.fix_edges?.length)) && (
-                <button type="button" onClick={() => void simulateAll()} title="Add every affected relationship to the fix list (Remediation) to simulate removing them">
+                <button type="button" onClick={() => void simulateAll()} title="Add every affected relationship to the fix list (Remediation) to simulate removing them. Accepted items and directory sync accounts are left out.">
                   Add all to fix list
                 </button>
               )}
@@ -201,8 +217,8 @@ export function FindingDetailView({ id }: { id: string }) {
                   <button
                     type="button"
                     className="small"
-                    disabled={picked.size === 0 || analystGate.disabled}
-                    title={analystGate.title ?? "Accept the ticked items as a risk"}
+                    {...lock("analyst", "Accept the ticked items as a risk")}
+                    disabled={picked.size === 0}
                     onClick={() => setAccepting(f.items.filter((i) => i.key && picked.has(i.key)))}
                   >
                     Accept selected{picked.size > 0 ? ` (${picked.size})` : ""}…
@@ -320,7 +336,7 @@ export function FindingDetailView({ id }: { id: string }) {
                           )}
                           {i.key &&
                             (i.accepted ? (
-                              <button type="button" className="small" onClick={() => void revokeItem(i.key!)} {...analystGate}>
+                              <button type="button" className="small" onClick={() => void revokeItem(i.key!)} {...lock("analyst")}>
                                 Revoke
                               </button>
                             ) : (
@@ -328,8 +344,7 @@ export function FindingDetailView({ id }: { id: string }) {
                                 type="button"
                                 className="small"
                                 onClick={() => setAccepting([i])}
-                                disabled={analystGate.disabled}
-                                title={analystGate.title ?? "Accept only this item as a risk"}
+                                {...lock("analyst", "Accept only this item as a risk")}
                               >
                                 Accept…
                               </button>

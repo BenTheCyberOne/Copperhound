@@ -27,8 +27,24 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   exposure; partner domains you only reference and templates no CA publishes are no longer Tier Zero;
   `SyncedToADUser` needs the new `password_writeback` ingest setting (Admin → Server) if you use Entra password
   writeback.
+- Collector clients: the setup commands changed. Re-open the collector under Admin → Collectors and run the new
+  one-time setup (it writes the upload token to a file only the task's account can read) and schedule lines;
+  scripts no longer contain the token, and schedules now follow the interval you set.
 
 ### Added
+
+- **Help in the app, offline**: press `?` or Help in the top bar for a getting-started checklist, a glossary of
+  every term the UI uses, keyboard shortcuts and all the docs, bundled into the build so air-gapped installs
+  have them. Dotted terms explain themselves on click or tap. Preferences and Help are in the account menu.
+- **Optional update check** (off by default; Admin → Settings → System): once a day the server asks a releases
+  API for a newer version and the top bar says so. The repository and API are configurable, so forks on GitHub,
+  Gitea or Forgejo can point at their own releases. Only a fixed User-Agent is sent. `GET /updates`,
+  `POST /updates/check`.
+- **Load demo data** on an empty server (admins; `POST /database/demo`): a made-up domain to try everything.
+- Findings: "What cuts the most exposure" (`GET /zones/{id}/levers`), sorting by paths cut, and an accepted-risk
+  register with who, when, why and expiry (`GET /findings/accepted` gains `title` and item `label`). Choke points
+  gain `cut`: principals that lose every path when only that edge goes.
+- Graph queries using the legacy `highvalue` flag, or returning nothing, say so (`notices` in query results).
 
 - **MCP server**: AI assistants can query CopperHound through the Model Context Protocol at `POST /api/v1/mcp`
   (Streamable HTTP) or through `copperhound mcp`, a stdio bridge. Eleven read-only tools: search, objects and
@@ -212,8 +228,49 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
     drawer keeps the scale and brings the selected node into view, long paths fold into rows, and large or
     node-only query results are also listed as a table. A new query clears the previous table.
 
+- Third round of usability testing:
+  - Fix scripts: `-DryRun` / `-WhatIf` no longer aborts at the ACL backup or AD drive, and removing a local
+    administrator honours it (it ran for real before). DCSync-like fixes for directory sync accounts and items
+    you accepted are left out of "Add all to fix list" and only run in a handed-off script with
+    `-IncludeSyncAccounts` / `-IncludeAccepted`; tickets warn about both.
+  - Hybrid `SyncedToEntraUser` items have a read-only Graph PowerShell listing of the account's Entra roles.
+  - Prebuilt queries match the findings: kerberoastable queries skip gMSAs, MSAs and krbtgt; AS-REP and
+    unconstrained delegation queries skip disabled accounts.
+  - Data quality lists a domain as uncollected when none of its users, groups or computers were loaded.
+  - Revoking a finding's acceptance also revokes its item acceptances. Marking Tier Zero again after an
+    unmark restores the rule-based state instead of a manual mark.
+  - Findings show the posture grade next to the hygiene score; "Paths routed" is now "Paths through it",
+    without the claim that removing a choke point cuts them all. Identities opens on high and critical.
+  - The audit log says what was accepted (finding, item, reason, expiry) and which files were uploaded.
+  - Navigation: one Admin entry with its own sub-menu (Users, SSO, Collectors, Notifications, Audit log,
+    Settings), "Zones" is now "Tier Zero", Preferences moved to the account menu, and the left bar fits a
+    1280x800 screen. Unknown addresses show "Page not found". `/` and Ctrl+K search, `?` opens Help.
+  - Settings is split into tabs (Ingest & watch folder, Analysis, Retention & backup, Appearance, Extensions &
+    network, System) with an unsaved-changes bar and a prompt before leaving. System shows version, health and
+    readiness.
+  - Data is split into Upload & rebuild, Loaded graph & data quality, Sources and Danger zone, and says what to
+    look at after a rebuild.
+  - Tier Zero & zones: names open the object, members can be sorted and filtered by source (built in,
+    derived, marked).
+  - Remediation: clearing the fix list can be undone, results from an older fix list are marked stale, fix-list
+    items say whether they are still present after a re-ingest, and plan steps say why they were chosen.
+  - Confirmation dialogs name the object and the action instead of the browser's own prompt. Buttons you lack
+    the role for stay visible and say why. Calmer link and badge colours, fewer type sizes, larger click
+    targets, and no sideways scrolling on phones. Sign-in remembers the last user name instead of "admin".
+  - Graph: owned objects have a thick red ring, distinct from the selection. After marking something owned you
+    are offered its paths to Tier Zero; the Path tab can start from all owned objects. Several shortest paths
+    can be stepped through one by one. Back / forward (and Ctrl+Z) undo canvas changes. Each path has "Read
+    this path", one plain sentence per step. Labels no longer overlap or get crossed out by edges; edges are
+    easier to click; edge details open in the side panel.
+  - Object details gain "Access and control": sessions, local admins, members, and what the object controls
+    or is controlled by, directly and through chains. Each count draws on the canvas.
+  - Long queries and path searches show progress with Cancel. The query editor completes labels, edge kinds
+    and properties. On phones a path opens as a step list.
+
 ### Security
 
+- Collector client scripts read their upload token from a file only the task's account can read, instead of
+  embedding it; the PowerShell script stops on a failed upload instead of deleting the collection.
 - Dependency updates for RustSec advisories: `zip` 9 (archive extraction issues), `lettre` 0.11.25 (SMTP
   injection, STARTTLS response injection), `url` 2.5.9. `humantime` (unmaintained) is replaced by a vendored
   copy of its RFC 3339 module, checked identical on 60 million parses and 15 million formats.

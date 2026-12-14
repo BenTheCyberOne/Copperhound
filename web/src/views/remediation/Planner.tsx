@@ -40,6 +40,8 @@ export function Planner() {
   const [respectCost, setRespectCost] = useState(true);
   const [liveFirst, setLiveFirst] = useState(false);
   const [plan, setPlan] = useState<PlanResponse | null>(null);
+  /** The zone the shown plan was made for (the picker may have changed since). */
+  const [planZone, setPlanZone] = useState("tier0");
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [handOff, setHandOff] = useState<{ steps: PlanStep[]; title: string } | null>(null);
@@ -52,6 +54,7 @@ export function Planner() {
   const run = async () => {
     setRunning(true);
     setError(null);
+    setPlanZone(zone);
     try {
       setPlan(
         await track(
@@ -119,6 +122,13 @@ export function Planner() {
       ),
     );
 
+  /** One line from the plan's own numbers: whose edges carry the paths this step cuts. */
+  const why = (s: PlanStep, i: number) => {
+    const kinds = [...new Set(s.edges.map((e) => e.kind))];
+    const listed = kinds.slice(0, 3).join(", ") + (kinds.length > 3 || s.edge_count > s.edges.length ? ", …" : "");
+    const target = zones.find((z) => z.id === planZone)?.name ?? planZone;
+    return `${i > 0 ? "After the steps above, " : ""}${fmt.format(s.principals_cut)} principal${s.principals_cut === 1 ? "" : "s"} reach ${target} only through ${s.node.name}'s onward edges (${listed}).`;
+  };
   const last = plan?.steps[plan.steps.length - 1];
   const unit = plan?.weighted ? "weighted exposure" : "exposed principals";
 
@@ -305,6 +315,7 @@ export function Planner() {
                         </>
                       )}
                     </div>
+                    {!plan.weighted && s.principals_cut > 0 && <div className="small-text plan-why">{why(s, i)}</div>}
                     {plan.weighted ? (
                       <div className="muted small-text">
                         weighted cut {fmt.format(s.score ?? 0)} ({perZone(s)}) · {fmt.format(s.score_after ?? 0)} left ·{" "}

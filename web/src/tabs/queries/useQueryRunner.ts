@@ -4,6 +4,7 @@ import type { CompareNode, GraphResult, HistoryGraph, QueryCompare } from "../..
 import { readLocal, writeLocal } from "../../hooks/localStore";
 import { useSettings } from "../../settings/SettingsContext";
 import { useApp } from "../../state/AppContext";
+import { startActivity } from "../../graph/canvasUi";
 import { ownLimitReached } from "../../util/queryLimit";
 
 /** Above this many paths, a query result is listed as a table too. */
@@ -125,6 +126,10 @@ export function useQueryRunner() {
       // A new query replaces the previous table, also when it returns a graph or fails.
       setTable(null);
       remember(q, opts.title);
+      // The canvas shows that a query runs, with a Cancel button.
+      const endActivity = startActivity(opts.title ? `Running “${opts.title}”…` : "Running query…", () => {
+        api.cancelQuery(queryId).catch((e: unknown) => setFailure({ kind: "other", message: `Cancel failed: ${errorMessage(e)}` }));
+      });
       try {
         const res = await track(
           api.query({
@@ -175,7 +180,13 @@ export function useQueryRunner() {
             notify(`${res.paths!.length} paths: listed in the table below as well, since a drawing that size is hard to read.`);
           }
         }
-        if (parts.length === 0) parts.push("no results");
+        if (parts.length === 0) {
+          parts.push("no results");
+          // The canvas keeps its empty-state text: say so where the user is looking.
+          notify(res.notices?.length ? `No results. ${res.notices.join(" ")}` : "The query returned no results.", res.notices?.length ? "warn" : "info");
+        } else if (res.notices?.length) {
+          notify(res.notices.join(" "), "warn");
+        }
         const limit = ownLimitReached(res);
         setSummary(`${parts.join(" · ")} · ${res.elapsed_ms.toFixed(1)} ms${limit !== null ? ` · LIMIT ${limit} reached` : res.truncated ? " · truncated" : ""}`);
         setResult(res);
@@ -190,6 +201,7 @@ export function useQueryRunner() {
           setFailure({ kind: "other", message: errorMessage(e) });
         }
       } finally {
+        endActivity();
         currentId.current = null;
         setRunning(false);
       }
@@ -207,6 +219,7 @@ export function useQueryRunner() {
       setSummary(null);
       setResult(null);
       remember(q);
+      const endActivity = startActivity(`Comparing with ${past.label}…`);
       try {
         const c = await track(
           api.compareQuery({ query: q, snapshot: past.id, ...(settings.queryTimeoutMs > 0 ? { timeout_ms: settings.queryTimeoutMs } : {}) }),
@@ -227,6 +240,7 @@ export function useQueryRunner() {
           setFailure({ kind: "other", message: errorMessage(e) });
         }
       } finally {
+        endActivity();
         currentId.current = null;
         setRunning(false);
       }

@@ -28,6 +28,9 @@
   --sev-low: #60a5fa;
   --diff-added: #fb7185;
   --diff-removed: #4ade80;
+  /* In-text links: body text with a copper underline (not the browser's blue / lavender). */
+  --link: var(--text);
+  --link-underline: rgba(227, 150, 95, 0.55);
 }
 
 :root[data-theme="light"] {
@@ -57,6 +60,8 @@
   --sev-low: #1d4ed8;
   --diff-added: #be123c;
   --diff-removed: #15803d;
+  --link: var(--text);
+  --link-underline: rgba(164, 80, 42, 0.5);
 }
 
 * {
@@ -99,6 +104,21 @@ pre,
 
 [hidden] {
   display: none !important;
+}
+
+/* One link style for both themes (#34). Navigation, tabs and button-links set their own. */
+a {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: var(--link-underline);
+  text-underline-offset: 2px;
+}
+a:hover {
+  color: var(--link);
+  text-decoration-color: currentColor;
+}
+a:visited {
+  color: var(--link);
 }
 
 :focus-visible {
@@ -156,11 +176,31 @@ button.danger {
   background: none;
   border: none;
   padding: 0 4px;
-  color: var(--accent);
+  color: var(--link);
   font-size: 12px;
+  text-decoration: underline;
+  text-decoration-color: var(--link-underline);
+  text-underline-offset: 2px;
 }
 .link-btn:hover {
+  text-decoration-color: currentColor;
+}
+/* Object names that open the object: plain text, underlined on hover (#33). */
+.entity-link {
+  background: none;
+  border: none;
+  border-radius: 3px;
+  padding: 0;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+.entity-link:hover:not(:disabled) {
   text-decoration: underline;
+  text-decoration-color: var(--link-underline);
+  text-underline-offset: 2px;
 }
 
 input,
@@ -274,8 +314,9 @@ input[type="number"] {
 .tag.ok {
   color: var(--ok);
 }
+/* "Off" is a state, not a problem: neutral grey. */
 .tag.off {
-  color: var(--danger);
+  color: var(--text-muted);
 }
 .tag.warn {
   color: var(--warn);
@@ -394,7 +435,7 @@ input[type="number"] {
 }
 .brand-name {
   font-weight: 700;
-  font-size: 15px;
+  font-size: 16px;
   letter-spacing: 0.01em;
 }
 .global-search {
@@ -673,7 +714,7 @@ input[type="number"] {
   margin-top: 6px;
 }
 .legend-family {
-  font-size: 10px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
@@ -958,7 +999,7 @@ input[type="number"] {
   margin-top: 2px;
 }
 .small-tag {
-  font-size: 10px;
+  font-size: 11px;
   padding: 0 4px;
 }
 .star {
@@ -1015,7 +1056,7 @@ input[type="number"] {
   border-radius: 6px;
 }
 .stat-value {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
@@ -1264,7 +1305,8 @@ input[type="number"] {
   border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-left: 4px solid var(--accent);
+  /* Neutral for information; .warn / .error colour the edge (#35). */
+  border-left: 4px solid var(--border-strong);
   box-shadow: var(--shadow);
   margin: 0;
 }
@@ -1347,7 +1389,7 @@ input[type="color"] {
 }
 .chevron {
   width: 10px;
-  font-size: 10px;
+  font-size: 11px;
 }
 .collapsible-body {
   padding-bottom: 10px;
@@ -1373,7 +1415,7 @@ input[type="color"] {
 }
 .checklist-group > summary::before {
   content: "▸";
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 .checklist-group[open] > summary::before {
@@ -1467,7 +1509,7 @@ input[type="color"] {
 }
 .modal-head h2 {
   flex: 1;
-  font-size: 15px;
+  font-size: 16px;
 }
 .modal-body {
   padding: 14px 18px;
@@ -1626,7 +1668,7 @@ button.legend-item.is-hidden .legend-kind {
   margin-top: 6px;
 }
 .edge-group-label {
-  font-size: 10px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
@@ -1712,7 +1754,7 @@ button.legend-item.is-hidden .legend-kind {
   .rail-item {
     gap: 1px;
     padding: 5px 2px 4px;
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .rail-item .rail-icon {
     width: 18px;
@@ -1728,7 +1770,7 @@ button.legend-item.is-hidden .legend-kind {
   border-radius: 999px;
   background: var(--accent-strong);
   color: #fff;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 16px;
   text-align: center;
 }
@@ -1753,7 +1795,7 @@ button.legend-item.is-hidden .legend-kind {
   gap: 16px;
 }
 .view-head h1 {
-  font-size: 22px;
+  font-size: 20px;
   margin: 2px 0 4px;
 }
 .view-head p {
@@ -1843,6 +1885,13 @@ button.legend-item.is-hidden .legend-kind {
 }
 .breadcrumbs a {
   color: var(--accent);
+}
+.code-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
 }
 .code-block {
   margin: 0;
@@ -2006,7 +2055,7 @@ button.legend-item.is-hidden .legend-kind {
   text-decoration: none;
   color: var(--text-muted);
   font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 10px;
+  font-size: 11px;
 }
 .chip.mitre:hover {
   color: var(--accent);
@@ -2376,7 +2425,7 @@ button.legend-item.is-hidden .legend-kind {
   border-top: 1px solid var(--border);
 }
 .rail-group-label {
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--text-muted);
@@ -2443,7 +2492,7 @@ button.legend-item.is-hidden .legend-kind {
 
 .role-badge {
   display: inline-block;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -2457,11 +2506,12 @@ button.legend-item.is-hidden .legend-kind {
 .role-viewer {
   --role: var(--text-muted);
 }
+/* Roles are not severities: all neutral, admin a little stronger. */
 .role-analyst {
-  --role: var(--sev-low);
+  --role: var(--text-muted);
 }
 .role-admin {
-  --role: var(--accent);
+  --role: var(--text);
 }
 .readonly-note {
   margin: 0;
@@ -2765,7 +2815,7 @@ details.deliveries summary {
   gap: 10px;
 }
 .alert-card h2 {
-  font-size: 15px;
+  font-size: 16px;
 }
 .alert-grid {
   display: grid;
@@ -3031,7 +3081,7 @@ details.deliveries summary {
   gap: 4px;
 }
 .filter-joiner {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--text-muted);
@@ -3050,7 +3100,7 @@ details.deliveries summary {
   overflow: auto;
 }
 .match-type {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
   border: 1px dashed var(--border-strong);
   border-radius: 4px;
@@ -3427,7 +3477,7 @@ body.col-resizing {
 /* ---------- upload-only accounts ---------- */
 
 .role-uploader {
-  --role: var(--warn, #d97706);
+  --role: var(--text-muted);
 }
 .upload-only {
   max-width: 960px;
@@ -3612,7 +3662,7 @@ body.col-resizing {
 }
 .get-started h2 {
   margin: 0 0 8px;
-  font-size: 17px;
+  font-size: 16px;
 }
 .get-started ol {
   margin: 0 0 10px;
@@ -3929,6 +3979,9 @@ body.col-resizing {
   min-width: 2ch;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* The domain gives way first: the account name is what tells objects apart. */
+  flex-shrink: 0;
+  max-width: 100%;
 }
 .mid-tail {
   flex: 0 1 auto;
@@ -3965,12 +4018,23 @@ body.col-resizing {
   color: var(--text);
 }
 .summary-value {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
 }
 .summary-label {
   color: var(--text-muted);
   font-size: 13px;
+}
+.summary-value.grade-f,
+.summary-value.grade-d {
+  color: var(--sev-critical);
+}
+.summary-value.grade-c {
+  color: var(--sev-medium);
+}
+.summary-value.grade-a,
+.summary-value.grade-b {
+  color: var(--ok);
 }
 .summary-strip .spacer {
   flex: 1;
@@ -3978,7 +4042,7 @@ body.col-resizing {
 
 /* A short explanation in place of empty numbers or a dead end. */
 .notice-card {
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--border-strong);
 }
 .notice-card h2 {
   margin-top: 0;
@@ -4016,7 +4080,7 @@ details.disclosure[open] > summary::before {
 }
 details.disclosure > summary h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
 }
 details.disclosure[open] > summary {
   margin-bottom: 8px;
@@ -4205,4 +4269,327 @@ details.disclosure[open] > summary {
 }
 .accept-items {
   margin: 0 0 8px;
+}
+
+/* ---------- round 5: navigation, admin, empty states ---------- */
+
+/* Keyboard users: first Tab stop, visible only when focused. */
+.skip-link {
+  position: absolute;
+  left: 8px;
+  top: -60px;
+  z-index: 100;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--accent-strong);
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip-link:focus {
+  top: 8px;
+}
+main:focus {
+  outline: none;
+}
+
+/* Admin: one rail item, the sections as links across the top of the page. */
+.admin-page {
+  display: flex;
+  flex-direction: column;
+}
+.admin-nav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 22px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.admin-nav-title {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.admin-nav-links {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+}
+.admin-nav-links a {
+  flex: none;
+  padding: 11px 12px 9px;
+  color: var(--text-muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  font-weight: 500;
+}
+.admin-nav-links a:hover {
+  color: var(--text);
+  text-decoration: none;
+}
+.admin-nav-links a.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+@media (max-width: 900px) {
+  .admin-nav {
+    padding: 0 8px;
+    gap: 8px;
+  }
+  .admin-nav-title {
+    display: none;
+  }
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.empty-icon {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  margin-bottom: 4px;
+}
+.empty-action {
+  margin-top: 10px;
+}
+
+/* Confirmation dialogs: one look, the verb on a red button only when it destroys something. */
+.modal.confirm {
+  width: min(440px, calc(100vw - 32px));
+}
+.confirm-body p {
+  margin: 0 0 8px;
+}
+.confirm-body p:last-child {
+  margin-bottom: 0;
+}
+button.danger-solid {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+  font-weight: 600;
+}
+button.danger-solid:hover:not(:disabled) {
+  filter: brightness(1.08);
+  border-color: var(--danger);
+}
+:root[data-theme="dark"] button.danger-solid,
+:root:not([data-theme]) button.danger-solid {
+  background: #dc2626;
+  border-color: #dc2626;
+}
+
+/* Settings: a bar along the bottom while any section has unsaved edits. */
+.unsaved-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: var(--shadow);
+}
+.link-btn.inline {
+  padding: 0;
+  font-size: inherit;
+}
+
+/* Disabled for a reason but still focusable (#45): the reason shows on keyboard focus too. */
+/* Not opacity: that would fade the reason tooltip as well. */
+button[aria-disabled="true"],
+button[aria-disabled="true"].primary,
+button[aria-disabled="true"]:hover {
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border-color: var(--border);
+  font-weight: inherit;
+  cursor: not-allowed;
+}
+button[data-reason] {
+  position: relative;
+}
+[data-reason]:focus-visible::after {
+  content: attr(data-reason);
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  width: max-content;
+  max-width: 260px;
+  white-space: normal;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+  box-shadow: var(--shadow);
+}
+
+/* Data page: tabs, compact tables, "Graph ready". */
+.graph-ready {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+}
+.graph-ready h2 {
+  margin-bottom: 4px;
+}
+.next-steps {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.job-line {
+  margin: 0;
+}
+.uploads-table td.break {
+  max-width: 340px;
+}
+.uploads-table .upload-sources summary,
+.upload-formats summary {
+  cursor: pointer;
+}
+.upload-formats .upload-help {
+  margin: 6px 0 0;
+}
+.jobs-table td {
+  vertical-align: top;
+}
+
+/* Zones: names open the object; long zone names stay inside their tile. */
+.member-tools select {
+  width: auto;
+}
+.field-count {
+  align-self: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+.stat-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* Two columns down to laptop widths (data-grid stacks below 1400px). */
+.split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 14px;
+  align-items: start;
+}
+.split-grid.even {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+@media (max-width: 1100px) {
+  .split-grid,
+  .split-grid.even {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Remediation: a result simulated for an older fix list is greyed out. */
+.sim-result.stale > :not(.notice) {
+  opacity: 0.45;
+}
+.plan-why {
+  margin: 2px 0;
+}
+
+/* Type scale (#36): 11 (labels only) / 12 / 13 / 14 / 16 / 20 / 26; nothing smaller. */
+
+/* Segmented controls: one compact look, never stretched to the row's width. */
+.seg {
+  align-self: flex-start;
+  justify-self: start;
+  width: max-content;
+  max-width: 100%;
+  flex: none;
+}
+.seg button {
+  flex: none;
+  min-height: 26px;
+  padding: 3px 10px;
+}
+.seg button + button {
+  border-left: 1px solid var(--border);
+}
+
+/* Hit targets of at least 24 x 24 px (#36). */
+.icon-btn {
+  min-width: 24px;
+  min-height: 24px;
+}
+button.small {
+  min-height: 24px;
+}
+.toggle,
+.check {
+  min-height: 24px;
+}
+input[type="checkbox"],
+input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+/* Phones (#49): tab strips scroll sideways with a fade as the cue; pages never get wider than the screen. */
+/* The page's auto side margins stop the flex stretch, so give it the width explicitly
+   (else a wide tab strip or table makes the whole page wider than a phone). */
+.admin-page > * {
+  min-width: 0;
+  width: 100%;
+}
+.view-page > * {
+  min-width: 0;
+}
+.inline-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.inline-tabs::-webkit-scrollbar {
+  display: none;
+}
+@media (max-width: 900px) {
+  .inline-tabs,
+  .admin-nav-links {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    padding-right: 24px;
+  }
+  .admin-nav-links {
+    scrollbar-width: none;
+  }
+  /* Users: the name column stays put while the rest scrolls. */
+  .users-table th:first-child,
+  .users-table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--surface);
+  }
+}
+.audit-detail {
+  min-width: 180px;
+  max-width: 420px;
 }

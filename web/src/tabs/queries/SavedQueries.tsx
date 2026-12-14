@@ -18,7 +18,7 @@ interface Props {
 
 /** "My queries" from /saved-queries, grouped by their (custom) category. */
 export function SavedQueries({ saved, error, filter, running, onRun, onEdit, onDelete }: Props) {
-  const editGate = useSession().gate("analyst");
+  const { lock } = useSession();
   const { isOpen, toggle } = useCollapsed(COLLAPSE_KEY);
   const f = filter.trim().toLowerCase();
   const visible = saved.filter(
@@ -62,15 +62,14 @@ export function SavedQueries({ saved, error, filter, running, onRun, onEdit, onD
                   onRun={() => onRun({ query: q.query, title: q.name })}
                   actions={
                     <>
-                      <button type="button" className="icon-btn" aria-label={`Edit ${q.name}`} {...editGate} title={editGate.title ?? "Edit"} onClick={() => onEdit(q)}>
+                      <button type="button" className="icon-btn" aria-label={`Edit ${q.name}`} {...lock("analyst", "Edit")} onClick={() => onEdit(q)}>
                         ✎
                       </button>
                       <button
                         type="button"
                         className="icon-btn danger"
                         aria-label={`Delete ${q.name}`}
-                        disabled={editGate.disabled}
-                        title={editGate.title ?? "Delete"}
+                        {...lock("analyst", "Delete")}
                         onClick={() => onDelete(q)}
                       >
                         ×

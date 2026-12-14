@@ -799,6 +799,11 @@ async fn database_clear() {
     assert_eq!(d["warnings"].as_array().unwrap().len(), d["warning_codes"].as_array().unwrap().len());
     assert!(q["advice"]["sessions"].as_str().is_some());
     assert!(q["unknown_objects"].is_u64());
+    // Every domain is either collected (has users, groups or computers) or listed as not collected.
+    let (_, doms) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": "MATCH (d:Domain) RETURN count(d)"}))).await;
+    let (collected, uncollected) = (q["domains"].as_array().unwrap(), q["uncollected_domains"].as_array().unwrap());
+    assert_eq!(json!(collected.len() + uncollected.len()), doms["rows"][0][0], "{q}");
+    assert!(uncollected.iter().all(|u| !collected.iter().any(|c| c["objectid"] == u["objectid"])), "{q}");
     // Findings the data can't support: synth has sessions but no Conditional Access.
     let gaps = q["not_checked"].as_array().unwrap();
     let gap = |id: &str| gaps.iter().find(|g| g["source"] == id);
@@ -1048,8 +1053,10 @@ async fn collector_clients() {
     let id = v["collector"]["id"].as_str().unwrap().to_string();
     assert_eq!(v["collector"]["username"], "collector-corp-dc");
     assert_eq!(v["collector"]["status"], "never");
+    // The token goes into a file once (setup); the scheduled script only reads it.
     let script = v["commands"]["script"].as_str().unwrap();
-    assert!(script.contains(&token) && script.contains("http://ch.example.com/api/v1/upload"), "{script}");
+    assert!(!script.contains(&token) && script.contains("http://ch.example.com/api/v1/upload"), "{script}");
+    assert!(v["commands"]["setup"].as_str().unwrap().contains(&token), "{v}");
 
     // The collector's token is upload-only.
     let (s, _) = call(&app, get("/api/v1/stats", &token)).await;
@@ -2120,6 +2127,9 @@ async fn persona_fixes_api() {
     assert_eq!((v["tier0"].clone(), v["tier0_unmarked"].clone()), (json!(false), json!(true)));
     let (s, _) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": "MATCH (n:User) RETURN n LIMIT 1"}))).await;
     assert_eq!(s, StatusCode::OK);
+    // A BloodHound Legacy habit that matches nothing gets a hint.
+    let (_, v) = call(&app, json_req("POST", "/api/v1/query", Some(t), json!({"query": "MATCH (n) WHERE n.highvalue = true RETURN n"}))).await;
+    assert!(v["notices"][0].as_str().unwrap().contains("tier0"), "{v}");
     let (_, v) = call(&app, get("/api/v1/audit", t)).await;
     let entries = v["entries"].as_array().unwrap();
     let mark = entries.iter().find(|e| e["action"] == "POST /nodes/{id}/marks").expect("mark audited");
@@ -2129,6 +2139,15 @@ async fn persona_fixes_api() {
     let (_, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": true}))).await;
     let (_, v) = call(&app, get(&format!("/api/v1/nodes/{alice}"), t)).await;
     assert_eq!(v["tier0"], true, "back with the mark");
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{da}"), t)).await;
+    assert_eq!((v["tier0_builtin"].clone(), v["tier0_unmarked"].clone()), (json!(true), json!(false)), "{v}");
+    // Unmarking a derived Tier Zero group and marking it again restores the
+    // rule-based state: derived again, not an operator mark.
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{helpdesk}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{helpdesk}/marks"), Some(t), json!({"tier0": true}))).await;
+    let (_, h) = call(&app, get(&format!("/api/v1/nodes/{helpdesk}"), t)).await;
+    assert!(h["tier0"] == json!(true) && h["flags"].as_array().unwrap().contains(&json!("tier0_derived")) && h["tier0_unmarked"] == json!(false), "{h}");
     wait_findings(&app, t).await;
 
     // CAROL's DCSync comes from two groups: the fix acts on the groups, not on CAROL's own ACEs.
@@ -2152,6 +2171,13 @@ async fn persona_fixes_api() {
     assert_eq!(keys.len(), 2, "{f}");
     let (s, v) = call(&app, json_req("PUT", "/api/v1/findings/dcsync-non-tier0/acceptance", Some(t), json!({"reason": "sync account", "items": [keys[0]]}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    // The audit log says what was accepted and why.
+    let (_, a) = call(&app, get("/api/v1/audit", t)).await;
+    let e = a["entries"].as_array().unwrap().iter().find(|e| e["action"] == "PUT /findings/{id}/acceptance").expect("audited");
+    assert!(e["detail"].as_str().is_some_and(|d| d.starts_with("accepted item ") && d.contains("-[DCSync]->") && d.ends_with(" of dcsync-non-tier0; reason: sync account")), "{e}");
+    // The register names the item.
+    let (_, reg) = call(&app, get("/api/v1/findings/accepted", t)).await;
+    assert!(reg[0]["title"].is_string() && reg[0]["label"].as_str().is_some_and(|l| l.contains("-[DCSync]->")), "{reg}");
     let (_, f) = call(&app, get("/api/v1/findings/dcsync-non-tier0", t)).await;
     let accepted: Vec<bool> = f["items"].as_array().unwrap().iter().map(|i| !i["accepted"].is_null()).collect();
     assert_eq!(accepted.iter().filter(|a| **a).count(), 1, "{f}");
@@ -2166,6 +2192,21 @@ async fn persona_fixes_api() {
     assert_eq!(s, StatusCode::OK);
     let (_, list) = call(&app, get("/api/v1/findings", t)).await;
     assert!(row(&list)["accepted"].is_null());
+    // Fix commands say which item is accepted, so the script can skip it.
+    let edge = |k: &str| {
+        let p: Vec<&str> = k.split('|').collect();
+        json!({"src": p[0], "kind": p[1], "dst": p[2]})
+    };
+    let (_, v) = call(&app, json_req("POST", "/api/v1/remediation/commands", Some(t), json!({"edges": [edge(&keys[0]), edge(&keys[1])]}))).await;
+    assert_eq!(v["items"][0]["accepted"]["reason"], "sync account", "{v}");
+    assert!(v["items"][1].get("accepted").is_none(), "{v}");
+    // Revoking the finding without `item` also revokes the items accepted one by one.
+    let (s, v) = call(&app, json_req("DELETE", "/api/v1/findings/dcsync-non-tier0/acceptance", Some(t), json!({}))).await;
+    assert_eq!((s, v["revoked_items"].clone()), (StatusCode::OK, json!(1)), "{v}");
+    let (_, list) = call(&app, get("/api/v1/findings", t)).await;
+    assert_eq!(row(&list)["accepted_items"], 0);
+    let (s, _) = call(&app, json_req("DELETE", "/api/v1/findings/dcsync-non-tier0/acceptance", Some(t), json!({}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "nothing left to revoke");
 
     // The fix list lives on the server, per user.
     let (_, v) = call(&app, get("/api/v1/me/fixlist", t)).await;
@@ -2177,5 +2218,98 @@ async fn persona_fixes_api() {
     assert_eq!(v, list);
     let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), json!([1, 2]))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn demo_data_loads_into_an_empty_server_only() {
+    let data = std::env::temp_dir().join(format!("ch-server-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let (s, v) = call(&app, json_req("POST", "/api/v1/database/demo", Some(&t), json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let job = v["job_id"].as_str().unwrap().to_string();
+    for _ in 0..600 {
+        let (_, j) = call(&app, get(&format!("/api/v1/jobs/{job}"), &t)).await;
+        if j["state"] == "done" {
+            break;
+        }
+        assert_ne!(j["state"], "failed", "{j}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_, stats) = call(&app, get("/api/v1/stats", &t)).await;
+    assert!(stats["nodes"].as_u64().unwrap() > 2000, "{stats}");
+    // Never on top of real data.
+    let (s, _) = call(&app, json_req("POST", "/api/v1/database/demo", Some(&t), json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn update_check_is_off_by_default_and_follows_the_configured_repo() {
+    // A stand-in releases API: a fork with a stable release, a newer pre-release and a draft.
+    let fake = axum::Router::new().route(
+        "/api/v1/repos/me/fork/releases",
+        axum::routing::get(|| async {
+            axum::Json(json!([
+                {"tag_name": "v99.1.0", "draft": true, "prerelease": false, "html_url": "https://example.invalid/draft"},
+                {"tag_name": "v99.0.0-rc.1", "draft": false, "prerelease": true, "html_url": "https://example.invalid/rc"},
+                {"tag_name": "v98.0.0", "draft": false, "prerelease": false, "html_url": "https://example.invalid/v98", "published_at": "2026-12-01T00:00:00Z"},
+                {"tag_name": "v0.0.1", "draft": false, "prerelease": false, "html_url": "javascript:alert(1)"}
+            ]))
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(l, fake).await.unwrap() });
+
+    let data = std::env::temp_dir().join(format!("ch-server-upd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+
+    let (s, v) = call(&app, get("/api/v1/updates", &t)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["enabled"], false, "{v}");
+    let (s, _) = call(&app, json_req("POST", "/api/v1/updates/check", Some(&t), json!({}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "no request while off");
+
+    let (_, mut settings) = call(&app, get("/api/v1/settings", &t)).await;
+    assert_eq!(settings["settings"]["updates"]["repo"], "BenTheCyberOne/Copperhound");
+    settings["settings"]["updates"] = json!({"enabled": true, "repo": "me/../x", "api_url": "https://api.github.com", "prereleases": false});
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/settings", Some(&t), settings["settings"].clone())).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    settings["settings"]["updates"] = json!({"enabled": true, "repo": "me/fork", "api_url": format!("http://127.0.0.1:{port}/api/v1/"), "prereleases": false});
+    let (s, v) = call(&app, json_req("PUT", "/api/v1/settings", Some(&t), settings["settings"].clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["settings"]["updates"]["api_url"], format!("http://127.0.0.1:{port}/api/v1"));
+
+    let (s, v) = call(&app, json_req("POST", "/api/v1/updates/check", Some(&t), json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["latest"], "v98.0.0", "{v}");
+    assert_eq!(v["newer"], true);
+    assert_eq!(v["url"], "https://example.invalid/v98");
+    assert!(v["error"].is_null(), "{v}");
+
+    // Pre-releases on request.
+    settings["settings"]["updates"]["prereleases"] = json!(true);
+    call(&app, json_req("PUT", "/api/v1/settings", Some(&t), settings["settings"].clone())).await;
+    let (_, v) = call(&app, json_req("POST", "/api/v1/updates/check", Some(&t), json!({}))).await;
+    assert_eq!(v["latest"], "v99.0.0-rc.1", "{v}");
+
+    // A repo the API doesn't have: an error, and nothing stale from the old repo.
+    settings["settings"]["updates"]["repo"] = json!("me/missing");
+    call(&app, json_req("PUT", "/api/v1/settings", Some(&t), settings["settings"].clone())).await;
+    let (_, v) = call(&app, json_req("POST", "/api/v1/updates/check", Some(&t), json!({}))).await;
+    assert!(v["latest"].is_null() && v["error"].as_str().unwrap().contains("no repository me/missing"), "{v}");
     let _ = std::fs::remove_dir_all(&data);
 }

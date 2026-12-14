@@ -242,26 +242,23 @@ export function AlertsView() {
       {error && <p className="error">{error}</p>}
       {!alerts && !error && <p className="muted">Loading alerts…</p>}
       {alerts && alerts.length === 0 && (
-        <section className="card notice-card">
-          <h2>No alerts yet</h2>
-          <p>
-            An alert is raised after a data import when the posture gets worse: the grade drops, more principals can reach Tier Zero,
-            new findings appear, choke points change or a watched account gains a path to Tier Zero. Each alert shows what changed
-            and can be sent to email, Slack, Teams or a webhook.
-          </p>
-          {atLeast("admin") ? (
-            <p>
-              <a href={routeHref("admin", "notifications", { tab: "alerts" })}>Set up alert rules</a> to choose which changes raise an
-              alert and where they go.
-            </p>
-          ) : (
-            <p className="muted">
-              An administrator chooses which changes raise an alert and where they are sent (Admin → Notifications → Alert rules).
-              Alerts will be listed here once a rule fires; meanwhile <a href={routeHref("posture")}>Posture</a> shows how things
-              changed between imports.
-            </p>
-          )}
-        </section>
+        <EmptyState
+          title="No alerts yet"
+          action={
+            atLeast("admin") ? (
+              <a className="button-link" href={routeHref("admin", "notifications", { tab: "alerts" })}>
+                Set up alert rules
+              </a>
+            ) : (
+              <a className="button-link" href={routeHref("posture")}>
+                See Posture
+              </a>
+            )
+          }
+        >
+          An alert is raised after an import when the posture gets worse (grade, exposure, new findings, choke points or a watched
+          account).{atLeast("admin") ? "" : " An administrator chooses which changes raise one."}
+        </EmptyState>
       )}
       {alerts && alerts.length > 0 && (
         <div className="alert-list">

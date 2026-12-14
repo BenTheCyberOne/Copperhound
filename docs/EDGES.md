@@ -110,7 +110,7 @@ subject (`enrolleesuppliessubject`), no manager approval and no authentication
 EKU → the domain. A version 1 template takes application policies from the
 request on CAs without the November 2024 update (CVE-2024-49019, "EKUwu").
 Whether a CA is patched is not in the data, so the edge is drawn only with the
-ingest setting `esc15_unpatched_cas` (Admin → Server, CLI
+ingest setting `esc15_unpatched_cas` (Admin → Settings → Analysis, CLI
 `--esc15-unpatched-cas`); the `adcs-esc15` finding lists the templates either
 way. Version 1 templates that already allow authentication are `ADCSESC1`.
 

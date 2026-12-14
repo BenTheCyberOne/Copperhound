@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { openHelp } from "../help/events";
 import { routeHref } from "../hooks/useRoute";
+import { useApp } from "../state/AppContext";
 import { RoleBadge, useSession } from "../state/SessionContext";
 
-/** Header user button: name + role badge, opening Account / Sign out. */
+/** Header user button: name + role badge, opening Account, Preferences, Help and Sign out. */
 export function UserMenu({ onLogout }: { onLogout: () => void }) {
   const { username, role } = useSession();
+  const { openSettings } = useApp();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -35,6 +38,27 @@ export function UserMenu({ onLogout }: { onLogout: () => void }) {
           <a role="menuitem" href={routeHref("account")} onClick={() => setOpen(false)}>
             Account &amp; API tokens
           </a>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              openSettings("appearance");
+            }}
+            title="Your own display and canvas preferences (this browser only)"
+          >
+            Preferences
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              openHelp();
+            }}
+          >
+            Help &amp; docs
+          </button>
           <button
             type="button"
             role="menuitem"

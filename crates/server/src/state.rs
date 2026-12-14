@@ -157,6 +157,8 @@ pub struct AppState {
     pub sso: crate::sso::Sso,
     pub settings: Mutex<crate::watch::Settings>,
     pub watch_status: Mutex<crate::watch::WatchStatus>,
+    /// Result of the optional release check (`crate::updates`).
+    pub update_status: Mutex<crate::updates::UpdateStatus>,
     pub graph: RwLock<Option<Loaded>>,
     pub marks: Mutex<Marks>,
     /// Tier Zero flags as ingest set them, before operator marks (by object id).
@@ -326,6 +328,7 @@ impl AppState {
             sso,
             settings: Mutex::new(settings),
             watch_status: Mutex::new(Default::default()),
+            update_status: Mutex::new(Default::default()),
             graph: RwLock::new(None),
             marks: Mutex::new(marks),
             ingest_tier0: RwLock::new(AHashMap::new()),

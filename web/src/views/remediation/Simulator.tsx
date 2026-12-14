@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage } from "../../api/client";
-import type { SimulateResponse } from "../../api/types";
+import type { Node, SimulateResponse } from "../../api/types";
 import { CategoryChecklist } from "../../components/CategoryChecklist";
 import { ExposureBars } from "../../components/ExposureReport";
 import { KindBadge } from "../../components/KindBadge";
@@ -9,11 +9,43 @@ import { ZoneSelect } from "../../components/ZoneSelect";
 import { useApp } from "../../state/AppContext";
 import { useCatalog } from "../../state/CatalogContext";
 import { HandOffDialog } from "../../components/HandOffDialog";
-import { useFixList } from "../../state/FixListContext";
+import { useFixList, type FixEdge, type FixList } from "../../state/FixListContext";
 import { useZones } from "../../state/ZonesContext";
 import { pctText } from "../../util/format";
 
 const fmt = new Intl.NumberFormat();
+
+type Presence = "present" | "gone" | "unknown";
+const edgeKey = (e: FixEdge) => `${e.src.objectid}|${e.kind}|${e.dst.objectid}`;
+const listKey = (l: FixList) => JSON.stringify([l.zone, l.edges.map(edgeKey), l.kinds, l.nodes.map((n) => n.objectid)]);
+/** Most edges checked after a re-ingest (one request each). */
+const CHECK_MAX = 200;
+
+interface Check {
+  generation: number;
+  key: string;
+  edges: Map<string, Presence>;
+  nodes: Map<string, Presence>;
+  /** The objects as they are in the current graph (new ids). */
+  current: Map<string, Node>;
+}
+
+/** Does the edge still exist? Looked up from both ends; "unknown" when both lists were cut short. */
+async function edgePresence(src: Node | undefined, dst: Node | undefined, kind: string): Promise<Presence> {
+  if (!src || !dst) return "gone";
+  const out = await api.nodeEdges(src.id, "out", kind);
+  if (out.edges.some((e) => e.src === src.id && e.dst === dst.id && e.kind === kind)) return "present";
+  if (!out.truncated) return "gone";
+  const inn = await api.nodeEdges(dst.id, "in", kind);
+  if (inn.edges.some((e) => e.src === src.id && e.dst === dst.id && e.kind === kind)) return "present";
+  return inn.truncated ? "unknown" : "gone";
+}
+
+const PRESENCE_TAG: Record<Presence, { label: string; cls: string; title: string }> = {
+  present: { label: "still present", cls: "", title: "Still in the current graph" },
+  gone: { label: "gone", cls: "ok", title: "Not in the current graph any more: fixed, or no longer collected" },
+  unknown: { label: "not checked", cls: "off", title: "Too many edges to look this one up" },
+};
 
 function ResultCards({ r }: { r: SimulateResponse }) {
   return (
@@ -37,6 +69,15 @@ function ResultCards({ r }: { r: SimulateResponse }) {
   );
 }
 
+function PresenceTag({ p }: { p: Presence }) {
+  const t = PRESENCE_TAG[p];
+  return (
+    <span className={`tag small-tag ${t.cls}`} title={t.title}>
+      {t.label}
+    </span>
+  );
+}
+
 export function Simulator() {
   const fix = useFixList();
   const { edgeKinds } = useCatalog();
@@ -46,7 +87,71 @@ export function Simulator() {
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [handOff, setHandOff] = useState(false);
+  /** The list the shown result was simulated for. */
+  const [resultFor, setResultFor] = useState<string | null>(null);
+  /** The list before "Clear fix list", for Undo. */
+  const [cleared, setCleared] = useState<FixList | null>(null);
+  const [check, setCheck] = useState<Check | null>(null);
+  const { generation } = useCatalog();
   const { list } = fix;
+  const key = listKey(list);
+  const stale = result !== null && resultFor !== key;
+
+  // After a re-ingest (the list was made on an older graph), look up every item in the new one.
+  const reingested = generation !== null && list.generation !== null && list.generation !== generation;
+  useEffect(() => {
+    if (!reingested || generation === null) return;
+    if (check && check.generation === generation && check.key === key) return;
+    let live = true;
+    void (async () => {
+      const oids = [...new Set([...list.edges.flatMap((e) => [e.src.objectid, e.dst.objectid]), ...list.nodes.map((n) => n.objectid)])];
+      const found = await api.resolve(oids);
+      const current = new Map(found.map((n) => [n.objectid.toUpperCase(), n]));
+      const get = (n: Node) => current.get(n.objectid.toUpperCase());
+      const edges = new Map<string, Presence>();
+      for (const [i, e] of list.edges.entries()) {
+        edges.set(edgeKey(e), i < CHECK_MAX ? await edgePresence(get(e.src), get(e.dst), e.kind) : "unknown");
+        if (!live) return;
+      }
+      const nodes = new Map<string, Presence>(list.nodes.map((n) => [n.objectid, get(n) ? "present" : "gone"]));
+      if (live) setCheck({ generation, key, edges, nodes, current });
+    })().catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // `check` is read only to skip work already done.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reingested, generation, key]);
+  const shownCheck = check && check.generation === generation && check.key === key ? check : null;
+  const goneCount = shownCheck ? [...shownCheck.edges.values(), ...shownCheck.nodes.values()].filter((p) => p === "gone").length : 0;
+
+  const clearList = () => {
+    setCleared(list);
+    setResult(null);
+    setResultFor(null);
+    fix.clear();
+  };
+  const undoClear = () => {
+    if (cleared) fix.replace(cleared);
+    setCleared(null);
+  };
+  // Undo is offered until the list changes again.
+  useEffect(() => {
+    if (cleared && fix.size > 0) setCleared(null);
+  }, [cleared, fix.size]);
+
+  /** Drops the items the new graph no longer has; the rest get the new graph's ids. */
+  const removeResolved = () => {
+    if (!shownCheck || generation === null) return;
+    const now = (n: Node) => shownCheck.current.get(n.objectid.toUpperCase()) ?? n;
+    fix.replace({
+      ...list,
+      edges: list.edges.filter((e) => shownCheck.edges.get(edgeKey(e)) !== "gone").map((e) => ({ ...e, src: now(e.src), dst: now(e.dst) })),
+      nodes: list.nodes.filter((n) => shownCheck.nodes.get(n.objectid) !== "gone").map(now),
+      generation,
+    });
+    notify(`Removed ${goneCount} resolved item${goneCount === 1 ? "" : "s"} from the fix list.`);
+  };
 
   const kindItems = useMemo(
     () => edgeKinds.filter((k) => k.traversable).map((k) => ({ name: k.name, category: k.category, count: k.count })),
@@ -59,7 +164,9 @@ export function Simulator() {
     try {
       const { request, missing } = await track(fix.prepare());
       if (missing > 0) notify(`${missing} fix-list item${missing === 1 ? " is" : "s are"} no longer in the graph and were dropped.`, "warn");
-      setResult(await track(api.simulate(request)));
+      const r = await track(api.simulate(request));
+      setResult(r);
+      setResultFor(listKey(fix.list));
     } catch (e) {
       setResult(null);
       setError(errorMessage(e));
@@ -77,11 +184,42 @@ export function Simulator() {
           <button type="button" className="small" onClick={() => setHandOff(true)} disabled={list.edges.length === 0} title="Commands and tickets for the edges in the fix list">
             Fix commands & tickets…
           </button>
-          <button type="button" className="small" onClick={fix.clear} disabled={fix.size === 0}>
+          <button type="button" className="small" onClick={clearList} disabled={fix.size === 0}>
             Clear fix list
           </button>
         </div>
       </div>
+      {cleared && (
+        <p className="notice row gap" role="status">
+          <span>Fix list cleared.</span>
+          <button type="button" className="small" onClick={undoClear}>
+            Undo
+          </button>
+        </p>
+      )}
+      {reingested && (list.edges.length > 0 || list.nodes.length > 0) && (
+        <p className="notice row gap wrap" role="status">
+          <span>
+            The graph was rebuilt since these items were added.{" "}
+            {shownCheck ? (
+              goneCount > 0 ? (
+                <>
+                  <strong>{goneCount}</strong> {goneCount === 1 ? "is" : "are"} gone from the current graph.
+                </>
+              ) : (
+                "Every item is still present."
+              )
+            ) : (
+              "Checking each item against the current graph…"
+            )}
+          </span>
+          {goneCount > 0 && (
+            <button type="button" className="small" onClick={removeResolved}>
+              Remove resolved
+            </button>
+          )}
+        </p>
+      )}
       <div className="form-grid">
         <label htmlFor="sim-zone">Protect zone</label>
         <ZoneSelect id="sim-zone" value={list.zone} onChange={fix.setZone} />
@@ -103,7 +241,8 @@ export function Simulator() {
                 <span className="edge-kind">{e.kind} →</span>
                 <KindBadge kind={e.dst.kind} dotOnly /> <span className="ellipsis">{e.dst.name}</span>
               </span>
-              <button type="button" className="icon-btn danger" aria-label={`Remove ${e.kind} edge from the fix list`} onClick={() => fix.removeEdge(e)}>
+              {shownCheck?.edges.has(edgeKey(e)) && <PresenceTag p={shownCheck.edges.get(edgeKey(e))!} />}
+              <button type="button" className="icon-btn" aria-label={`Remove ${e.kind} edge from the fix list`} onClick={() => fix.removeEdge(e)}>
                 ×
               </button>
             </li>
@@ -123,7 +262,8 @@ export function Simulator() {
               <span className="fix-edge">
                 <KindBadge kind={n.kind} /> <span className="ellipsis">{n.name}</span>
               </span>
-              <button type="button" className="icon-btn danger" aria-label={`Keep ${n.name}`} onClick={() => fix.removeNode(n)}>
+              {shownCheck?.nodes.has(n.objectid) && <PresenceTag p={shownCheck.nodes.get(n.objectid)!} />}
+              <button type="button" className="icon-btn" aria-label={`Keep ${n.name}`} onClick={() => fix.removeNode(n)}>
                 ×
               </button>
             </li>
@@ -157,7 +297,12 @@ export function Simulator() {
         </p>
       )}
       {result && (
-        <div className="sim-result" aria-live="polite">
+        <div className={`sim-result ${stale ? "stale" : ""}`} aria-live="polite">
+          {stale && (
+            <p className="notice small-text">
+              <span>This result is for a previous fix list. Run the simulation again for the current one.</span>
+            </p>
+          )}
           <ResultCards r={result} />
           <h3>Exposure by kind — before → after</h3>
           <ExposureBars rows={result.before.exposure} after={result.after.exposure} label="Exposure by kind before and after the simulated fixes" />

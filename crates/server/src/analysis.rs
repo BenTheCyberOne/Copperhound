@@ -377,7 +377,11 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
             Items::Edges(es) => {
                 let page = es.iter().skip(offset).take(limit).map(|&(s, d, k)| {
                     let key = ch_analysis::edge_key(g, (s, d, k));
-                    json!({"src": node_json(g, s), "dst": node_json(g, d), "kind": g.edge_kind_name(k), "key": key, "accepted": accepted_item(&key)})
+                    let mut item = json!({"src": node_json(g, s), "dst": node_json(g, d), "kind": g.edge_kind_name(k), "key": key, "accepted": accepted_item(&key)});
+                    if let Some(c) = ch_model::fix_caution(g.edge_kind_name(k), g.name(s)) {
+                        item["caution"] = json!(c);
+                    }
+                    item
                 });
                 let drawn: Vec<_> = es.iter().take(500).copied().collect();
                 let mut ns: Vec<u32> = drawn.iter().flat_map(|e| [e.0, e.1]).collect();
@@ -791,12 +795,37 @@ pub async fn zone_members_api(State(st): St, Extension(who): Extension<Principal
     .await
 }
 
+/// Choke points whose `cut` (principals that lose every path when only that
+/// edge goes) is measured: one exposure analysis each.
+const CHOKE_CUT_MAX: usize = 50;
+
 pub async fn zone_exposure(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Query(q): Query<PageQ>) -> Result<Json<Value>, ApiError> {
     let top = q.top.unwrap_or(25).min(1000);
     with_zone(st, who, id, move |g, m| {
         let t = Instant::now();
         let rep = exposure_with(g, m, &Removal::default(), top);
-        Ok(Json(crate::api::tier0_json(g, &rep, top, t.elapsed().as_secs_f64() * 1e3)))
+        // Flow counts shortest paths through an edge; most of those principals
+        // have other routes. `cut` is what removing the edge alone changes:
+        // the principals that lose every path into the zone.
+        use rayon::prelude::*;
+        let cuts: Vec<u64> = rep
+            .choke_points
+            .par_iter()
+            .take(top.min(CHOKE_CUT_MAX))
+            .map(|c| {
+                let mut r = Removal::default();
+                r.edges.insert((c.src, c.dst, c.kind));
+                rep.exposed_principals.saturating_sub(exposure_with(g, m, &r, 0).exposed_principals)
+            })
+            .collect();
+        let mut out = crate::api::tier0_json(g, &rep, top, 0.0);
+        if let Some(cps) = out["choke_points"].as_array_mut() {
+            for (cp, cut) in cps.iter_mut().zip(cuts) {
+                cp["cut"] = json!(cut);
+            }
+        }
+        out["elapsed_ms"] = json!(t.elapsed().as_secs_f64() * 1e3);
+        Ok(Json(out))
     })
     .await
 }
@@ -947,6 +976,30 @@ fn plan_edges_json(g: &Graph, edges: &[ch_analysis::EdgeKey]) -> Value {
     edges.iter().take(50).map(|&(a, b, k)| json!({"src": node_json(g, a), "dst": node_json(g, b), "kind": g.edge_kind_name(k)})).collect()
 }
 
+fn levers_json(levers: &[ch_analysis::simulate::Lever]) -> Value {
+    levers
+        .iter()
+        .map(|l| {
+            json!({
+                "kind": l.kind, "edges": l.edges, "principals_cut": l.principals_cut, "percent": l.percent,
+                "action": ch_analysis::report::lever_action(&l.kind),
+            })
+        })
+        .collect()
+}
+
+/// `GET /zones/{id}/levers`: the kinds of access whose removal everywhere
+/// cuts the most exposure into the zone (the remediation plan's `levers`,
+/// without the plan).
+pub async fn zone_levers(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    with_zone(st, who, id, move |g, members| {
+        let t = Instant::now();
+        let levers = ch_analysis::simulate::kind_levers(g, members, 5);
+        Ok(Json(json!({"levers": levers_json(&levers), "elapsed_ms": t.elapsed().as_secs_f64() * 1e3})))
+    })
+    .await
+}
+
 pub async fn plan_api(State(st): St, Extension(who): Extension<Principal>, Json(r): Json<PlanReq>) -> Result<Json<Value>, ApiError> {
     if r.weighted {
         return plan_weighted_api(st, who, r).await;
@@ -960,10 +1013,7 @@ pub async fn plan_api(State(st): St, Extension(who): Extension<Principal>, Json(
         Ok(Json(json!({
             "baseline": p.baseline,
             "truncated": p.truncated,
-            "levers": levers.iter().map(|l| json!({
-                "kind": l.kind, "edges": l.edges, "principals_cut": l.principals_cut, "percent": l.percent,
-                "action": ch_analysis::report::lever_action(&l.kind),
-            })).collect::<Vec<_>>(),
+            "levers": levers_json(&levers),
             "steps": p.steps.iter().map(|s| json!({
                 "node": node_json(g, s.node),
                 "edges": plan_edges_json(g, &s.edges),

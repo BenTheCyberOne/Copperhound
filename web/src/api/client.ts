@@ -3,7 +3,10 @@
 // during development (VITE_MOCK=1) without shipping it in the production bundle.
 
 import type {
+  AcceptedEntry,
+  UpdateStatus,
   Alert,
+  PlanLever,
   HistoryGraphs,
   QueryCompare,
   NetworkConfig,
@@ -133,6 +136,8 @@ export interface ApiRequest {
   query?: QueryParams;
   body?: unknown;
   token: string | null;
+  /** Stops waiting for the answer (the server may still finish the work). */
+  signal?: AbortSignal;
 }
 
 export interface ApiResponse {
@@ -268,7 +273,7 @@ function parseJson(text: string): unknown {
 }
 
 const httpBackend: Backend = {
-  async request({ method, path, query, body, token: tok }) {
+  async request({ method, path, query, body, token: tok, signal }) {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (tok) headers.Authorization = `Bearer ${tok}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -276,6 +281,7 @@ const httpBackend: Backend = {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
     return { status: res.status, body: parseJson(await res.text()) };
   },
@@ -340,13 +346,14 @@ function unwrap<T>(res: ApiResponse, path: string): T {
   );
 }
 
-async function call<T>(method: Method, path: string, opts: { query?: QueryParams; body?: unknown } = {}): Promise<T> {
+async function call<T>(method: Method, path: string, opts: { query?: QueryParams; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const backend = await backendPromise;
   let res: ApiResponse;
   try {
-    res = await backend.request({ method, path, query: opts.query, body: opts.body, token });
+    res = await backend.request({ method, path, query: opts.query, body: opts.body, token, signal: opts.signal });
   } catch (e) {
     if (e instanceof ApiError) throw e;
+    if (opts.signal?.aborted) throw new ApiError(0, "Cancelled", null, "cancelled");
     throw new ApiError(0, "Cannot reach the CopperHound server");
   }
   return unwrap<T>(res, path);
@@ -409,6 +416,8 @@ export const api = {
     call<{ entries: AuditEntry[] }>("GET", "/audit", { query: { limit: q.limit, user: q.user, action: q.action } }),
   serverSettings: () => call<SettingsResponse>("GET", "/settings"),
   saveServerSettings: (s: ServerSettings) => call<SettingsResponse>("PUT", "/settings", { body: s }),
+  updates: () => call<UpdateStatus>("GET", "/updates"),
+  checkUpdates: () => call<UpdateStatus>("POST", "/updates/check"),
   mfaStatus: () => call<{ enabled: boolean; pending: boolean; recovery_codes_left: number }>("GET", "/me/mfa"),
   mfaSetup: () => call<{ secret: string; uri: string; qr_svg: string }>("POST", "/me/mfa/setup", { body: {} }),
   mfaEnable: (code: string) => call<{ enabled: true; recovery_codes: string[] }>("POST", "/me/mfa/enable", { body: { code } }),
@@ -544,7 +553,7 @@ export const api = {
   setMarks: (id: NodeId, marks: MarksRequest) =>
     call<Node>("POST", `/nodes/${id}/marks`, { body: marks }),
 
-  path: (req: PathRequest) => call<GraphResult>("POST", "/path", { body: req }),
+  path: (req: PathRequest, signal?: AbortSignal) => call<GraphResult>("POST", "/path", { body: req, signal }),
 
   tier0: (top = 25) => call<Tier0Report>("GET", "/tier0", { query: { top } }),
 
@@ -583,6 +592,8 @@ export const api = {
 
   ingest: () => call<IngestResponse>("POST", "/ingest"),
   clearDatabase: (r: ClearRequest) => call<ClearResponse>("POST", "/database/clear", { body: r }),
+  /** Made-up demo data into an empty server (admin), then an ingest. */
+  loadDemo: () => call<{ job_id: string; folder: string }>("POST", "/database/demo"),
   collectors: () => call<CollectorInfo[]>("GET", "/collectors"),
   quality: () => call<QualityResponse>("GET", "/quality"),
   kindStyles: () => call<Record<string, KindStyle>>("GET", "/kind-styles"),
@@ -632,6 +643,9 @@ export const api = {
   reviewZone: (id: string, objectids: string[], status: ReviewStatus, note = "") =>
     call<{ updated: number }>("POST", `/zones/${encodeURIComponent(id)}/review`, { body: { objectids, status, note } }),
   zoneExposure: (id: string, top = 25) => call<Tier0Report>("GET", `/zones/${encodeURIComponent(id)}/exposure`, { query: { top } }),
+  zoneLevers: (id: string) => call<{ levers: PlanLever[]; elapsed_ms: number }>("GET", `/zones/${encodeURIComponent(id)}/levers`),
+  /** Every acceptance, whole findings and single items, expired ones included. */
+  acceptedRisks: () => call<AcceptedEntry[]>("GET", "/findings/accepted"),
 
   findings: (env?: string) => call<FindingsResponse>("GET", "/findings", { query: { env: env || undefined } }),
   environments: () => call<Environment[]>("GET", "/environments"),

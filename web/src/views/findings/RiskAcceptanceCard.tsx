@@ -10,7 +10,7 @@ import { useSession } from "../../state/SessionContext";
 /** Reason and expiry fields with the accept button; `items` accepts only those item keys. */
 function AcceptForm({ id, items, compact, onDone }: { id: string; items?: string[]; compact?: boolean; onDone: () => void }) {
   const { notify, track } = useApp();
-  const gate = useSession().gate("analyst");
+  const { lock } = useSession();
   const [reason, setReason] = useState("");
   const [days, setDays] = useState("90");
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +49,7 @@ function AcceptForm({ id, items, compact, onDone }: { id: string; items?: string
         <input type="number" min={1} max={3650} value={days} onChange={(e) => setDays(e.target.value)} />
       </label>
       <div className="row gap">
-        <button type="button" className={compact ? "primary" : ""} onClick={() => void accept()} disabled={gate.disabled || busy || !reason.trim()} title={gate.title}>
+        <button type="button" className={compact ? "primary" : ""} onClick={() => void accept()} {...lock("analyst")} disabled={busy || !reason.trim()}>
           {busy ? "Accepting…" : items ? `Accept ${items.length} item${items.length === 1 ? "" : "s"}` : "Accept risk"}
         </button>
       </div>
@@ -86,7 +86,7 @@ export function AcceptItemsDialog({ id, items, labels, onClose, onDone }: { id: 
 
 export function RiskAcceptanceCard({ id, accepted, onChange }: { id: string; accepted: RiskAcceptance | null | undefined; onChange: () => void }) {
   const { notify, track } = useApp();
-  const gate = useSession().gate("analyst");
+  const { lock } = useSession();
   const [error, setError] = useState<string | null>(null);
 
   const revoke = async () => {
@@ -115,7 +115,7 @@ export function RiskAcceptanceCard({ id, accepted, onChange }: { id: string; acc
           <blockquote className="risk-reason">{accepted.reason}</blockquote>
           <p className="muted small-text">Accepted findings are left out of severity counts, new-finding alerts and the report's open findings.</p>
           <div className="row gap">
-            <button type="button" onClick={() => void revoke()} {...gate}>
+            <button type="button" onClick={() => void revoke()} {...lock("analyst")}>
               Revoke acceptance
             </button>
           </div>

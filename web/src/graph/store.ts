@@ -70,6 +70,18 @@ export function seeded(key: string, salt = 0): number {
   return (h >>> 0) / 4294967296;
 }
 
+/** A saved canvas state for Back / Forward. */
+interface Snapshot {
+  nodes: { key: string; attrs: NodeAttrs }[];
+  edges: { key: string; source: string; target: string; attrs: EdgeAttrs }[];
+  highlight: { nodes: string[]; edges: string[] };
+  path: CanvasPath | null;
+  generation: number | null;
+}
+
+/** Canvas states kept for Back. */
+const HISTORY_MAX = 30;
+
 export class GraphStore {
   readonly graph: CanvasGraph = new MultiDirectedGraph<NodeAttrs, EdgeAttrs>();
   /** Edges/nodes of the most recent path result, drawn highlighted. */
@@ -87,6 +99,66 @@ export class GraphStore {
   private fitListeners = new Set<(opts: FitOptions) => void>();
   private layoutListeners = new Set<Listener>();
   private focusListeners = new Set<(key: string) => void>();
+  private past: Snapshot[] = [];
+  private future: Snapshot[] = [];
+
+  private snapshot(): Snapshot {
+    const g = this.graph;
+    return {
+      nodes: g.mapNodes((key, attrs) => ({ key, attrs: { ...attrs } })),
+      edges: g.mapEdges((key, attrs, source, target) => ({ key, source, target, attrs: { ...attrs } })),
+      highlight: { nodes: [...this.highlight.nodes], edges: [...this.highlight.edges] },
+      path: this.path,
+      generation: this.generation,
+    };
+  }
+
+  private restore(s: Snapshot): void {
+    const g = this.graph;
+    g.clear();
+    for (const n of s.nodes) g.addNode(n.key, { ...n.attrs });
+    for (const e of s.edges) g.addDirectedEdgeWithKey(e.key, e.source, e.target, { ...e.attrs });
+    this.highlight = { nodes: new Set(s.highlight.nodes), edges: new Set(s.highlight.edges) };
+    this.path = s.path;
+    this.generation = s.generation;
+    this.capDropped = 0;
+  }
+
+  /**
+   * Saves the current canvas before a change (result, path, expansion, clear) so
+   * Back can return to it. An empty canvas is kept only as the very first state.
+   */
+  private checkpoint(): void {
+    if (this.graph.order === 0 && this.past.length > 0) return;
+    this.past.push(this.snapshot());
+    if (this.past.length > HISTORY_MAX) this.past.shift();
+    this.future = [];
+  }
+
+  canBack = (): boolean => this.past.length > 0;
+  canForward = (): boolean => this.future.length > 0;
+
+  /** Returns to the canvas before the last change. */
+  back(): boolean {
+    const s = this.past.pop();
+    if (!s) return false;
+    this.future.push(this.snapshot());
+    this.restore(s);
+    this.emit();
+    this.requestFit();
+    return true;
+  }
+
+  /** Re-applies a change undone with {@link back}. */
+  forward(): boolean {
+    const s = this.future.pop();
+    if (!s) return false;
+    this.past.push(this.snapshot());
+    this.restore(s);
+    this.emit();
+    this.requestFit();
+    return true;
+  }
 
   subscribe = (l: Listener): (() => void) => {
     this.listeners.add(l);
@@ -132,6 +204,9 @@ export class GraphStore {
 
   merge(result: Pick<GraphResult, "nodes" | "edges">, replace: boolean): MergeOutcome {
     const g = this.graph;
+    const changes =
+      replace || result.nodes.some((n) => !g.hasNode(nodeKey(n.id))) || result.edges.some((e) => !g.hasEdge(edgeKey(e)));
+    if (changes) this.checkpoint();
     if (replace) {
       g.clear();
       this.highlight = { nodes: new Set(), edges: new Set() };
@@ -228,6 +303,7 @@ export class GraphStore {
   removeNode(id: NodeId): void {
     const k = nodeKey(id);
     if (!this.graph.hasNode(k)) return;
+    this.checkpoint();
     this.graph.dropNode(k);
     this.highlight.nodes.delete(k);
     if (this.path?.nodes.some((n) => n.id === id)) this.path = null;
@@ -242,6 +318,7 @@ export class GraphStore {
   }
 
   clear(): void {
+    if (this.graph.order > 0) this.checkpoint();
     this.graph.clear();
     this.highlight = { nodes: new Set(), edges: new Set() };
     this.path = null;

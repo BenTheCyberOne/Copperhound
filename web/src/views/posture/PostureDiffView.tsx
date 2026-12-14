@@ -1,12 +1,34 @@
 import { api } from "../../api/client";
+import type { Snapshot } from "../../api/types";
 import { EmptyState, StatusView } from "../../components/StatusView";
 import { useAnalysis } from "../../hooks/useAnalysis";
 import { routeHref } from "../../hooks/useRoute";
 import { DataDropsNotice } from "./DataDropsNotice";
 import { SEVERITY_RANK, SeverityBadge } from "../findings/findingParts";
 
+const fmt = new Intl.NumberFormat();
+const net = (a: number, b: number) => (b - a === 0 ? "no net change" : `${b > a ? "+" : "−"}${fmt.format(Math.abs(b - a))} net`);
+
+/**
+ * Object and relationship counts of the two snapshots. Only net counts are recorded per
+ * snapshot; which relationships came and went needs a query compare on kept past graphs.
+ */
+function GraphChanges({ a, b }: { a: Snapshot; b: Snapshot }) {
+  return (
+    <p className="small-text graph-changes">
+      <strong>Graph changes:</strong> {fmt.format(a.nodes)} → {fmt.format(b.nodes)} objects ({net(a.nodes, b.nodes)}), {fmt.format(a.edges)} →{" "}
+      {fmt.format(b.edges)} relationships ({net(a.edges, b.edges)}).{" "}
+      <span className="muted">
+        To see which ones: Explore → Queries, run a query on the earlier snapshot, then Compare with now.
+      </span>
+    </p>
+  );
+}
+
 /** Findings that changed between two snapshots; added items in red, resolved in green. */
-export function PostureDiffView({ from, to }: { from: string; to: string }) {
+export function PostureDiffView({ from, to, snapshots }: { from: string; to: string; snapshots?: Snapshot[] }) {
+  const a = snapshots?.find((s) => s.snapshot_id === from);
+  const b = snapshots?.find((s) => s.snapshot_id === to);
   const state = useAnalysis(() => api.postureDiff(from, to), `${from}|${to}`);
   const findings = [...(state.data?.findings ?? [])].sort(
     (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || b.added - a.added,
@@ -29,6 +51,7 @@ export function PostureDiffView({ from, to }: { from: string; to: string }) {
           </span>
         )}
       </div>
+      {a && b && <GraphChanges a={a} b={b} />}
       <StatusView state={state} what="the comparison" />
       {state.data?.data_drops && <DataDropsNotice drops={state.data.data_drops} what="between these snapshots" />}
       {state.data && findings.length === 0 && <EmptyState title="No finding changed between these snapshots" />}

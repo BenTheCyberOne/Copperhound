@@ -1,43 +1,97 @@
 # CopperHound user guide
 
-A tour of the web UI, from loading data to handing fixes to the people who make them.
-For the REST API see [API.md](API.md); for the query language see [CHQL.md](CHQL.md).
+CopperHound shows how someone who takes over any account could work their way up to
+**Tier Zero**: Domain Admins, domain controllers, Global Administrators and everything else
+that controls your whole environment. Then it tells you what to fix first.
+
+This guide is also in the app: press **?** (or **Help** in the top bar). For the REST API see
+[API.md](API.md); for the query language see [CHQL.md](CHQL.md).
 
 All screenshots use **fabricated data**: "Hollowbrook" (`HOLLOWBROOK.LOCAL`, tenant
 `hollowbrook.example`) is a made-up company produced by
-[`scripts/demo_data.py`](../scripts/demo_data.py). To load it yourself, see
-[Try it with demo data](#try-it-with-demo-data).
+[`scripts/demo_data.py`](../scripts/demo_data.py).
 
-- [Install and sign in](#install-and-sign-in)
+- [Your first 15 minutes](#your-first-15-minutes)
+- [Where things are](#where-things-are)
+- [Coming from BloodHound](#coming-from-bloodhound)
 - [Try it with demo data](#try-it-with-demo-data)
 - [Load your own data](#load-your-own-data)
 - [Explore: paths and the graph](#explore-paths-and-the-graph)
 - [Queries (CHQL)](#queries-chql)
-- [Object filter](#object-filter)
+- [Property search](#property-search)
 - [Findings](#findings)
 - [Identities](#identities)
 - [Detection](#detection)
 - [Remediation: simulate and plan](#remediation-simulate-and-plan)
-- [Zones](#zones)
+- [Tier Zero and zones](#tier-zero-and-zones)
 - [Posture and alerts](#posture-and-alerts)
 - [Reports](#reports)
 - [Ask an AI assistant](#ask-an-ai-assistant)
 - [Administration](#administration)
 - [Roles](#roles)
 
-## Install and sign in
+## Your first 15 minutes
 
-```sh
-docker compose up -d --build
-docker compose logs copperhound | grep "Initial admin password"
-```
+No data yet? An admin can press **Load demo data** on the start page, or see
+[Load your own data](#load-your-own-data). Then:
 
-Open <http://127.0.0.1:8090> and sign in as `admin` with that password (or set
-`COPPERHOUND_ADMIN_PASSWORD` before the first start). Change it under **Account**, and turn
-on **two-factor sign-in** there too. For HTTPS, single sign-on and other deployment options
-see [DEPLOYMENT.md](DEPLOYMENT.md).
+1. **Read the headline** at the top of **Findings**. *Exposure* is how many accounts and
+   computers have some path to Tier Zero. The grade sums up exposure and the worst
+   findings. The hygiene score (out of 100, higher is better) only counts open findings.
+2. **Open the top finding.** It says what's wrong, who it affects, how an attacker uses
+   it and how to fix it, with a PowerShell command per item.
+3. **Check what counts as Tier Zero** (**Tier Zero** in the left bar). Every member says
+   why it's there. Something missing or wrong? Mark or unmark it there.
+4. **Follow one path.** In **Explore → Path**, pick an account and *Any Tier Zero object*.
+   Click the ⓘ on each step to see what it means and how to remove it.
+5. **Plan the fixes.** **Remediation** picks the fixes that cut the most paths, one at a
+   time, and hands them off as a script or tickets.
+6. **Share it.** **Reports → Executive summary** is a page or two for the people who decide.
+
+A checklist at the top of Findings ticks these off as you go. Dotted words explain
+themselves when you click them, and **Help → Glossary** has them all.
+
+## Where things are
+
+| You want to… | Go to |
+|---|---|
+| See what's wrong, worst first | **Findings** |
+| Draw a path from one object to another, or to Tier Zero | **Explore → Path** |
+| Run a Cypher-style query, or a prebuilt one | **Explore → Queries** |
+| See how exposed Tier Zero is, and the choke points | **Explore → To Tier Zero**, or **Tier Zero** |
+| Find objects by their properties, without a query | **Property search** |
+| See the riskiest accounts | **Identities** |
+| Find the paths your SOC would not notice | **Detection** |
+| Decide what to fix, try it out, hand it off | **Remediation** |
+| Follow progress over time | **Posture** |
+| Upload data, see what the collection is missing | **Data** |
+| PDF, HTML or Markdown reports | **Reports** |
+| Users, SSO, collectors, notifications, audit log, settings | **Admin** |
+| Your own theme and canvas options, API tokens, help | your name, top right |
+
+**/** or **Ctrl+K** jumps to the search box, **?** opens Help, **Esc** closes things.
+
+## Coming from BloodHound
+
+Most of it will feel familiar. The differences worth knowing:
+
+| BloodHound | CopperHound |
+|---|---|
+| Pathfinding | **Explore → Path**, with *Least effort* and *Stealthiest* besides fewest hops |
+| Cypher search | **Explore → Queries**. CHQL is a Cypher dialect; most BloodHound CE queries run as they are |
+| High value, `highvalue` | Tier Zero, `n.tier0`. Mark or unmark it from a node's right-click menu |
+| Mark as owned | Right-click → **Mark owned** |
+| Attack path findings | **Findings**, each with its *exposure impact*: how many lose their path if you fix it |
+| Privilege zones | **Tier Zero** (left bar): Tier Zero and your own zones |
+| Edge help | The ⓘ next to an edge; derived edges also show how they were derived |
+| File ingest | **Data**, which also takes LDIF, ldapdomaindump and AD Explorer snapshots |
 
 ## Try it with demo data
+
+On an empty server, admins see **Load demo data** on the start page. It loads a made-up
+domain of 2,000 users and 400 computers. Delete it under **Data** before loading your own.
+
+For a richer story, generate "Hollowbrook", the company in the screenshots:
 
 ```sh
 python scripts/demo_data.py demo/             # SharpHound + AzureHound JSON, current state
@@ -67,8 +121,8 @@ time) to see posture history and change alerts at work.
 - Logon data for sessions, when SharpHound cannot collect them: the output of
   `scripts/Export-CopperHoundLogons.ps1` (Security event 4624) or a Defender XDR
   `DeviceLogonEvents` export (CSV or JSON). Click a `HasSession` edge to see when
-  the session was last seen and by which source. **Admin → Server → Session max
-  age** drops sessions not seen recently.
+  the session was last seen and by which source. **Admin → Settings → Analysis →
+  Session max age** drops sessions not seen recently.
 - Group Policy content: the output of `scripts/Export-CopperHoundSysvol.ps1`, which
   any domain user can run. It adds local admin and remote access rights that GPOs
   grant, and finds GPOs that store passwords. SharpHound collects the local groups
@@ -85,7 +139,7 @@ time) to see posture history and change alerts at work.
   loaded data, grouped by what they need and where to get it; the Findings page
   links to it.
 
-Other ways in: the watch folder (**Admin → Server**), the built-in LDAP collector and
+Other ways in: the watch folder (**Admin → Settings**), the built-in LDAP collector and
 collector clients (**Admin → Collectors**), and the BloodHound-compatible upload API, which
 lets existing SharpHound / AzureHound upload jobs point at CopperHound.
 
@@ -107,7 +161,7 @@ outgoing NTLM is allowed** (the Windows default) on the target.
 
 ## Explore: paths and the graph
 
-![Shortest path from a service account to Domain Admins](screenshots/path.png)
+![Shortest path from a service account to Tier Zero](screenshots/path.png)
 
 **Explore** is the graph canvas with three tabs on the left:
 
@@ -125,7 +179,7 @@ outgoing NTLM is allowed** (the Windows default) on the target.
   leads to another Tier Zero object.
 
 - **Queries**: the CHQL editor and the query library (below).
-- **Exposure**: how many principals of each kind can reach Tier Zero (or any zone), and
+- **To Tier Zero**: how many principals of each kind can reach Tier Zero (or any zone), and
   the choke-point edges that most paths cross. **Cheapest routes to Tier Zero** ranks the
   principals whose path costs least, by effort or stealth; **path** next to one opens
   that principal's cheapest path in the Path tab.
@@ -133,12 +187,17 @@ outgoing NTLM is allowed** (the Windows default) on the target.
 On the canvas:
 
 - Search for any object in the top bar. Click a node for its details and all collector
-  properties.
+  properties. **Access and control** there counts its sessions, admins, members and what it
+  controls, directly and through chains; click a count to draw it.
+- **Read this path** under a path tells the story one plain sentence per step.
+- ◀ / ▶ in the toolbar (or Ctrl+Z) undo and redo changes to the canvas.
 - Right-click a node to expand inbound or outbound edges, set it as path start or end,
-  mark it owned or Tier Zero, add it to a zone, or remove it in a simulation.
+  mark it owned or Tier Zero, add it to a zone, or remove it in a simulation. After marking
+  something owned, CopperHound offers its paths to Tier Zero; **All owned objects** in the Path
+  tab starts from everything owned.
 - Derived edges (DCSync, ADCS ESC*, CoerceToTGT, hybrid sync, Entra role edges) have
   **How was this derived?**, which draws the collected edges and the facts the rule used.
-- **Table** lists everything on the canvas; **Export PNG**, **Export JSON** / **Import**
+- **Table** lists everything on the canvas; **Export** (PNG or JSON) and **Import**
   save and restore a canvas; **Filters** hides kinds.
 
 ### Path costs
@@ -153,7 +212,7 @@ quietest one. Each edge kind has a cost in two profiles:
 
 A session edge costs more the longer ago it was seen: the credentials may be gone. Age
 counts from the newest session in the data, so the same data always gives the same
-result. Admins can change any kind's cost under **Admin → Server → Path costs** (an
+result. Admins can change any kind's cost under **Admin → Settings → Analysis → Path costs** (an
 empty field keeps the default) or with `PUT /path-costs` (docs/API.md, "Path costs").
 From the CLI: `copperhound path <graph> --from X --to-tier0 --cost effort`. In CHQL,
 `cheapestPath(...)` and `stealthiestPath(...)` find the same paths and `cost(p)` adds up
@@ -169,16 +228,16 @@ library has 173 prebuilt queries, searchable and filterable by tag. Save your ow
 **Save…** (they are stored on the server). Reference: [CHQL.md](CHQL.md).
 
 **Earlier snapshots.** Each rebuild keeps the previous graphs (the last 3 by default;
-**Admin → Server → Data retention**). Pick one under **Graph** to run a query on it, then
+**Admin → Settings → Retention & backup**). Pick one under **Graph** to run a query on it, then
 **Compare with now** to see which rows, objects or relationships were added or removed
 since, say which accounts gained a path to Tier Zero last week. These results open in the
 table, by name.
 
-## Object filter
+## Property search
 
-![Object filter](screenshots/filter.png)
+![Property search](screenshots/filter.png)
 
-**Filter** finds objects by kind and properties without writing a query: nested AND / OR
+**Property search** finds objects by kind and properties without writing a query: nested AND / OR
 groups, comparisons, "90 days ago" for timestamps. It runs on typed property columns, so it
 stays fast on very large graphs. Pick one of the **Examples** to start.
 
@@ -196,8 +255,14 @@ Open a finding to see its items, guidance and history across snapshots. From the
 - **Fix command** for one item: the PowerShell that removes it, to copy or send as a ticket
   (account settings such as Kerberos pre-authentication get one too);
 - **Add to fix list** (one item, or **Add all to fix list**) to measure the change in the simulator;
-- **Accept risk** with a reason and an optional expiry date. Accepted findings move from
-  the **Open** list to **Accepted risks**.
+- **Accept risk** with a reason and an optional expiry date, for the whole finding or
+  single items. Accepted findings move from the **Open** list to **Accepted risks**, which
+  also lists every acceptance with who, when, why and until when.
+
+Fixing one finding often cuts few paths, because most accounts have other routes. **What cuts
+the most exposure** above the list shows the practices that do (such as keeping admins off
+workstations), measured the same way. **By paths cut** sorts the list by exposure impact
+instead of severity.
 
 ## Identities
 
@@ -249,7 +314,11 @@ should fire. It has empty *Executed*, *Detected* and *Notes* columns to fill in.
 
   Review the commands before running them.
 
-## Zones
+## Tier Zero and zones
+
+**Tier Zero** (left bar) lists everything that counts as Tier Zero, and why: built in (such
+as Domain Admins), derived (it controls something in Tier Zero), or marked by hand. Unmark
+what doesn't belong; **Restore** undoes an unmark.
 
 **Zones** are target sets beyond Tier Zero, such as "Finance file servers" or "Tier 1
 servers", defined by a CHQL selector. Each zone gets its own exposure, choke points and
@@ -267,7 +336,7 @@ consist of hand-added objects only. Remove them on the zone's **Members** tab.
 
 ## Posture and alerts
 
-![Posture over four monthly collections](screenshots/posture.png)
+![Posture over five monthly collections](screenshots/posture.png)
 
 Every ingest records a **posture snapshot**: exposure, findings by severity and per-finding
 counts. **Posture** charts them. Tick two snapshots to see exactly which finding items
@@ -321,7 +390,7 @@ summary) and the API.
 CopperHound is also an MCP server, so an assistant such as Claude can search the
 graph, follow paths and read findings for you. Everything it can do is read-only.
 
-1. Create a personal API token under **Account → API tokens**. The assistant gets
+1. Create a personal API token under **Account & API tokens** (your name, top right). The assistant gets
    your access, so a viewer account is enough.
 2. Add CopperHound to the assistant. If it supports remote MCP servers, use
    `https://<your server>/api/v1/mcp` with the header `Authorization: Bearer <token>`.
@@ -342,9 +411,21 @@ we fix first?". The tools are listed in [API.md](API.md#mcp-server-for-ai-assist
 | **Collectors** | Built-in LDAP collection targets and upload-only collector clients |
 | **Notifications** | Channels (webhook, Slack, Teams, SMTP), scheduled reports, alert rules, ticketing targets, SIEM export |
 | **Audit log** | Every change, who made it and when |
-| **Server** | Watch folder, analysis and merge settings, data retention, collector extensions, node kind styles, backup and restore |
+| **Settings** | Watch folder, analysis and merge settings, data retention and backup, node kind styles, extensions, update check |
 
 Database management (clearing data) is on the **Data** page for admins.
+
+### Install and sign in
+
+```sh
+docker compose up -d --build
+docker compose logs copperhound | grep "Initial admin password"
+```
+
+Open <http://127.0.0.1:8090> and sign in as `admin` with that password (or set
+`COPPERHOUND_ADMIN_PASSWORD` before the first start). Change it under **Account & API
+tokens**, and turn on **two-factor sign-in** there too. For HTTPS, single sign-on, air-gapped
+installs and the optional update check, see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Roles
 

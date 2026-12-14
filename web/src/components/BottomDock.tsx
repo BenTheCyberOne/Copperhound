@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CanvasTable } from "../graph/CanvasTable";
+import { useListOnly } from "../graph/useListOnly";
 import { readLocal, writeLocal } from "../hooks/localStore";
 import { useApp } from "../state/AppContext";
 import { ResultTable } from "./ResultTable";
@@ -20,6 +21,8 @@ export function BottomDock({ nodesOpen, onCloseNodes }: { nodesOpen: boolean; on
   const [tab, setTab] = useState<Tab>("result");
   const [height, setHeight] = useState(() => readLocal(HEIGHT_KEY, 280));
   const ref = useRef<HTMLDivElement>(null);
+  // A member list (many objects, no relationships) is read in the table: give it the room.
+  const { listOnly } = useListOnly();
 
   // Whatever was opened most recently comes to the front.
   useEffect(() => {
@@ -65,7 +68,7 @@ export function BottomDock({ nodesOpen, onCloseNodes }: { nodesOpen: boolean; on
   ) : undefined;
 
   return (
-    <div ref={ref} className="bottom-dock" style={{ height }}>
+    <div ref={ref} className={`bottom-dock ${listOnly && current === "result" ? "dock-tall" : ""}`} style={{ height }}>
       <div className="dock-grip" role="separator" aria-orientation="horizontal" aria-label="Resize panel" onPointerDown={startResize} />
       {/* Both stay mounted so switching tabs keeps filters, sort and scroll. */}
       {nodesOpen && (

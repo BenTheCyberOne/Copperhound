@@ -289,9 +289,10 @@ pub fn compute(g: &Graph, sources: &[Value]) -> Value {
         .collect();
     tenants.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()).then(a["objectid"].as_str().cmp(&b["objectid"].as_str())));
     let unknown = (0..g.node_count() as u32).filter(|&i| g.kind(i) == NodeKind::Unknown).count();
-    // Domains only referenced (by a trust, a foreign member): nothing of them was collected.
+    // Domains with no user, group or computer collected: only referenced (by
+    // a trust, a foreign member), or their objects were never loaded.
     let mut uncollected: Vec<Value> = (0..g.node_count() as u32)
-        .filter(|&i| g.kind(i) == NodeKind::Domain && g.props(i).len() <= 2)
+        .filter(|&i| g.kind(i) == NodeKind::Domain && !ad.contains_key(&i))
         .map(|i| json!({"name": g.name(i), "objectid": g.oid(i), "tier0": g.has_flag(i, flags::TIER0)}))
         .collect();
     uncollected.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

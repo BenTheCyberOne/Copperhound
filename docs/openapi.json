@@ -2298,6 +2298,51 @@
         "x-min-role": "admin"
       }
     },
+    "/api/v1/database/demo": {
+      "post": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#database-management-admin"
+        },
+        "operationId": "postDatabaseDemo",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Load made-up demo data into an empty server",
+        "tags": [
+          "Server"
+        ],
+        "x-min-role": "admin"
+      }
+    },
     "/api/v1/detection": {
       "get": {
         "externalDocs": {
@@ -8276,6 +8321,96 @@
         "x-min-role": "viewer"
       }
     },
+    "/api/v1/updates": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#update-check"
+        },
+        "operationId": "getUpdates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Result of the optional check for newer releases",
+        "tags": [
+          "Server"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
+    "/api/v1/updates/check": {
+      "post": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#update-check"
+        },
+        "operationId": "postUpdatesCheck",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Check for a newer release now",
+        "tags": [
+          "Server"
+        ],
+        "x-min-role": "admin"
+      }
+    },
     "/api/v1/upload": {
       "post": {
         "externalDocs": {
@@ -9069,6 +9204,61 @@
           }
         },
         "summary": "Exposure and choke points toward a zone",
+        "tags": [
+          "Zones"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
+    "/api/v1/zones/{id}/levers": {
+      "get": {
+        "externalDocs": {
+          "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#zones-privilege-zones"
+        },
+        "operationId": "getZonesByIdLevers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Kinds of access whose removal cuts the most exposure",
         "tags": [
           "Zones"
         ],

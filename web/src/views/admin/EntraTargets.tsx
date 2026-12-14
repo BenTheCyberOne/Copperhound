@@ -6,6 +6,7 @@ import { api, errorMessage } from "../../api/client";
 import type { EntraTarget, EntraTargetInput } from "../../api/types";
 import { Modal } from "../../components/Modal";
 import { useApp } from "../../state/AppContext";
+import { useConfirm } from "../../components/ConfirmDialog";
 
 const EMPTY: EntraTargetInput = {
   name: "",
@@ -101,6 +102,7 @@ function Editor({ initial, onClose, onSaved }: { initial: EntraTargetInput; onCl
 }
 
 export function EntraTargets() {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const [list, setList] = useState<EntraTarget[] | null>(null);
   const [edit, setEdit] = useState<EntraTargetInput | null>(null);
@@ -199,7 +201,9 @@ export function EntraTargets() {
                   <button
                     type="button"
                     className="small danger"
-                    onClick={() => window.confirm(`Remove ${t.name}?`) && void act(() => api.deleteEntraTarget(t.id), `${t.name} removed.`)}
+                    onClick={() => void confirm({ title: `Remove ${t.name}?`, body: "The server stops collecting from this tenant.", confirmLabel: "Remove", danger: true }).then((ok) => {
+                        if (ok) void act(() => api.deleteEntraTarget(t.id), `${t.name} removed.`);
+                      })}
                   >
                     Remove
                   </button>
@@ -220,6 +224,7 @@ export function EntraTargets() {
           }}
         />
       )}
+      {confirmDialog}
     </section>
   );
 }

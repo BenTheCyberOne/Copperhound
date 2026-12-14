@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { ADCS_KINDS, AD_KINDS, AZURE_KINDS } from "../api/types";
+import { useConfirm } from "../components/ConfirmDialog";
 import { Modal } from "../components/Modal";
 import { NumberField } from "../components/NumberField";
 import { CATEGORY_ORDER, kindColor as defaultKindColor, kindShort } from "../graph/kinds";
@@ -227,6 +228,7 @@ function Behaviour() {
 export function SettingsDialog() {
   const { settingsSection, openSettings } = useApp();
   const { reset } = useSettings();
+  const [confirm, confirmDialog] = useConfirm();
   if (!settingsSection) return null;
   const close = () => openSettings(null);
   return (
@@ -238,13 +240,17 @@ export function SettingsDialog() {
         <>
           <button
             type="button"
-            className="danger"
-            onClick={() => {
-              if (window.confirm("Reset all preferences to their defaults?")) reset();
-            }}
+            onClick={() =>
+              void confirm({
+                title: "Reset all preferences?",
+                body: "Theme, canvas, layout and behaviour preferences in this browser go back to their defaults.",
+                confirmLabel: "Reset",
+              }).then((ok) => ok && reset())
+            }
           >
             Reset to defaults
           </button>
+          {confirmDialog}
           <span className="spacer" />
           <button type="button" className="primary" onClick={close}>
             Done

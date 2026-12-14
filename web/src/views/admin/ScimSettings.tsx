@@ -5,8 +5,10 @@ import { useEffect, useState } from "react";
 import { api, errorMessage } from "../../api/client";
 import type { ScimConfig } from "../../api/types";
 import { useApp } from "../../state/AppContext";
+import { useConfirm } from "../../components/ConfirmDialog";
 
 export function ScimSettings() {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const [c, setC] = useState<ScimConfig | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -23,7 +25,7 @@ export function ScimSettings() {
     }
   };
   const newToken = async () => {
-    if (c.token_set && !window.confirm("Make a new token? The current one stops working.")) return;
+    if (c.token_set && !(await confirm({ title: "Make a new SCIM token?", body: "The current token stops working at once; update your identity provider with the new one.", confirmLabel: "Make new token", danger: true }))) return;
     try {
       const r = await track(api.newScimToken());
       setToken(r.token);
@@ -71,6 +73,7 @@ export function ScimSettings() {
           </span>
         </p>
       )}
+      {confirmDialog}
     </section>
   );
 }

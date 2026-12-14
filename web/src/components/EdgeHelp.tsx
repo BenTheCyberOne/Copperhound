@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { NodeId } from "../api/types";
+import { openHelp } from "../help/events";
 import { useCatalog } from "../state/CatalogContext";
 import { Derivation } from "./Derivation";
 
@@ -46,6 +47,9 @@ export function EdgeHelpView({ kind, compact }: { kind: string; compact?: boolea
             : "Informational relationship; path finding and exposure analysis do not follow it."}
         </p>
       )}
+      <button type="button" className="link-btn small-text" onClick={() => openHelp({ doc: "EDGES.md", anchor: kind.toLowerCase() })}>
+        Edge reference
+      </button>
     </div>
   );
 }

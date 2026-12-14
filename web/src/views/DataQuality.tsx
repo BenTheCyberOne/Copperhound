@@ -8,7 +8,8 @@ import { DataDropsNotice } from "./posture/DataDropsNotice";
 
 function Pct({ v }: { v: number | null | undefined }) {
   if (v === null || v === undefined) return <span className="muted">—</span>;
-  const cls = v >= 90 ? "ok-text" : v >= 10 ? "warn-text" : "error";
+  // Neutral when fine; colour only flags low coverage.
+  const cls = v >= 90 ? "" : v >= 10 ? "warn-text" : "error";
   return <span className={cls}>{v}%</span>;
 }
 
@@ -16,8 +17,9 @@ function Age({ at, days, exact }: { at: string | null; days: number | null; exac
   if (!at) return <span className="muted">unknown</span>;
   return (
     <span title={exact ? "Collection time" : "File date (the collector recorded no collection time)"}>
-      {at.slice(0, 10)}
-      {days !== null && <span className={`small-text ${days > 30 ? "warn-text" : "muted"}`}> · {days} d{exact ? "" : " (file)"}</span>}
+      {/* A file date is a calendar date (midnight UTC): show it as such, as Sources does. */}
+      {Number.isNaN(new Date(at).getTime()) ? at.slice(0, 10) : new Date(at).toLocaleDateString(undefined, exact ? {} : { timeZone: "UTC" })}
+      {days !== null && <span className={`small-text ${days > 30 ? "warn-text" : "muted"}`}> · {days} d{exact ? "" : " (file date)"}</span>}
     </span>
   );
 }
@@ -72,7 +74,8 @@ export function DataQuality({ generation, loaded }: { generation: number | null;
       <DataDropsNotice drops={drops} what="since the previous ingest" />
       {(q.uncollected_domains?.length ?? 0) > 0 && (
         <p className="muted small-text">
-          Referenced but not collected: {q.uncollected_domains!.map((d) => d.name).join(", ")}. Nothing inside them is analysed;
+          Not collected (no users, groups or computers loaded): {q.uncollected_domains!.map((d) => d.name).join(", ")}. Nothing inside
+          them is analysed;
           those outside your collected forests are not Tier Zero.
         </p>
       )}

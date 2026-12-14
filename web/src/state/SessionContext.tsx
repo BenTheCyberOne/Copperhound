@@ -1,7 +1,7 @@
 // The signed-in user (/me) and role checks used for gating UI actions.
 // The server enforces roles regardless; gating only keeps the UI honest.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode, type SyntheticEvent } from "react";
 import { api } from "../api/client";
 import type { Me, Role } from "../api/types";
 
@@ -19,6 +19,28 @@ interface SessionState {
   scoped: boolean;
   /** Props for a control that needs role `r`: disabled with an explanatory tooltip when too low. */
   gate: (r: Role, title?: string) => { disabled: boolean; title: string | undefined };
+  /**
+   * Like `gate`, but the control stays focusable (#45): aria-disabled, the reason as its
+   * tooltip and shown on keyboard focus, and clicks (and form submits) swallowed.
+   */
+  lock: (r: Role, title?: string) => LockProps;
+}
+
+export interface LockProps {
+  "aria-disabled"?: true;
+  title?: string;
+  "data-reason"?: string;
+  onClickCapture?: (e: SyntheticEvent) => void;
+}
+
+const swallow = (e: SyntheticEvent) => {
+  e.preventDefault();
+  e.stopPropagation();
+};
+
+/** Focusable "disabled" props with a reason, for any condition (not only roles). */
+export function lockedProps(locked: boolean, reason: string | undefined, title?: string): LockProps {
+  return locked ? { "aria-disabled": true, title: reason, "data-reason": reason, onClickCapture: swallow } : { title };
 }
 
 const Ctx = createContext<SessionState | null>(null);
@@ -47,6 +69,7 @@ export function SessionProvider({ username, role: loginRole, children }: { usern
         atLeast(r)
           ? { disabled: false, title }
           : { disabled: true, title: `Requires the ${ROLE_LABEL[r].toLowerCase()} role (you are ${ROLE_LABEL[role].toLowerCase()})` },
+      lock: (r, title) => lockedProps(!atLeast(r), `Requires the ${ROLE_LABEL[r].toLowerCase()} role (you are ${ROLE_LABEL[role].toLowerCase()})`, title),
     };
   }, [me, role, username, reloadMe]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

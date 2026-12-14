@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Made-up demo data for an empty server (POST /database/demo).
+ch-synth.workspace = true
 ch-model.workspace = true
 ch-store.workspace = true
 ch-ingest.workspace = true
@@ -67,6 +69,5 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 
 [dev-dependencies]
-ch-synth.workspace = true
 jsonschema = { version = "0.64", default-features = false }
 ch-agent = { path = "../agent" }

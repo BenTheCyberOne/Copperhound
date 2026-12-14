@@ -7,8 +7,9 @@ import { EmptyState, StatusView } from "../../components/StatusView";
 import { useAnalysis } from "../../hooks/useAnalysis";
 import { useApp } from "../../state/AppContext";
 import { useCatalog } from "../../state/CatalogContext";
-import { useSession } from "../../state/SessionContext";
+import { ReadOnlyNote, useSession } from "../../state/SessionContext";
 import { useZones } from "../../state/ZonesContext";
+import { useConfirm } from "../../components/ConfirmDialog";
 
 const PAGE = 200;
 const FILTERS: { id: ReviewStatus | ""; label: string }[] = [
@@ -23,10 +24,11 @@ const FILTERS: { id: ReviewStatus | ""; label: string }[] = [
  * leave the zone (and its exposure and paths) until reset to pending.
  */
 export function ZoneReviewPanel({ zone }: { zone: Zone }) {
+  const [confirm, confirmDialog] = useConfirm();
   const { generation } = useCatalog();
   const { reload } = useZones();
   const { notify, track } = useApp();
-  const { gate } = useSession();
+  const { gate, lock } = useSession();
   const [filter, setFilter] = useState<ReviewStatus | "">("pending");
   const [offset, setOffset] = useState(0);
   const [version, setVersion] = useState(0);
@@ -39,7 +41,7 @@ export function ZoneReviewPanel({ zone }: { zone: Zone }) {
 
   const decide = async (objectids: string[], status: ReviewStatus) => {
     if (objectids.length === 0) return;
-    if (status === "revoked" && !window.confirm(`Revoke ${objectids.length.toLocaleString()} object(s) from “${zone.name}”? They leave the zone until reset to pending.`)) return;
+    if (status === "revoked" && !(await confirm({ title: `Revoke ${objectids.length.toLocaleString()} object${objectids.length === 1 ? "" : "s"} from “${zone.name}”?`, body: "They leave the zone until you reset them to pending.", confirmLabel: "Revoke", danger: true }))) return;
     setBusy(true);
     try {
       await track(api.reviewZone(zone.id, objectids, status, note.trim()));
@@ -64,8 +66,9 @@ export function ZoneReviewPanel({ zone }: { zone: Zone }) {
     });
 
   const counts = review.data?.counts;
+  // Role too low: focusable with the reason; otherwise plainly disabled until something is picked.
   const g = gate("analyst");
-  const gated = { ...g, disabled: g.disabled || busy || picked.size === 0 };
+  const gated = g.disabled ? lock("analyst") : { disabled: busy || picked.size === 0, title: picked.size === 0 ? "Tick objects below first" : undefined };
   return (
     <div role="tabpanel" className="zone-review">
       <p className="muted small-text">
@@ -93,6 +96,7 @@ export function ZoneReviewPanel({ zone }: { zone: Zone }) {
         </div>
         {review.data && <Pager offset={offset} total={review.data.total} page={PAGE} onChange={setOffset} />}
       </div>
+      <ReadOnlyNote need="analyst" what="certifying and revoking zone members" />
       <div className="row gap wrap review-actions">
         <input type="text" placeholder="Note (optional)" value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} aria-label="Review note" />
         <button type="button" className="small primary" {...gated} onClick={() => void decide([...picked], "certified")}>
@@ -155,6 +159,7 @@ export function ZoneReviewPanel({ zone }: { zone: Zone }) {
             </tbody>
           </table>
         ))}
+      {confirmDialog}
     </div>
   );
 }

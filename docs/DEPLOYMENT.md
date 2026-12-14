@@ -101,9 +101,17 @@ in.
 
 ## Data retention
 
-Under **Admin → Server → Data retention**, set how many days to keep posture history, watch-folder archives,
+Under **Admin → Settings → Retention & backup**, set how many days to keep posture history, watch-folder archives,
 uploads and the audit log, alert history and SIEM queue (0 keeps forever). A pass runs daily; *Run now* shows what will go first. Removing
 uploads rebuilds the graph without them. See [Retention](API.md#retention-admin).
+
+## Update check
+
+Off by default: CopperHound makes no outbound request unless you turn it on under **Admin → Settings → System**.
+Then it asks the releases API once a day, and the top bar shows when a newer version is out. Running a fork?
+Set the repository (`owner/name`), and for Gitea or Forgejo the API address too (`https://<host>/api/v1`).
+Only a fixed User-Agent is sent; set `HTTPS_PROXY` if the server reaches the internet through a proxy. See
+[Update check](API.md#update-check).
 
 ## HTTPS
 

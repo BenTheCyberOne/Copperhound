@@ -92,7 +92,7 @@ one for GitHub, Okta and so on) listing their kinds, which relationships are
 attack paths, and colours. CopperHound installs it when you
 
 - upload it with the data (it is recognised and kept, not ingested as data);
-- install it under **Admin → Server → Collector extensions**; or
+- install it under **Admin → Settings → Extensions & network**; or
 - send it to `PUT /api/v1/extensions`, or to BloodHound's
   `PUT /api/v2/extensions`, so a collector's own upload instructions work
   unchanged:

@@ -14,6 +14,9 @@ import { KindBadge } from "./KindBadge";
 import { PropertySections } from "./PropertySections";
 import { Section } from "./Section";
 import { useNodeActions } from "./useNodeActions";
+import { EdgeDetails } from "./EdgeDetails";
+import { ControlSummary } from "./ControlSummary";
+import { showEdge, useShownEdge } from "../graph/canvasUi";
 import { GLOSSARY } from "../util/glossary";
 import { routeHref } from "../hooks/useRoute";
 import { SeverityBadge } from "../views/findings/findingParts";
@@ -63,7 +66,7 @@ function RiskSection({ detail, open, onToggle }: { detail: NodeDetail; open: boo
           <p className="muted small-text">
             {risk.rank ? (
               <>
-                Number {risk.rank.toLocaleString()} of {risk.scored?.toLocaleString()} identities. <a href={routeHref("identities")}>All identities</a>
+                Ranked {risk.rank.toLocaleString()} of {risk.scored?.toLocaleString()} identities. <a href={routeHref("identities")}>All identities</a>
               </>
             ) : (
               "Not privileged and in no open finding."
@@ -177,6 +180,7 @@ function SeenIn({ ids }: { ids: number[] }) {
 
 export function DetailsDrawer() {
   const { selectedId, select, marksVersion, store } = useApp();
+  const shownEdge = useShownEdge();
   const { nodeCategory } = useCatalog();
   const [detail, setDetail] = useState<NodeDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -212,6 +216,11 @@ export function DetailsDrawer() {
     };
   }, [selectedId, marksVersion, store]);
 
+  // A newly selected object replaces an open edge.
+  useEffect(() => {
+    if (selectedId !== null) showEdge(null);
+  }, [selectedId]);
+
   const seenIn = useMemo(() => sourceIds(detail?.properties), [detail]);
   // `_sources` is shown resolved under "Seen in", not as a raw property.
   const properties = useMemo(() => {
@@ -219,6 +228,32 @@ export function DetailsDrawer() {
     const { _sources: _omit, ...rest } = detail.properties;
     return rest;
   }, [detail]);
+
+  // Flags already shown under Status are not repeated.
+  const shownInStatus = new Set(["owned", "enabled", "disabled", "tier0", "tier zero"]);
+  const flags = (detail?.flags ?? []).filter((f) => !shownInStatus.has(f.toLowerCase()));
+
+  if (shownEdge !== null && store.graph.hasEdge(shownEdge)) {
+    const kinds = store.graph.edges(store.graph.source(shownEdge), store.graph.target(shownEdge)).length;
+    return (
+      <aside ref={panel.ref} className="drawer" aria-label="Edge details" style={panel.style}>
+        <div className="drawer-grip" {...panel.gripProps} />
+        <div className="drawer-head">
+          <h2 className="drawer-title">{kinds > 1 ? `${kinds} edges` : `${store.graph.getEdgeAttribute(shownEdge, "kind")} edge`}</h2>
+          <button type="button" className="icon-btn" aria-label="Close edge details" onClick={() => showEdge(null)}>
+            ×
+          </button>
+        </div>
+        <EdgeDetails
+          edgeKey={shownEdge}
+          onSelectNode={(id) => {
+            showEdge(null);
+            select(id);
+          }}
+        />
+      </aside>
+    );
+  }
 
   if (selectedId === null) return null;
 
@@ -263,6 +298,7 @@ export function DetailsDrawer() {
             toggle={toggle}
             afterOverview={
               <>
+                <ControlSummary detail={detail} open={isOpen("control")} onToggle={() => toggle("control")} />
                 <RiskSection detail={detail} open={isOpen("risk")} onToggle={() => toggle("risk")} />
                 <EdgeCounts detail={detail} dir="out" open={isOpen("out")} onToggle={() => toggle("out")} />
                 <EdgeCounts detail={detail} dir="in" open={isOpen("in")} onToggle={() => toggle("in")} />
@@ -304,11 +340,11 @@ export function DetailsDrawer() {
                   </>
                 )}
                 <SeenIn ids={seenIn} />
-                {detail.flags.length > 0 && (
+                {flags.length > 0 && (
                   <>
                     <dt>Flags</dt>
                     <dd className="tags">
-                      {detail.flags.map((f) => (
+                      {flags.map((f) => (
                         <span key={f} className="tag">
                           {f}
                         </span>

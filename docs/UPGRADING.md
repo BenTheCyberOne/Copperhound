@@ -8,7 +8,7 @@ history. An upgrade swaps the program and leaves that directory alone.
 
 Stop the server and copy the data directory. That copy is your way back.
 
-An **Admin → Server → Backup and restore** download works too, with *Include
+An **Admin → Settings → Retention & backup** download works too, with *Include
 uploaded collector files* ticked.
 It leaves out the graphs, which get rebuilt from the uploads after a restore.
 
@@ -74,5 +74,5 @@ log; **Rebuild graph** writes a fresh one.
   `COPPERHOUND_TLS_PQ=off`.
 - Rebuilds now keep the last 3 graphs, so you can query and compare earlier
   snapshots. Each takes as much disk as the current graph. Check free space on
-  the data volume, or lower **Admin → Server → Data retention → Past graphs
+  the data volume, or lower **Admin → Settings → Retention & backup → Past graphs
   kept** (0 keeps none).

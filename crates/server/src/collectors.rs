@@ -131,19 +131,50 @@ fn schtasks_every(hours: u32) -> String {
     }
 }
 
-/// Collection + upload commands for a client.
-pub fn commands(kind: &str, base: &str, token: &str, interval_hours: u32) -> Value {
+/// Crontab time fields for a repeat interval. Cron cannot express every
+/// interval exactly; it then runs more often than asked, never less (a
+/// collector counts as stale after twice its interval).
+fn cron_every(hours: u32) -> String {
+    match hours.max(1) {
+        h if h < 24 => format!("0 */{h} * * *"),
+        h if h / 24 == 1 => "0 2 * * *".to_string(),
+        h => format!("0 2 */{} * *", (h / 24).min(31)),
+    }
+}
+
+/// Collection + upload commands for a client: `setup` runs once (it stores
+/// the upload token in a file only the task account can read), `script` on
+/// every run, `schedule` registers it. `name` makes the task name unique.
+pub fn commands(kind: &str, base: &str, token: &str, interval_hours: u32, name: &str) -> Value {
+    // The scripts read the token from the file, so it is never part of a
+    // script that gets copied around. A failed upload keeps the collected
+    // file and fails the scheduled task.
     let upload_ps = format!(
-        "curl.exe -sf -H \"Authorization: Bearer {token}\" -F \"files=@$($f.FullName)\" {base}/api/v1/upload\ncurl.exe -sf -X POST -H \"Authorization: Bearer {token}\" {base}/api/v1/ingest"
+        "curl.exe -sf -H \"Authorization: Bearer $token\" -F \"files=@$($f.FullName)\" {base}/api/v1/upload
+if ($LASTEXITCODE) {{ throw \"upload failed (curl exit $LASTEXITCODE); kept $($f.FullName)\" }}
+curl.exe -sf -X POST -H \"Authorization: Bearer $token\" {base}/api/v1/ingest
+if ($LASTEXITCODE) {{ throw \"uploaded, but starting the ingest failed (curl exit $LASTEXITCODE)\" }}"
     );
     let upload_sh = |file: &str| {
         format!(
-            "curl -sf -H 'Authorization: Bearer {token}' -F 'files=@{file}' {base}/api/v1/upload\ncurl -sf -X POST -H 'Authorization: Bearer {token}' {base}/api/v1/ingest"
+            "TOKEN=$(cat /opt/copperhound/upload.token)\ncurl -sf -H \"Authorization: Bearer $TOKEN\" -F 'files=@{file}' {base}/api/v1/upload\ncurl -sf -X POST -H \"Authorization: Bearer $TOKEN\" {base}/api/v1/ingest"
         )
     };
+    let setup_ps = format!(
+        r#"# Run once as administrator. Replace CORP\svc-collect with the account the task runs as.
+$dir = 'C:\CopperHound'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Set-Content -Path "$dir\upload.token" -Value '{token}' -NoNewline -Encoding ascii
+icacls "$dir\upload.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R' 'CORP\svc-collect:R' | Out-Null"#
+    );
+    let setup_sh = format!(
+        "# Run once as root. Replace svc-collect with the account that runs the cron job.\nmkdir -p /opt/copperhound\n(umask 077; printf '%s' '{token}' > /opt/copperhound/upload.token)\nchown svc-collect /opt/copperhound/upload.token"
+    );
+    let cron = |script: &str| format!("# crontab -e (as svc-collect):\n{} /opt/copperhound/{script}", cron_every(interval_hours));
     match kind {
         "agent" => json!({
             "script_name": "install-agent.ps1",
+            "setup": "",
             "script": format!(
                 r#"# Run as administrator on the agent host, with copperhound-agent.exe in C:\CopperHound.
 # The task account (CORP\svc-agent here) needs local admin rights on the computers it polls.
@@ -155,40 +186,47 @@ icacls "$dir\agent.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R' 
 "#
             ),
             "schedule": format!(
-                r#"schtasks /Create /TN CopperHound-Agent {} /RU CORP\svc-agent /RP * /TR "C:\CopperHound\copperhound-agent.exe run --server {base} --token-file C:\CopperHound\agent.token""#,
+                r#"schtasks /Create /TN CopperHound-Agent-{name} {} /RU CORP\svc-agent /RP * /TR "C:\CopperHound\copperhound-agent.exe run --server {base} --token-file C:\CopperHound\agent.token""#,
                 schtasks_every(interval_hours)
             ),
         }),
         "sharphound" => json!({
             "script_name": "collect.ps1",
+            "setup": setup_ps,
             "script": format!(
-                "# Run as a domain user (the collection's identity).\n$out = 'C:\\CopperHound'\nNew-Item -ItemType Directory -Force $out | Out-Null\n& \"$out\\SharpHound.exe\" -c All --outputdirectory $out --zipfilename copperhound.zip\n$f = Get-ChildItem \"$out\\*copperhound.zip\" | Sort-Object LastWriteTime | Select-Object -Last 1\n{upload_ps}\nRemove-Item $f.FullName\n"
+                "# Runs as the collection's domain account.\n$ErrorActionPreference = 'Stop'\n$out = 'C:\\CopperHound'\n$token = (Get-Content \"$out\\upload.token\" -Raw).Trim()\n& \"$out\\SharpHound.exe\" -c All --outputdirectory $out --zipfilename copperhound.zip\n$f = Get-ChildItem \"$out\\*copperhound.zip\" | Sort-Object LastWriteTime | Select-Object -Last 1\nif (-not $f) {{ throw 'SharpHound wrote no zip' }}\n{upload_ps}\nRemove-Item $f.FullName\n"
             ),
-            "schedule": "schtasks /Create /TN CopperHound-Collect /SC DAILY /ST 02:00 /RU CORP\\svc-collect /RP * /TR \"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\CopperHound\\collect.ps1\"",
+            "schedule": format!(
+                "schtasks /Create /TN CopperHound-Collect-{name} {} /RU CORP\\svc-collect /RP * /TR \"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\CopperHound\\collect.ps1\"",
+                schtasks_every(interval_hours)
+            ),
         }),
         "azurehound" => json!({
             "script_name": "collect.sh",
+            "setup": setup_sh,
             "script": format!(
                 "#!/bin/sh\nset -e\nazurehound list --tenant \"$TENANT_ID\" --app \"$APP_ID\" --secret \"$APP_SECRET\" -o /tmp/copperhound-azure.json\n{}\nrm -f /tmp/copperhound-azure.json\n",
                 upload_sh("/tmp/copperhound-azure.json")
             ),
-            "schedule": "0 3 * * * /opt/copperhound/collect.sh",
+            "schedule": cron("collect.sh"),
         }),
         "bloodhound-python" => json!({
             "script_name": "collect.sh",
+            "setup": setup_sh,
             "script": format!(
                 "#!/bin/sh\nset -e\ncd /tmp\nbloodhound-python -c All -d \"$DOMAIN\" -u \"$USER\" -p \"$PASS\" -ns \"$DC_IP\" --zip\nf=$(ls -t /tmp/*_bloodhound.zip | head -1)\n{}\nrm -f \"$f\"\n",
                 upload_sh("$f")
             ),
-            "schedule": "0 2 * * * /opt/copperhound/collect.sh",
+            "schedule": cron("collect.sh"),
         }),
         _ => json!({
             "script_name": "collect.sh",
+            "setup": setup_sh,
             "script": format!(
                 "#!/bin/sh\nset -e\nBASE='DC=corp,DC=local'; DC=dc01.corp.local\nldapsearch -LLL -o ldif-wrap=no -H ldap://$DC -Y GSSAPI -E pr=1000/noprompt -E '!1.2.840.113556.1.4.801=::MAMCAQc=' -b \"$BASE\" '(objectClass=*)' '*' nTSecurityDescriptor msDS-GroupMSAMembership msDS-AllowedToActOnBehalfOfOtherIdentity | gzip > /tmp/copperhound.ldif.gz\n{}\nrm -f /tmp/copperhound.ldif.gz\n",
                 upload_sh("/tmp/copperhound.ldif.gz")
             ),
-            "schedule": "0 2 * * * /opt/copperhound/collect.sh",
+            "schedule": cron("collect.sh"),
         }),
     }
 }
@@ -242,7 +280,7 @@ pub async fn create(State(st): St, Extension(who): Extension<Principal>, headers
         "token_id": c.token_id,
         "bloodhound_key": token_rec_hash,
         "note": "store this token now; it is not shown again",
-        "commands": commands(&c.kind, &base, &token, c.interval_hours),
+        "commands": commands(&c.kind, &base, &token, c.interval_hours, &s),
     })))
 }
 
@@ -269,5 +307,29 @@ mod tests {
         assert_eq!(super::schtasks_every(23), "/SC HOURLY /MO 23");
         assert_eq!(super::schtasks_every(48), "/SC DAILY /MO 2");
         assert_eq!(super::schtasks_every(30), "/SC MINUTE /MO 1439", "no exact unit: the longest MINUTE interval");
+    }
+
+    #[test]
+    fn cron_intervals() {
+        assert_eq!(super::cron_every(6), "0 */6 * * *");
+        assert_eq!(super::cron_every(24), "0 2 * * *");
+        assert_eq!(super::cron_every(36), "0 2 * * *", "no exact cron: more often, never less");
+        assert_eq!(super::cron_every(72), "0 2 */3 * *");
+    }
+
+    #[test]
+    fn commands_follow_interval_and_keep_token_out_of_scripts() {
+        let tok = "cht_secret";
+        for kind in ["sharphound", "azurehound", "bloodhound-python", "ldap"] {
+            let c = super::commands(kind, "https://ch", tok, 6, "corp-dc01");
+            let (setup, script, sched) = (c["setup"].as_str().unwrap(), c["script"].as_str().unwrap(), c["schedule"].as_str().unwrap());
+            assert!(setup.contains(tok) && !script.contains(tok) && !sched.contains(tok), "{kind}");
+            assert!(sched.contains("HOURLY /MO 6") || sched.contains("0 */6 * * *"), "{kind}: {sched}");
+        }
+        let sh = super::commands("sharphound", "https://ch", tok, 6, "corp-dc01");
+        let script = sh["script"].as_str().unwrap();
+        assert!(sh["schedule"].as_str().unwrap().contains("/TN CopperHound-Collect-corp-dc01 "));
+        // A failed upload stops before the zip is deleted.
+        assert!(script.find("if ($LASTEXITCODE)").unwrap() < script.find("Remove-Item").unwrap(), "{script}");
     }
 }

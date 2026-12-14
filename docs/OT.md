@@ -177,7 +177,7 @@ Hosts below the DMZ and the PLCs have `fix_cost: window`, and the safety system
 has `fix_cost: fixed`. Every OT host and device has a `net_zone` (`OT-DMZ`,
 `OT-L3`, `OT-L2`, `OT-L1`). The generator also writes `demo-ot-conduits.json`
 next to the output folder. Keep it out of the upload, and paste it under
-**Admin → Server → Network conduits** or pass it to `--conduits`. With the
+**Admin → Settings → Extensions & network** or pass it to `--conduits`. With the
 conduits, the helpdesk's four-hop path to the boiler PLC is blocked. The
 shortest path the network allows is nine hops: it goes through the Domain Admin
 session, the jump host in the OT DMZ, an engineer's session and the engineering
@@ -191,7 +191,7 @@ each boundary. CopperHound can follow only the paths the conduits allow.
 
 1. **Zones.** Give hosts a `net_zone` property in the OpenGraph inventory,
    for example `"net_zone": "OT-L2"`. Controllers can have zones too.
-2. **Conduits.** Under **Admin → Server → Network conduits**, enter which
+2. **Conduits.** Under **Admin → Settings → Extensions & network**, enter which
    services may cross from one zone to another, and the zone an attacker starts
    in:
 

@@ -1,11 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Role } from "../api/types";
 import { routeHref, type Route, type View } from "../hooks/useRoute";
-import { useApp } from "../state/AppContext";
 import { useFixList } from "../state/FixListContext";
 import { useSession } from "../state/SessionContext";
 
-type IconName = View | "settings" | "users" | "audit" | "server" | "sso" | "notifications" | "collectors" | "more";
+type IconName = View | "more";
 
 const ICONS: Record<IconName, ReactNode> = {
   reports: (
@@ -22,28 +21,8 @@ const ICONS: Record<IconName, ReactNode> = {
   ),
   admin: (
     <>
-      <path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z" />
-    </>
-  ),
-  users: (
-    <>
-      <circle cx="9" cy="8" r="3.2" />
-      <path d="M3 20c.8-3.6 3.2-5.3 6-5.3s5.2 1.7 6 5.3" />
-      <circle cx="17" cy="9" r="2.5" />
-      <path d="M16 14.5c2.6.2 4.3 1.8 5 4.5" />
-    </>
-  ),
-  audit: (
-    <>
-      <path d="M5 4h14v16H5z" />
-      <path d="M8 8h8M8 12h8M8 16h5" />
-    </>
-  ),
-  server: (
-    <>
-      <rect x="4" y="4" width="16" height="6" rx="1.5" />
-      <rect x="4" y="14" width="16" height="6" rx="1.5" />
-      <path d="M8 7h.01M8 17h.01" />
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" />
     </>
   ),
   filter: (
@@ -55,24 +34,6 @@ const ICONS: Record<IconName, ReactNode> = {
     <>
       <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" />
       <path d="M10 20.5a2.2 2.2 0 0 0 4 0" />
-    </>
-  ),
-  sso: (
-    <>
-      <circle cx="8" cy="12" r="3.5" />
-      <path d="M11.5 12H21M17 12v3M20 12v2" />
-    </>
-  ),
-  collectors: (
-    <>
-      <rect x="4" y="13" width="16" height="7" rx="1.5" />
-      <path d="M8 16.5h.01M12 10V3M9 6l3-3 3 3" />
-    </>
-  ),
-  notifications: (
-    <>
-      <path d="M4 6h16v10H9l-4 3.5V16H4z" />
-      <path d="M8 10h8M8 13h5" />
     </>
   ),
   explore: (
@@ -135,12 +96,6 @@ const ICONS: Record<IconName, ReactNode> = {
       <circle cx="18.5" cy="12" r="1.4" />
     </>
   ),
-  settings: (
-    <>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" />
-    </>
-  ),
 };
 
 /**
@@ -155,19 +110,10 @@ const ITEMS: { view: View; label: string; need?: Role; global?: boolean; primary
   { view: "detection", label: "Detection" },
   { view: "remediation", label: "Remediation", primary: true },
   { view: "posture", label: "Posture", global: true },
-  { view: "zones", label: "Zones" },
+  { view: "zones", label: "Tier Zero", title: "Tier Zero and other zones" },
   { view: "data", label: "Data", global: true },
   { view: "reports", label: "Reports" },
   { view: "alerts", label: "Alerts", need: "analyst", global: true },
-];
-
-const ADMIN_ITEMS: { id: string; label: string; icon: IconName }[] = [
-  { id: "users", label: "Users", icon: "users" },
-  { id: "sso", label: "SSO", icon: "sso" },
-  { id: "collectors", label: "Collectors", icon: "collectors" },
-  { id: "notifications", label: "Notifications", icon: "notifications" },
-  { id: "audit", label: "Audit log", icon: "audit" },
-  { id: "settings", label: "Server", icon: "server" },
 ];
 
 /** Phone layout: the rail becomes a bottom bar with a "More" sheet. */
@@ -183,7 +129,6 @@ function Icon({ name }: { name: IconName }) {
 
 /** Left navigation rail; views are hash links so they can be shared and bookmarked. */
 export function NavRail({ route }: { route: Route }) {
-  const { openSettings } = useApp();
   const { size } = useFixList();
   const { atLeast, scoped } = useSession();
   const [more, setMore] = useState(false);
@@ -198,8 +143,7 @@ export function NavRail({ route }: { route: Route }) {
     return () => mq.removeEventListener("change", onChange);
   }, []);
   const items = ITEMS.filter((i) => (!i.need || atLeast(i.need)) && !(scoped && i.global));
-  const adminActive = current === "admin";
-  const secondaryActive = items.some((i) => !i.primary && i.view === current) || adminActive;
+  const secondaryActive = items.some((i) => !i.primary && i.view === current) || current === "admin";
   return (
     <nav className={`rail ${more ? "more-open" : ""}`} aria-label="Views">
       {items.map((i) => (
@@ -219,34 +163,20 @@ export function NavRail({ route }: { route: Route }) {
           )}
         </a>
       ))}
-      {/* Admin pages are hidden for other roles; the server refuses them anyway. */}
+      {/* Admin pages are hidden for other roles; the server refuses them anyway. The
+          sections (users, SSO, collectors, …) are tabs on the Admin page itself. */}
       {atLeast("admin") && (
-        <div className="rail-group rail-secondary" role="group" aria-label="Administration">
-          <span className="rail-group-label">Admin</span>
-          {ADMIN_ITEMS.map((i) => {
-            const active = current === "admin" && (route.id ?? "users") === i.id;
-            return (
-              <a key={i.id} href={routeHref("admin", i.id)} className={`rail-item ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
-                <Icon name={i.icon} />
-                <span className="rail-label">{i.label}</span>
-              </a>
-            );
-          })}
-        </div>
+        <a
+          href={routeHref("admin")}
+          className={`rail-item rail-secondary rail-admin ${current === "admin" ? "active" : ""}`}
+          aria-current={current === "admin" ? "page" : undefined}
+          title="Users, SSO, collectors, notifications, audit log and server settings"
+        >
+          <Icon name="admin" />
+          <span className="rail-label">Admin</span>
+        </a>
       )}
       <span className="spacer" />
-      <button
-        type="button"
-        className="rail-item rail-secondary"
-        onClick={() => {
-          setMore(false);
-          openSettings("appearance");
-        }}
-        title="Your own display and canvas preferences (this browser only)"
-      >
-        <Icon name="settings" />
-        <span className="rail-label">Preferences</span>
-      </button>
       <button
         type="button"
         className={`rail-item rail-more ${secondaryActive && !more ? "active" : ""}`}

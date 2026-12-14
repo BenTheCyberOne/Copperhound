@@ -39,7 +39,7 @@ export function ScoreBar({ r }: { r: Pick<IdentityRisk, "score" | "band" | "priv
 export function FactorLine({ f }: { f: IdentityFactor }) {
   const finding = f.part === "exposure" && f.severity;
   const label = finding ? <a href={routeHref("findings", f.id)}>{f.label}</a> : f.label;
-  const note = f.counted === f.points ? "" : f.counted === 0 ? (f.part === "privilege" ? "a larger privilege counts" : "exposure is capped at 50") : `capped from +${f.points}`;
+  const note = f.counted === f.points ? "" : f.counted === 0 ? (f.part === "privilege" ? "not counted: a larger factor applies" : "exposure is capped at 50") : `capped from +${f.points}`;
   return (
     <li className={`factor ${f.counted === 0 ? "muted" : ""}`}>
       <span className="factor-points num">+{f.counted}</span>
@@ -73,7 +73,9 @@ export function IdentitiesView() {
   const { generation } = useCatalog();
   const { loadResult, select, store } = useApp();
   const [env, setEnv, envs] = useEnvironment(generation);
-  const [band, setBand] = useState("");
+  // High and critical first: any path to Tier Zero makes an identity at least
+  // medium, so in most environments nearly everyone is medium.
+  const [band, setBand] = useState("high");
   const [kind, setKind] = useState("");
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
@@ -159,6 +161,15 @@ export function IdentitiesView() {
               {d.total.toLocaleString()} of {d.scored.toLocaleString()} scored · {Math.round(d.computed_ms)} ms
             </span>
           </div>
+          {band === "high" && (
+            <p className="muted small-text">
+              Showing high and critical. {d.bands.medium.toLocaleString()} more are medium (any path to Tier Zero counts as at least medium) and{" "}
+              {d.bands.low.toLocaleString()} low.{" "}
+              <button type="button" className="link-btn" onClick={() => filter(setBand)("")}>
+                Show everyone
+              </button>
+            </p>
+          )}
           <details className="advanced identities-help">
             <summary>How scores work</summary>
             <p>
@@ -197,7 +208,7 @@ export function IdentitiesView() {
                           <td className="num muted">{d.offset + i + 1}</td>
                           <td>
                             <KindBadge kind={r.kind} dotOnly />{" "}
-                            <button type="button" className="link-btn" onClick={() => show(r)} title="Show on the canvas">
+                            <button type="button" className="link-btn entity-link" onClick={() => show(r)} title="Show on the canvas">
                               {r.name}
                             </button>
                             {r.tier0 && <span className="tag tier0 small-tag">Tier Zero</span>}

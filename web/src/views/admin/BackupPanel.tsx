@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { api, errorMessage } from "../../api/client";
+import { useConfirm } from "../../components/ConfirmDialog";
 import { useApp } from "../../state/AppContext";
 
 export function BackupPanel() {
@@ -12,6 +13,7 @@ export function BackupPanel() {
   const [staged, setStaged] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const [confirm, confirmDialog] = useConfirm();
 
   const download = async () => {
     setBusy(true);
@@ -31,7 +33,13 @@ export function BackupPanel() {
   };
 
   const restore = async (file: File) => {
-    if (!window.confirm(`Restore from ${file.name}? It replaces accounts, settings, zones and history at the next restart.`)) return;
+    const ok = await confirm({
+      title: `Restore from ${file.name}?`,
+      body: "It replaces accounts, settings, zones and history when CopperHound next restarts.",
+      confirmLabel: "Stage restore",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     setError(null);
     try {
@@ -88,6 +96,7 @@ export function BackupPanel() {
         </p>
       )}
       {error && <p className="error">{error}</p>}
+      {confirmDialog}
     </section>
   );
 }

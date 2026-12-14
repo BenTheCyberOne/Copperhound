@@ -6,6 +6,7 @@ import { KEEP_SECRET, SecretField, secretPayload, type SecretEdit } from "../../
 import { EmptyState } from "../../../components/StatusView";
 import { useApp } from "../../../state/AppContext";
 import { webHref } from "../../../util/format";
+import { useConfirm } from "../../../components/ConfirmDialog";
 
 const LABEL: Record<TicketTargetType, string> = { jira: "Jira", servicenow: "ServiceNow", webhook: "Webhook" };
 
@@ -154,8 +155,9 @@ function TargetDialog({ target, onClose, onSave }: { target: TicketTarget | null
   );
 }
 
-/** Notifications → Ticketing: where "Hand off…" creates tickets. */
+/** Notifications → Ticketing: where "Fix commands & tickets…" creates tickets. */
 export function TicketingTab() {
+  const [confirm, confirmDialog] = useConfirm();
   const { notify, track } = useApp();
   const [targets, setTargets] = useState<TicketTarget[] | null>(null);
   const [log, setLog] = useState<TicketRecord[]>([]);
@@ -180,7 +182,7 @@ export function TicketingTab() {
   };
 
   const remove = async (t: TicketTarget) => {
-    if (!targets || !window.confirm(`Delete ticket target “${t.name}”?`)) return;
+    if (!targets || !(await confirm({ title: `Delete ticket target “${t.name}”?`, body: "Tickets already created stay in that system; new ones can no longer go there.", confirmLabel: "Delete", danger: true }))) return;
     try {
       await save(targets.filter((x) => x.id !== t.id).map(toInput));
     } catch (e) {
@@ -194,7 +196,7 @@ export function TicketingTab() {
         <div>
           <h2>Ticketing</h2>
           <p className="muted small-text">
-            “Hand off…” in Remediation turns fix-list edges and plan steps into Jira issues, ServiceNow records or webhook events, each edge with its guidance and a
+            “Fix commands & tickets…” in Remediation turns fix-list edges and plan steps into Jira issues, ServiceNow records or webhook events, each edge with its guidance and a
             suggested command.
           </p>
         </div>
@@ -289,6 +291,7 @@ export function TicketingTab() {
           }}
         />
       )}
+      {confirmDialog}
     </section>
   );
 }

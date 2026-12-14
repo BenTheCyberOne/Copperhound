@@ -66,15 +66,16 @@ export function ImpactBar({ cut, percent, target = "Tier Zero", through }: { cut
   const other = target !== "Tier Zero";
   const using =
     through !== undefined ? (
-      <span className="muted small-text impact-through" title={`${through.toLocaleString()} principals have a path to ${target} that uses this finding`}>
+      <span className="muted small-text impact-line" title={`${through.toLocaleString()} principals have a path to ${target} that uses this finding`}>
         {through.toLocaleString()} can use it
       </span>
     ) : null;
   if (cut === 0) {
+    // Lead with who can use it: "0" alone reads as "harmless".
     return (
       <span className="impact-zero small-text" title={GLOSSARY.exposureImpact}>
-        <span className="muted">0 — other paths remain{other ? ` to ${target}` : ""}</span>
-        {using && <> · {using}</>}
+        {using}
+        <span className="muted impact-line">0 cut off: other paths remain{other ? ` to ${target}` : ""}</span>
       </span>
     );
   }
@@ -85,8 +86,8 @@ export function ImpactBar({ cut, percent, target = "Tier Zero", through }: { cut
       </div>
       <span className="small-text">
         −{cut.toLocaleString()} <span className="muted">({pctText(percent)}){other ? ` to ${target}` : ""}</span>
-        {using && <> · {using}</>}
       </span>
+      {using}
     </div>
   );
 }

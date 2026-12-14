@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { api, errorMessage, getSession, onForbidden, onUnauthorized, type Session } from "./api/client";
 import { BottomDock } from "./components/BottomDock";
 import { DetailsDrawer } from "./components/DetailsDrawer";
 import { Login } from "./components/Login";
 import { NavRail } from "./components/NavRail";
 import { Notices } from "./components/Notices";
+import { NotFound } from "./components/StatusView";
 import { Sidebar } from "./components/Sidebar";
 import { Tier0UnmarkDialog } from "./components/Tier0UnmarkDialog";
 import { TopBar } from "./components/TopBar";
@@ -77,23 +78,33 @@ function Workspace({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOu
       lastHash.current = window.location.hash || "#/explore";
     }
   }, [route, openSettings]);
-  const explore = route.view === "explore";
+  useGlobalKeys();
+  const explore = route.view === "explore" && !route.notFound;
+  const skipToContent = (e: MouseEvent) => {
+    e.preventDefault();
+    document.querySelector<HTMLElement>(explore ? "main.center" : "main.view")?.focus();
+  };
   return (
     <div className="app">
+      {/* Hash routing: a plain #main link would change the page, so move focus by hand. */}
+      <a href="#main" className="skip-link" onClick={skipToContent}>
+        Skip to content
+      </a>
       <TopBar onLogout={onLogout} />
       <div className="shell">
         <NavRail route={route} />
         {/* Explore stays mounted (canvas, tabs, editor state) while other views are open. */}
         <div className="workspace" hidden={!explore}>
           <Sidebar />
-          <main className="center">
+          <main className="center" tabIndex={-1}>
             <GraphCanvas active={explore} tableOpen={nodesTable} onToggleTable={toggleNodesTable} />
             <BottomDock nodesOpen={nodesTable} onCloseNodes={() => toggleNodesTable(false)} />
           </main>
           <DetailsDrawer />
         </div>
         {!explore && (
-          <main className="view" aria-label={route.view}>
+          <main className="view" aria-label={route.notFound ? "Page not found" : route.view} tabIndex={-1}>
+            {route.notFound && <NotFound />}
             {route.view === "filter" && <FilterView />}
             {route.view === "findings" && <FindingsView findingId={route.id} />}
             {route.view === "identities" && <IdentitiesView />}
@@ -101,7 +112,7 @@ function Workspace({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOu
             {route.view === "remediation" && <RemediationView />}
             {route.view === "posture" && <PostureView route={route} />}
             {route.view === "zones" && <ZonesView zoneId={route.id} />}
-            {route.view === "data" && <DataView />}
+            {route.view === "data" && <DataView section={route.id} />}
             {route.view === "reports" && <ReportsView />}
             {route.view === "alerts" && <AlertsView />}
             {route.view === "account" && <AccountView onSignedOut={onSignedOut} />}
@@ -114,6 +125,48 @@ function Workspace({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOu
       <Tier0UnmarkDialog />
     </div>
   );
+}
+
+/** Typing in a field (or a code editor) keeps its keys; shortcuts only apply elsewhere. */
+function isTyping(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  return target.closest("input, textarea, select") !== null;
+}
+
+/**
+ * Global shortcuts: "/" and Ctrl+K (Cmd+K) focus the search box, "?" opens Help.
+ * Not while typing, and not while a dialog is open.
+ */
+function useGlobalKeys() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || isTyping(e.target)) return;
+      if (document.querySelector("dialog[open]")) return;
+      const search = () => document.querySelector<HTMLInputElement>(".global-search input");
+      if ((e.key === "k" || e.key === "K") && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        const input = search();
+        if (!input) return;
+        e.preventDefault();
+        input.focus();
+        input.select();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "/") {
+        const input = search();
+        if (!input) return;
+        e.preventDefault();
+        input.focus();
+        input.select();
+      } else if (e.key === "?") {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("copperhound:help"));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 }
 
 export function App() {

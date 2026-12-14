@@ -11,14 +11,21 @@ export interface Route {
   /** Second path segment, e.g. a finding or zone id. */
   id: string | null;
   params: URLSearchParams;
+  /** The address named a view that does not exist (e.g. #/nope): show "Page not found". */
+  notFound?: boolean;
 }
+
+/** Addresses handled outside the view router (preferences dialog, SSO callback). */
+const SPECIAL = ["settings", "sso", "login"];
 
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");
   const [path = "", query = ""] = raw.split("?");
   const [first, second] = path.split("/").map((s) => decodeURIComponent(s));
-  const view = (VIEWS as readonly string[]).includes(first ?? "") ? (first as View) : "explore";
-  return { view, id: view === first && second ? second : null, params: new URLSearchParams(query) };
+  const known = (VIEWS as readonly string[]).includes(first ?? "");
+  const view = known ? (first as View) : "explore";
+  const notFound = !known && !!first && !SPECIAL.includes(first);
+  return { view, id: view === first && second ? second : null, params: new URLSearchParams(query), ...(notFound ? { notFound } : {}) };
 }
 
 export function routeHref(view: View, id?: string | null, params?: Record<string, string>): string {
@@ -39,4 +46,24 @@ export function useRoute(): Route {
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
   return route;
+}
+
+/**
+ * A page with unsaved edits can hold navigation: return true to stop the change (the page
+ * then restores the address itself and asks). Registered when this module loads, so it runs
+ * before every other hashchange listener, the router's included.
+ */
+type Blocker = (target: string) => boolean;
+let blocker: Blocker | null = null;
+
+window.addEventListener("hashchange", (e) => {
+  if (blocker?.(window.location.hash)) e.stopImmediatePropagation();
+});
+
+/** Installs a navigation blocker; call the returned function to remove it. */
+export function blockNavigation(b: Blocker): () => void {
+  blocker = b;
+  return () => {
+    if (blocker === b) blocker = null;
+  };
 }

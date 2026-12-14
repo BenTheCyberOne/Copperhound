@@ -86,8 +86,12 @@ export function Legend() {
               <span>Tier Zero</span>
             </div>
             <div className="legend-item static" title={GLOSSARY.owned}>
-              <span className="swatch ring" style={{ borderColor: OWNED_RING_COLOR }} />
-              <span>Owned</span>
+              <span className="swatch ring owned" style={{ borderColor: OWNED_RING_COLOR }} />
+              <span>Owned (thick red ring, red label)</span>
+            </div>
+            <div className="legend-item static" title="The object whose details are open">
+              <span className="swatch selected-halo" />
+              <span>Selected</span>
             </div>
             <div className="legend-item static" title={GLOSSARY.pathEdge}>
               <span className="swatch line" />

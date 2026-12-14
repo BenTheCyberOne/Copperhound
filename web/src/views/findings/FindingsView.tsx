@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../../api/client";
-import { KIND_CATEGORIES, SEVERITIES, type Finding, type Severity } from "../../api/types";
+import { KIND_CATEGORIES, SEVERITIES, type Finding, type Severity, type SeverityCounts } from "../../api/types";
+import { postureGrade } from "../../util/grade";
 import { EmptyState, StatusView } from "../../components/StatusView";
 import { useAnalysis } from "../../hooks/useAnalysis";
 import { routeHref } from "../../hooks/useRoute";
@@ -13,25 +14,64 @@ import { useEnvironment } from "../../hooks/useEnvironment";
 import { Term } from "../../components/Term";
 import { pctText } from "../../util/format";
 import { GLOSSARY } from "../../util/glossary";
+import { Checklist } from "../../help/Checklist";
+import { AcceptedRegister } from "./AcceptedRegister";
+
+/** What cuts the most exposure: practices (kinds of access), measured by simulation. */
+function LeversBox({ generation }: { generation: number | null }) {
+  const levers = useAnalysis(() => api.zoneLevers("tier0"), `levers|${generation}`);
+  const shown = (levers.data?.levers ?? []).filter((l) => l.percent >= 1).slice(0, 3);
+  if (shown.length === 0) return null;
+  return (
+    <section className="card levers-box" aria-labelledby="levers-title">
+      <h2 id="levers-title">
+        What cuts the most <Term k="exposure">exposure</Term>
+      </h2>
+      <p className="muted small-text">
+        Single findings often cut little on their own, because principals have other routes. These <Term k="lever">practices</Term> remove a
+        whole kind of access everywhere (measured by simulating it):
+      </p>
+      <ul>
+        {shown.map((l) => (
+          <li key={l.kind}>
+            <strong>{l.action}</strong>: {pctText(l.percent)} of exposure ({l.principals_cut.toLocaleString()} principals lose every path)
+          </li>
+        ))}
+      </ul>
+      <a href={routeHref("remediation")}>Plan the fixes (Remediation)</a>
+    </section>
+  );
+}
 
 /** The headline above the list: hygiene, share of principals that reach Tier Zero, report link.
  * Hygiene is the live score (accepted risks count at once, as on Posture), not the last snapshot's. */
-function SummaryStrip({ refresh }: { refresh: string }) {
+function SummaryStrip({ refresh, open }: { refresh: string; open?: SeverityCounts }) {
   const { generation } = useCatalog();
   const posture = useAnalysis(api.posture, `posture|${generation}`);
   const compliance = useAnalysis(api.compliance, `compliance|${generation}|${refresh}`);
   const last = posture.data?.[posture.data.length - 1];
   if (!last) return null;
   const hygiene = compliance.data?.hygiene ?? last.scores?.hygiene;
+  const grade = open ? postureGrade(last.exposure_percent, open.critical, open.high) : null;
   return (
     <div className="summary-strip" role="group" aria-label="Summary">
+      {grade && (
+        <a className="summary-item" href={routeHref("reports")} title={`Posture grade ${grade.letter}: ${grade.why}. The report leads with this grade.`}>
+          <span className={`summary-value grade grade-${grade.letter.toLowerCase()}`}>{grade.letter}</span>
+          <span className="summary-label">
+            posture <Term k="grade">grade</Term>
+          </span>
+        </a>
+      )}
       {hygiene !== undefined && (
         <a className="summary-item" href={routeHref("posture")} title="Hygiene score: share of checked findings with nothing open, weighted by severity (Posture)">
           <span className="summary-value">{Math.round(hygiene)}</span>
-          <span className="summary-label">hygiene score /100</span>
+          <span className="summary-label">
+            <Term k="hygiene">hygiene score</Term> /100 (higher is better)
+          </span>
         </a>
       )}
-      <a className="summary-item" href={routeHref("zones", "tier0")} title="See who can reach Tier Zero and the choke points (Zones)">
+      <a className="summary-item" href={routeHref("zones", "tier0")} title="See who can reach Tier Zero and the choke points (Tier Zero page)">
         <span className={`summary-value ${last.exposure_percent > 0 ? "warn-text" : "ok-text"}`}>{pctText(last.exposure_percent)}</span>
         <span className="summary-label">
           of <Term k="principals">principals</Term> can reach <Term k="tier0">Tier Zero</Term>
@@ -87,7 +127,8 @@ function FindingsList() {
         (severities.size === 0 || severities.has(f.severity)) &&
         (!category || f.category === category) &&
         (!kind || f.kind === kind) &&
-        (status === "all" || (status === "accepted") === !!f.accepted) &&
+        // Accepted risks: findings accepted as a whole or with items accepted one by one.
+        (status === "all" || (status === "accepted" ? !!f.accepted || (f.accepted_items ?? 0) > 0 : !f.accepted)) &&
         (!q || [f.title, f.description, f.id, ...f.mitre].some((s) => s.toLowerCase().includes(q))),
     );
     const cmp = compare[sort.key];
@@ -127,8 +168,17 @@ function FindingsList() {
         </div>
       </header>
 
-      <SummaryStrip refresh={state.data ? `${state.data.accepted_count ?? 0}|${state.data.findings.reduce((n, f) => n + (f.accepted_items ?? 0), 0)}` : ""} />
+      <SummaryStrip
+        refresh={state.data ? `${state.data.accepted_count ?? 0}|${state.data.findings.reduce((n, f) => n + (f.accepted_items ?? 0), 0)}` : ""}
+        open={env ? undefined : state.data?.summary}
+      />
       <StatusView state={state} what="findings" />
+      {state.data && !env && (
+        <>
+          <Checklist topFinding={state.data.findings.find((x) => !x.accepted)?.id ?? null} />
+          <LeversBox generation={generation} />
+        </>
+      )}
       {state.data && (
         <>
           <div className="sev-cards" role="group" aria-label="Filter by severity">
@@ -167,11 +217,32 @@ function FindingsList() {
               <option value="edges">Edge findings</option>
               <option value="nodes">Node findings</option>
             </select>
-            <span className="muted small-text">
-              {rows.length} of {state.data.findings.length} · snapshot <code>{state.data.snapshot_id}</code> · {Math.round(state.data.computed_ms)} ms
+            <div className="seg" role="radiogroup" aria-label="Order">
+              <button type="button" role="radio" aria-checked={sort.key === "severity"} className={sort.key === "severity" ? "on" : ""} onClick={() => setSort({ key: "severity", desc: false })}>
+                By severity
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={sort.key === "exposure"}
+                className={sort.key === "exposure" ? "on" : ""}
+                onClick={() => setSort({ key: "exposure", desc: true })}
+                title="Findings whose fix cuts the most principals off Tier Zero first"
+              >
+                By paths cut
+              </button>
+            </div>
+            <span className="muted small-text" title={`Snapshot ${state.data.snapshot_id}, computed in ${Math.round(state.data.computed_ms)} ms`}>
+              {rows.length} of {state.data.findings.length} findings
             </span>
           </div>
           <NotCheckedNote generation={generation} />
+          {status === "accepted" && (
+            <AcceptedRegister
+              refresh={`${generation}|${state.data.accepted_count ?? 0}|${state.data.findings.reduce((n, x) => n + (x.accepted_items ?? 0), 0)}`}
+              onChange={state.reload}
+            />
+          )}
 
           {state.data.findings.length === 0 ? (
             <EmptyState title="No findings">Nothing in this graph matched a detection.</EmptyState>
@@ -186,7 +257,7 @@ function FindingsList() {
                     {th("title", "Finding")}
                     {th("category", "Category", "wide-only")}
                     {th("count", "Count", "num")}
-                    {th("exposure", "Exposure impact ⓘ", "", GLOSSARY.exposureImpact)}
+                    {th("exposure", "Exposure impact", "", GLOSSARY.exposureImpact)}
                   </tr>
                 </thead>
                 <tbody>
@@ -226,7 +297,9 @@ function FindingsList() {
                             through={f.exposure.principals_through}
                           />
                         ) : (
-                          <span className="muted small-text">—</span>
+                          <span className="muted small-text" title="Not measured as paths cut: this finding lists accounts or computers with a risky setting. Open it for what it allows.">
+                            not measured
+                          </span>
                         )}
                       </td>
                     </tr>

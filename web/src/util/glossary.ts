@@ -1,4 +1,6 @@
-// Short, plain explanations of the terms the UI uses, for tooltips.
+// Short, plain explanations of the terms the UI uses: the glossary popovers
+// (Term), title tooltips and Help → Glossary. Each entry reads
+// "Name: explanation"; the name is what the glossary lists.
 
 export const GLOSSARY = {
   tier0:
@@ -6,7 +8,7 @@ export const GLOSSARY = {
   principals:
     "Principals: enabled users, computers, Entra users, service principals and devices outside Tier Zero. Disabled accounts and objects such as groups or OUs are not counted.",
   chokePoint:
-    "Choke point: a single relationship that many attack paths go through. Removing it cuts all of those paths at once.",
+    "Choke point: a single relationship that many shortest attack paths go through. Removing it cuts the paths through it, but principals with another route keep a path: 'Cuts' shows how many lose every path.",
   traversable:
     "Traversable: a relationship an attacker can actually use to move from one object to the next. Non-traversable ones are informational.",
   attackEdge: "Attack edge: a relationship an attacker can use to take over the next object.",
@@ -14,8 +16,58 @@ export const GLOSSARY = {
   nonTraversable: "Non-traversable: informational (e.g. CrossForestTrust, SyncedToADGroup), never part of an attack path.",
   owned: "Owned: marked as already compromised, as a starting point for paths.",
   exposureImpact:
-    "Principals that would lose every path to Tier Zero if this finding were fixed. 0 means other paths remain: fix several findings together. “Can use it”: principals with at least one path through it.",
+    "Exposure impact: principals that would lose every path to Tier Zero if this finding were fixed. 0 means other paths remain: fix several findings together. “Can use it”: principals with at least one path through it.",
+  exposure:
+    "Exposure: how many principals have at least one attack path to Tier Zero (or to a zone). The headline percentage is those principals out of all principals outside Tier Zero. Lower is better.",
+  hygiene:
+    "Hygiene score: 0 to 100, higher is better. The share of checked findings with nothing open, weighted by severity. Accepted risks count as closed.",
+  grade:
+    "Posture grade: A to F, the report's headline. F: half or more of the principals can reach Tier Zero, or three or more critical findings are open. A: no principal outside Tier Zero has a path to it.",
+  finding:
+    "Finding: a misconfiguration CopperHound checks for, with the objects or relationships it affects, why it matters and how to fix it.",
+  edgeFinding:
+    "Edge finding: a finding that lists relationships (one object's right over another). A node finding lists objects with a risky setting instead, such as accounts you can Kerberoast.",
+  edge: "Relationship (edge): one object's right over, or link to, another, such as MemberOf, AdminTo or GenericAll. Attack paths are chains of them.",
+  attackPath: "Attack path: a chain of relationships an attacker can follow, one step at a time, from an object they control to the one they want.",
+  derived:
+    "Derived: worked out by CopperHound from other collected data rather than read directly, such as DCSync from the two replication rights, or Tier Zero through membership of a Tier Zero group.",
+  zone: "Zone: a set of objects you protect, defined by a query. Tier Zero is the built-in zone; others (say, finance servers) get their own exposure and choke points.",
+  flow: "Paths through it: how many principals' shortest paths into the zone use this relationship, split across equally short paths. It is not how many lose access when it is removed: see Cuts.",
+  cuts: "Cuts: how many principals lose every path if only this one relationship is removed. Often 0: most have another route.",
+  lever:
+    "Lever: a practice that removes a whole kind of relationship at once, such as keeping privileged accounts off computers that others administer. Its effect is measured by simulating the removal.",
+  fixList:
+    "Fix list: the relationships, kinds and objects you plan to remove. Run simulation shows how much exposure would go; Fix commands & tickets turns the list into PowerShell or tickets.",
+  acceptedRisk:
+    "Accepted risk: a finding, or one item of it, that you decided to keep, with a reason and an expiry date. It no longer counts as open but is still shown.",
+  snapshot: "Snapshot: the state of the data after one ingest (graph, findings and scores). Posture compares snapshots over time.",
+  ingest: "Ingest (rebuild the graph): read every uploaded file and build the graph, findings and scores from them.",
+  session:
+    "Session (HasSession): an account was signed in on a computer, so its credentials may be in memory there. Whoever controls the computer can take them.",
+  tiers:
+    "Tier 1 and Tier 2: servers and the accounts that administer them (Tier 1); workstations and their users (Tier 2). A sign-in from a higher tier onto a lower one leaves credentials where they are easier to steal.",
+  kerberoast:
+    "Kerberoasting: any domain user can request a service ticket for an account with a service principal name (SPN) and try to crack its password offline. Short passwords fall quickly.",
+  asrep:
+    "AS-REP roasting: an account set to not require Kerberos pre-authentication lets anyone on the network request data encrypted with its password, and crack it offline.",
+  dcsync:
+    "DCSync: the directory replication rights on a domain. They let an account ask a domain controller for every password hash, krbtgt's included, which means control of the domain.",
+  delegation:
+    "Unconstrained delegation: a computer that receives the full Kerberos ticket of anyone who signs in to it. Make a domain controller connect to it and you have the DC's ticket.",
+  adcs: "ESC1, ESC8, …: known ways to abuse Active Directory Certificate Services (certificate templates or CA settings) to get a certificate that signs in as someone else.",
+  laps: "LAPS: gives each computer its own rotated local administrator password, stored in AD. Whoever can read it can sign in to that computer as administrator.",
+  gmsa: "gMSA: a group managed service account. Windows sets a long random password and rotates it, so it cannot be cracked.",
+  chql: "CHQL: CopperHound's query language, a read-only dialect of Cypher, the language BloodHound uses. Most BloodHound queries run unchanged.",
 } as const;
+
+export type GlossaryKey = keyof typeof GLOSSARY;
+
+/** The glossary's name for a term ("Tier Zero") and its explanation. */
+export function glossaryEntry(k: GlossaryKey): { name: string; text: string } {
+  const s: string = GLOSSARY[k];
+  const i = s.indexOf(": ");
+  return i > 0 ? { name: s.slice(0, i), text: s.slice(i + 2) } : { name: k, text: s };
+}
 
 /** ATT&CK technique names for the ids CopperHound's findings and detections use. */
 export const MITRE_NAMES: Record<string, string> = {

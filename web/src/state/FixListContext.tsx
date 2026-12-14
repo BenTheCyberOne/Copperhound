@@ -64,6 +64,8 @@ interface FixListState {
   removeNode: (n: Node) => void;
   setZone: (zone: string) => void;
   clear: () => void;
+  /** Puts back a whole list (Undo after Clear; "Remove resolved" after a re-ingest). */
+  replace: (l: FixList) => void;
   /** Builds a request with ids valid for the current graph; reports items no longer found. */
   prepare: () => Promise<{ request: SimulateRequest; missing: number }>;
 }
@@ -203,6 +205,7 @@ export function FixListProvider({ username, children }: { username: string; chil
       removeNode: (n) => update((l) => ({ ...l, nodes: l.nodes.filter((x) => x.objectid !== n.objectid) })),
       setZone: (zone) => update((l) => ({ ...l, zone })),
       clear: () => update((l) => ({ ...EMPTY, zone: l.zone })),
+      replace: (next) => update(() => next),
       prepare,
     }),
     [list, addEdges, update, generation, prepare],

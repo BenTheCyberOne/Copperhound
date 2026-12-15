@@ -111,6 +111,8 @@ pub async fn clear(State(st): St, Extension(who): Extension<Principal>, Json(r):
                 for e in std::fs::read_dir(&up).map_err(|e| ApiError::from(anyhow::anyhow!("{e}")))?.flatten() {
                     if e.path().is_file() && std::fs::remove_file(e.path()).is_ok() {
                         removed.push(e.file_name().to_string_lossy().into_owned());
+                    } else if e.file_name() == LEGACY_DEMO_DIR && e.path().is_dir() && std::fs::remove_dir_all(e.path()).is_ok() {
+                        removed.push(format!("{LEGACY_DEMO_DIR}/"));
                     }
                 }
             }
@@ -187,15 +189,19 @@ pub async fn clear(State(st): St, Extension(who): Extension<Principal>, Json(r):
     Ok(Json(out))
 }
 
-/// Name of the uploads subfolder `POST /database/demo` writes.
-pub const DEMO_DIR: &str = "demo-synthetic";
+/// The upload `POST /database/demo` writes: one zip, listed, deleted and
+/// cleared like any other upload.
+pub const DEMO_FILE: &str = "demo-synthetic.zip";
+/// The uploads subfolder pre-release builds wrote the demo to; cleared with
+/// the uploads so it never merges into a later real ingest.
+const LEGACY_DEMO_DIR: &str = "demo-synthetic";
 
 /// `POST /database/demo` (admin): fill an empty server with made-up demo
 /// data (one synthetic domain, collector-like properties) and ingest it, so a
 /// first look needs no collector run. Refused (`409`) when anything is
 /// uploaded already, a graph is loaded or stored (retention or the Danger
-/// zone can empty the uploads under a real graph), or an ingest is running. Delete it later under Data →
-/// Uploads (the `demo-synthetic` folder) or the Danger zone.
+/// zone can empty the uploads under a real graph), or an ingest is running.
+/// Delete it later under Data → Uploads (`demo-synthetic.zip`) or the Danger zone.
 pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result<Json<Value>, ApiError> {
     let dir = st.uploads_dir();
     let busy = st.jobs.lock().iter().any(|j| j.state == "queued" || j.state == "running");
@@ -207,10 +213,32 @@ pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result
             "demo data only loads into an empty server: clear the uploads and the loaded graph first (Data → Danger zone)",
         ));
     }
-    let out = dir.join(DEMO_DIR);
-    tokio::task::spawn_blocking(move || {
+    let tmp = st.data_dir.join("demo-tmp");
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        use std::io::Write;
+        let _ = std::fs::remove_dir_all(&tmp);
         let cfg = ch_synth::SynthConfig { users: 2000, computers: 400, groups: 150, seed: 7 };
-        ch_synth::generate_with(&cfg, &ch_synth::SynthOptions { domains: 1, rich_props: true }, &out)
+        let made = ch_synth::generate_with(&cfg, &ch_synth::SynthOptions { domains: 1, rich_props: true }, &tmp)?;
+        std::fs::create_dir_all(&dir)?;
+        // Written under another name, then renamed: never a half-written upload.
+        let part = dir.join(format!("{DEMO_FILE}.part"));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&part)?);
+        // Entries dated now (UTC): ingest reads a zip entry's time as the
+        // collection time, and the zip default (1980) would make it stale.
+        let now = now_rfc3339();
+        let n = |a: usize, b: usize| now.get(a..b).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+        let when = zip::DateTime::from_date_and_time(n(0, 4), n(5, 7) as u8, n(8, 10) as u8, n(11, 13) as u8, n(14, 16) as u8, n(17, 19) as u8)
+            .map_err(|e| anyhow::anyhow!("zip time: {e}"))?;
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).last_modified_time(when);
+        for f in &made.files {
+            let name = f.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow::anyhow!("demo file name"))?;
+            zip.start_file(name, opts)?;
+            zip.write_all(&std::fs::read(f)?)?;
+        }
+        zip.finish()?;
+        std::fs::rename(&part, dir.join(DEMO_FILE))?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
     })
     .await
     .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))?
@@ -225,7 +253,7 @@ pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result
         path: "/api/v1/database/demo".into(),
         status: 200,
         ip: None,
-        detail: Some(format!("made-up demo data written to uploads/{DEMO_DIR}")),
+        detail: Some(format!("made-up demo data written to uploads/{DEMO_FILE}")),
     });
-    Ok(Json(json!({ "job_id": job, "folder": DEMO_DIR })))
+    Ok(Json(json!({ "job_id": job, "file": DEMO_FILE })))
 }

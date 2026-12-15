@@ -1708,9 +1708,10 @@ the parts that ran). Users, SSO / notification settings and the audit log are ne
 audited as `database-cleared`. The web UI offers it under Data → Database management.
 
 `POST /database/demo` loads made-up demo data into an empty server: one synthetic domain (2,000 users,
-400 computers, 150 groups, with collector-like properties), written to `uploads/demo-synthetic/` and ingested
-→ `{"job_id", "folder": "demo-synthetic"}`. `409` when anything is uploaded already or an ingest is running.
-Delete the folder (or everything, above) before loading real data. Audited as `demo-data-loaded`.
+400 computers, 150 groups, with collector-like properties), written as the upload `demo-synthetic.zip` and
+ingested → `{"job_id", "file": "demo-synthetic.zip"}`. `409` when anything is uploaded already, a graph is
+loaded or kept, or an ingest is running. Delete that upload (or everything, above) before loading real data.
+Audited as `demo-data-loaded`.
 
 ---
 

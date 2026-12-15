@@ -598,7 +598,7 @@ export const api = {
   ingest: () => call<IngestResponse>("POST", "/ingest"),
   clearDatabase: (r: ClearRequest) => call<ClearResponse>("POST", "/database/clear", { body: r }),
   /** Made-up demo data into an empty server (admin), then an ingest. */
-  loadDemo: () => call<{ job_id: string; folder: string }>("POST", "/database/demo"),
+  loadDemo: () => call<{ job_id: string; file: string }>("POST", "/database/demo"),
   collectors: () => call<CollectorInfo[]>("GET", "/collectors"),
   quality: () => call<QualityResponse>("GET", "/quality"),
   kindStyles: () => call<Record<string, KindStyle>>("GET", "/kind-styles"),

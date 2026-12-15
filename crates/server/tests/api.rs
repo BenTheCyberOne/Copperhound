@@ -2388,6 +2388,58 @@ async fn demo_data_loads_into_an_empty_server_only() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// The demo is one upload like any other: listed, and gone after clearing the
+/// uploads, so it never merges into a later real ingest. A demo folder left by
+/// a pre-release build goes too.
+#[tokio::test(flavor = "multi_thread")]
+async fn demo_data_is_an_ordinary_upload() {
+    let data = std::env::temp_dir().join(format!("ch-server-demo-upload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    let (s, v) = call(&app, json_req("POST", "/api/v1/database/demo", Some(&t), json!({}))).await;
+    assert_eq!((s, v["file"].as_str()), (StatusCode::OK, Some("demo-synthetic.zip")), "{v}");
+    let job = v["job_id"].as_str().unwrap().to_string();
+    for _ in 0..600 {
+        let (_, j) = call(&app, get(&format!("/api/v1/jobs/{job}"), &t)).await;
+        if j["state"] == "done" {
+            break;
+        }
+        assert_ne!(j["state"], "failed", "{j}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_, stats) = call(&app, get("/api/v1/stats", &t)).await;
+    assert!(stats["nodes"].as_u64().unwrap() > 2000, "the zip ingests: {stats}");
+    let (_, v) = call(&app, get("/api/v1/uploads", &t)).await;
+    let names: Vec<&str> = v.as_array().unwrap().iter().filter_map(|u| u["name"].as_str()).collect();
+    assert_eq!(names, ["demo-synthetic.zip"], "{v}");
+    assert!(!data.join("demo-tmp").exists() && !data.join("uploads/demo-synthetic.zip.part").exists());
+    // Collected now: the zip entries carry the time (the format's 1980 default would be ignored).
+    let graph = std::fs::read_dir(data.join("graphs")).unwrap().flatten().next().unwrap().path();
+    let meta: Value = serde_json::from_slice(&std::fs::read(graph.join("meta.json")).unwrap()).unwrap();
+    let sources = meta["ingest"]["sources"].as_array().unwrap();
+    let today = &ch_server::state::now_rfc3339()[..10];
+    assert!(
+        !sources.is_empty() && sources.iter().all(|s| s["collected_at_source"] == "zip-entry" && s["collected_at"].as_str().is_some_and(|a| a.starts_with(today))),
+        "{sources:?}"
+    );
+    std::fs::create_dir_all(data.join("uploads/demo-synthetic")).unwrap();
+    std::fs::write(data.join("uploads/demo-synthetic/synth_users.json"), "{}").unwrap();
+    let (s, v) = call(&app, json_req("POST", "/api/v1/database/clear", Some(&t), json!({"confirm": "DELETE", "uploads": "all", "rebuild": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut removed: Vec<&str> = v["uploads_removed"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    removed.sort_unstable();
+    assert_eq!(removed, ["demo-synthetic.zip", "demo-synthetic/"], "{v}");
+    assert!(std::fs::read_dir(data.join("uploads")).unwrap().next().is_none(), "nothing left to merge into a real ingest");
+    let (_, h) = call(&app, Request::builder().uri("/api/v1/health").body(Body::empty()).unwrap()).await;
+    assert_eq!(h["graph_loaded"], false, "{h}");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn update_check_is_off_by_default_and_follows_the_configured_repo() {
     // A stand-in releases API: a fork with a stable release, a newer pre-release and a draft.

@@ -325,3 +325,23 @@ fn adcs_composition() {
     assert!(compose(g, du, dom, g.edge_kind_id("MemberOf").unwrap()).is_none());
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Only CA records say which templates are published: with the CAs
+/// collected, an unpublished template leaves Tier Zero; without them, every
+/// template keeps it.
+#[test]
+fn unpublished_templates_need_collected_cas() {
+    let d = dir("adcs-unpublished");
+    ad_fixture(&d);
+    write(&d, "t_more_certtemplates.json", "certtemplates", json!([{"ObjectIdentifier": "T-0003", "Properties": {"name": "SPARE@CORP.LOCAL", "domainsid": D}, "Aces": []}]));
+    let tier0 = |b: &ch_ingest::Built, q: &str| b.graph.has_flag(b.graph.lookup(q).unwrap_or_else(|| panic!("missing {q}")), flags::TIER0);
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    assert!(tier0(&b, "T-0001") && tier0(&b, "T-0002"), "published");
+    assert!(!tier0(&b, "T-0003"), "the collected CA does not publish it");
+    fs::remove_file(d.join("t_enterprisecas.json")).unwrap();
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    for t in ["T-0001", "T-0002", "T-0003"] {
+        assert!(tier0(&b, t), "{t}: no CA collected, so nothing says it is unpublished");
+    }
+    let _ = fs::remove_dir_all(&d);
+}

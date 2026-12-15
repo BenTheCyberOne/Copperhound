@@ -24,7 +24,7 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   **Data retention → Past graphs kept** lower (0 keeps none) if disk is tight.
 - Rebuild again after this release, and expect exposure to move: enabled accounts now count as members of
   Authenticated Users and Everyone, so rights given to those groups (or groups nested under them) become
-  exposure; partner domains you only reference and templates no CA publishes are no longer Tier Zero;
+  exposure; partner domains you only reference and templates no collected CA publishes are no longer Tier Zero (with no CA data, templates keep it);
   `SyncedToADUser` needs the new `password_writeback` ingest setting (Admin → Server) if you use Entra password
   writeback.
 - *Unconstrained delegation outside Tier Zero* (`coerce-to-tgt`) now lists accounts, not one edge per domain.

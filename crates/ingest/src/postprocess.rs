@@ -61,6 +61,9 @@ pub fn tier0_nodes(g: &Graph) -> Vec<u32> {
 /// - certificate templates not published to any enterprise CA: no CA issues
 ///   from them. Control of a published template is control of what its CAs
 ///   issue (ESC4), whatever its current settings, so those stay Tier Zero.
+///   Only CA records say what is published, so a template stays Tier Zero
+///   unless an enterprise CA of its forest (of any forest, when the
+///   template's domain is unknown) was collected.
 ///
 /// Well-known Tier Zero and collector high-value flags are left alone.
 pub fn default_tier0_exceptions(g: &Graph) -> Vec<u32> {
@@ -68,6 +71,23 @@ pub fn default_tier0_exceptions(g: &Graph) -> Vec<u32> {
     let sft = g.edge_kind_id("SameForestTrust");
     let cft = g.edge_kind_id("CrossForestTrust");
     let published_to = g.edge_kind_id("PublishedTo");
+    // Forests with a collected enterprise CA, by domain; `None` for a CA of unknown domain.
+    let mut ca_domains: ahash::AHashSet<Option<u32>> = ahash::AHashSet::new();
+    let forests = std::sync::OnceLock::new();
+    for i in 0..g.node_count() as u32 {
+        if g.kind(i) == NodeKind::EnterpriseCa && collected(i) {
+            match domain_of(g, i) {
+                Some(d) => ca_domains.extend(forests.get_or_init(|| Forests::new(g)).forest(d).into_iter().map(Some)),
+                None => {
+                    ca_domains.insert(None);
+                }
+            }
+        }
+    }
+    let cas_known = |t: u32| match domain_of(g, t) {
+        Some(d) => ca_domains.contains(&Some(d)) || ca_domains.contains(&None),
+        None => !ca_domains.is_empty(),
+    };
     let mut out = Vec::new();
     for i in 0..g.node_count() as u32 {
         if !g.has_flag(i, ch_model::flags::TIER0) || g.has_flag(i, ch_model::flags::HIGHVALUE) {
@@ -100,7 +120,7 @@ pub fn default_tier0_exceptions(g: &Graph) -> Vec<u32> {
                     let (ds, ks) = g.out_edges(i);
                     ds.iter().zip(ks).any(|(&d, &kk)| kk == k && g.kind(d) == NodeKind::EnterpriseCa)
                 });
-                if !published {
+                if !published && cas_known(i) {
                     out.push(i);
                 }
             }

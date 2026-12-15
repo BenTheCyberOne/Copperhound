@@ -132,7 +132,7 @@ fn record(st: &AppState, g: &Graph, snapshot_id: &str, tier0: &[u32], findings: 
 /// Item counts, accepted findings and not-checked findings for the scores.
 fn score_inputs(st: &AppState, g: &Graph, findings: &[FindingResult]) -> (BTreeMap<String, u64>, HashSet<String>, HashSet<String>) {
     let counts = findings.iter().map(|f| (f.def.id.to_string(), f.items.len() as u64)).collect();
-    let accepted = crate::risk::active(st).into_keys().collect();
+    let accepted = crate::risk::active_for(st, findings, g).into_keys().collect();
     let not_checked = ch_analysis::coverage::gaps(g).iter().flat_map(|gap| gap.findings.iter().map(|f| f.id.to_string())).collect();
     (counts, accepted, not_checked)
 }

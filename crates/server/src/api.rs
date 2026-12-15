@@ -2,7 +2,7 @@
 
 use crate::audit::AuditEntry;
 use crate::auth::{LoginError, Role};
-use crate::state::{now_rfc3339, AppState, Job};
+use crate::state::{now_rfc3339, AppState, Job, Marks};
 use axum::extract::{Multipart, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::Next;
@@ -762,30 +762,55 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
                 ));
             }
         }
-        let ingest_t0 = st2.ingest_tier0.read().get(id as usize / 64).is_some_and(|w| w >> (id % 64) & 1 == 1);
+        let ingest_root = st2.ingest_tier0_roots.read().get(id as usize / 64).is_some_and(|w| w >> (id % 64) & 1 == 1);
         let mut detail = Vec::new();
+        let mut marks = st2.marks.lock();
         if let Some(o) = r.owned {
             let was = g.has_flag(id, flags::OWNED);
             g.set_flag(id, flags::OWNED, o);
+            Marks::set(&mut marks.owned, &oid, o);
             detail.push(format!("owned {was} -> {o}"));
         }
-        let mut marks = st2.marks.lock();
-        marks.mark(&oid, r.owned, r.tier0, ingest_t0);
         if let Some(t) = r.tier0 {
             let was = g.has_flag(id, flags::TIER0);
-            // Marking an object ingest made Tier Zero stores no mark: it goes
-            // back to ingest's own decision, derived again when the rules reach
-            // it (a member of Domain Admins), else a Tier Zero root.
-            let restore = t && ingest_t0;
-            g.set_flag(id, flags::TIER0, t && !restore);
-            // Group members, containers and linked GPOs follow the mark.
-            let mut changed = reapply_tier0_marks(g, &marks);
-            if restore && !g.has_flag(id, flags::TIER0) {
-                g.set_flag(id, flags::TIER0, true);
-                changed = reapply_tier0_marks(g, &marks);
+            let listed = |l: &[String]| l.iter().any(|x| x == &oid);
+            // Group members, containers and linked GPOs follow every mark.
+            // Before deriving again from the marks, the node goes back to its
+            // own ingest state: a mark taken away must not leave its flag behind.
+            let rederive = |g: &mut ch_store::Graph, marks: &Marks| {
+                g.set_flag(id, flags::TIER0, ingest_root);
+                reapply_tier0_marks(g, marks)
+            };
+            let mut changed;
+            if t {
+                // Marking an object you unmarked undoes the unmark: it is back
+                // to the rules. Otherwise the mark is stored, unless ingest made
+                // the object Tier Zero by a rule of its own (Domain Admins).
+                let undo = listed(&marks.tier0_remove);
+                Marks::set(&mut marks.tier0_remove, &oid, false);
+                Marks::set(&mut marks.tier0_add, &oid, !undo && !ingest_root);
+                changed = rederive(g, &marks);
+                if !g.has_flag(id, flags::TIER0) {
+                    // The rules no longer reach it (its group was unmarked).
+                    Marks::set(&mut marks.tier0_add, &oid, true);
+                    changed = rederive(g, &marks);
+                }
+            } else {
+                // Unmarking an object you marked undoes the mark; if it is
+                // still Tier Zero (through a group or a container), or was Tier
+                // Zero without a mark of its own, the unmark is stored.
+                let undo = listed(&marks.tier0_add);
+                Marks::set(&mut marks.tier0_add, &oid, false);
+                Marks::set(&mut marks.tier0_remove, &oid, !undo && was);
+                changed = rederive(g, &marks);
+                if g.has_flag(id, flags::TIER0) {
+                    Marks::set(&mut marks.tier0_remove, &oid, true);
+                    changed = rederive(g, &marks);
+                }
             }
+            let now = g.has_flag(id, flags::TIER0);
             loaded.tier0_cache = None;
-            detail.push(format!("tier0 {was} -> {t} ({changed} derived)"));
+            detail.push(format!("tier0 {was} -> {now} ({changed} derived)"));
         }
         marks.save(&st2.marks_path())?;
         crate::view::invalidate(&st2);

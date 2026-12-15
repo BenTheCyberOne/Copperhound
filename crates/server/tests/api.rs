@@ -2101,7 +2101,7 @@ async fn persona_fixes_api() {
     }
     std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
     let (st, _) = AppState::new(data.clone(), None).unwrap();
-    let app = ch_server::router(st);
+    let app = ch_server::router(st.clone());
     let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
     let t = v["token"].as_str().unwrap().to_string();
     let t = t.as_str();
@@ -2218,6 +2218,23 @@ async fn persona_fixes_api() {
     let (_, _) = call(&app, json_req("PUT", "/api/v1/findings/dcsync-non-tier0/acceptance", Some(t), json!({"reason": "also expected", "items": [keys[1]]}))).await;
     let (_, list) = call(&app, get("/api/v1/findings", t)).await;
     assert!(row(&list)["accepted"]["reason"].as_str().unwrap().starts_with("Every item accepted one by one"), "{}", row(&list));
+    // The posture snapshot of a rebuild scores that finding as accepted, as /compliance does.
+    ingest_and_wait(&app, t).await;
+    wait_findings(&app, t).await;
+    let (_, p) = call(&app, get("/api/v1/posture", t)).await;
+    let last = p.as_array().unwrap().last().unwrap().clone();
+    let (_, c) = call(&app, get("/api/v1/compliance", t)).await;
+    assert!(c["hygiene"].is_number() && last["scores"]["hygiene"] == c["hygiene"], "snapshot {} vs compliance {}", last["scores"], c["hygiene"]);
+    // A truncated finding is never accepted item by item: items past the cap were never listed.
+    {
+        let a = ch_server::analysis::current_analysis(&st).unwrap();
+        let guard = st.graph.read();
+        let g = &guard.as_ref().unwrap().graph;
+        let mut f: Vec<_> = a.findings.iter().filter(|f| f.def.id == "dcsync-non-tier0").cloned().collect();
+        assert!(ch_server::risk::active_for(&st, &f, g).contains_key("dcsync-non-tier0"));
+        f[0].truncated = true;
+        assert!(!ch_server::risk::active_for(&st, &f, g).contains_key("dcsync-non-tier0"));
+    }
     let (s, _) = call(&app, json_req("DELETE", &format!("/api/v1/findings/dcsync-non-tier0/acceptance?item={}", keys[1].replace('|', "%7C")), Some(t), json!({}))).await;
     assert_eq!(s, StatusCode::OK);
     let (_, list) = call(&app, get("/api/v1/findings", t)).await;
@@ -2267,6 +2284,27 @@ async fn persona_fixes_api() {
     let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{repl}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
     assert_eq!(s, StatusCode::OK);
     assert!(!tier0(repl).await && tier0(carol).await, "CAROL keeps her own mark");
+    // Unmarking her undoes her mark: the group is unmarked, so she is not Tier Zero.
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{carol}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!tier0(carol).await);
+    // Unmarking an object that is Tier Zero only through a marked group takes it out.
+    let (_, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{repl}/marks"), Some(t), json!({"tier0": true}))).await;
+    assert!(tier0(carol).await, "member of the marked group again");
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{carol}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call(&app, get(&format!("/api/v1/nodes/{carol}"), t)).await;
+    assert_eq!((v["tier0"].clone(), v["tier0_unmarked"].clone()), (json!(false), json!(true)), "{v}");
+    let (_, a) = call(&app, get("/api/v1/audit", t)).await;
+    let last = a["entries"].as_array().unwrap().iter().find(|e| e["action"] == "POST /nodes/{id}/marks").unwrap()["detail"].as_str().unwrap().to_string();
+    assert!(last.starts_with("CAROL@CORP.LOCAL") && last.contains("tier0 true -> false"), "the audit log says what happened: {last}");
+    // Marking a member of an unmarked built-in group stores the mark: the rules no longer reach it.
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": false, "reason": "lab test", "confirm_builtin": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!tier0(alice).await, "members follow the unmarked group");
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{alice}/marks"), Some(t), json!({"tier0": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(tier0(alice).await && !tier0(da).await);
     let (_, s) = call(&app, get("/api/v1/stats", t)).await;
     assert_eq!(s["rebuild_recommended"], false, "a graph built by this version needs no rebuild: {s}");
 
@@ -2276,7 +2314,7 @@ async fn persona_fixes_api() {
     let app = ch_server::router(st);
     let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
     let t = v["token"].as_str().unwrap().to_string();
-    for (id, want) in [(repl, false), (carol, true)] {
+    for (id, want) in [(repl, true), (carol, false), (da, false), (alice, true)] {
         let (_, v) = call(&app, get(&format!("/api/v1/nodes/{id}"), &t)).await;
         assert_eq!(v["tier0"], want, "after restart: {v}");
     }
@@ -2309,6 +2347,12 @@ async fn demo_data_loads_into_an_empty_server_only() {
     // Never on top of real data.
     let (s, _) = call(&app, json_req("POST", "/api/v1/database/demo", Some(&t), json!({}))).await;
     assert_eq!(s, StatusCode::CONFLICT);
+    // Not even when the uploads are gone but a graph is still loaded (retention,
+    // or deleting only the uploads).
+    std::fs::remove_dir_all(data.join("uploads")).unwrap();
+    std::fs::create_dir_all(data.join("uploads")).unwrap();
+    let (s, v) = call(&app, json_req("POST", "/api/v1/database/demo", Some(&t), json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
     let _ = std::fs::remove_dir_all(&data);
 }
 

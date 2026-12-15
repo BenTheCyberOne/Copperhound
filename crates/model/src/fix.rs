@@ -248,6 +248,14 @@ Set-GPPermission -Guid $guid{domain_arg} -TargetName $who -TargetType {target_ty
     ))
 }
 
+/// A native command (not a cmdlet): `-WhatIf` / `$WhatIfPreference` does not
+/// reach it, so a dry run prints it instead of running it. `cmd` must not
+/// contain a single quote.
+fn native(cmd: &str) -> String {
+    debug_assert!(!cmd.contains('\''));
+    format!("if ($WhatIfPreference) {{ 'What if: {cmd}' }} else {{ {cmd} }}")
+}
+
 fn local_group(src: &FixEnd, dst: &FixEnd, group_sid: &str, group: &str) -> Option<String> {
     let s = sid(src.oid)?;
     Some(format!(
@@ -553,19 +561,22 @@ Set-Acl -Path $path -AclObject $acl",
 $t = Get-ADTrust -Identity {q_trusted}
 if ($t.ForestTransitive) {{
   # Forest trust: stop accepting SID history from the other forest.
-  netdom trust {trusting} /domain:{trusted} /enablesidhistory:no
+  {forest}
 }} else {{
   # External trust: turn SID filtering (quarantine) back on.
-  netdom trust {trusting} /domain:{trusted} /quarantine:yes
+  {external}
 }}",
                 q_trusted = q(&trusted),
+                forest = native(&format!("netdom trust {trusting} /domain:{trusted} /enablesidhistory:no")),
+                external = native(&format!("netdom trust {trusting} /domain:{trusted} /quarantine:yes")),
             ))
         }
         "AbuseTGTDelegation" if dst.kind == "Domain" && src.kind == "Domain" => {
             let (trusting, trusted) = (domain_of(dst)?, domain_of(src)?);
             Some(format!(
                 "# {trusting} trusts {trusted} with TGT delegation. On a DC of {trusting}:
-netdom trust {trusting} /domain:{trusted} /EnableTGTDelegation:No"
+{}",
+                native(&format!("netdom trust {trusting} /domain:{trusted} /EnableTGTDelegation:No"))
             ))
         }
 
@@ -799,7 +810,11 @@ mod tests {
         let partner = end("S-1-5-21-4-5-6", "PARTNER.LOCAL", "Domain");
         let s = fix_command("SpoofSIDHistory", partner, corp).unwrap();
         assert!(s.contains("$t = Get-ADTrust -Identity 'partner.local'") && s.contains("if ($t.ForestTransitive)"), "{s}");
-        assert!(s.contains("\n  netdom trust corp.local /domain:partner.local /enablesidhistory:no") && s.contains("\n  netdom trust corp.local /domain:partner.local /quarantine:yes"), "{s}");
+        assert!(s.contains("{ netdom trust corp.local /domain:partner.local /enablesidhistory:no }") && s.contains("{ netdom trust corp.local /domain:partner.local /quarantine:yes }"), "{s}");
+        // netdom is not a cmdlet: a dry run (-WhatIf) prints it instead of running it.
+        assert!(s.contains("if ($WhatIfPreference) { 'What if: netdom trust corp.local /domain:partner.local /quarantine:yes' } else"), "{s}");
+        let d = fix_command("AbuseTGTDelegation", partner, corp).unwrap();
+        assert!(d.contains("if ($WhatIfPreference) { 'What if: netdom trust corp.local /domain:partner.local /EnableTGTDelegation:No' } else { netdom trust"), "{d}");
         assert!(fix_command("SpoofSIDHistory", end("S-1-5-21-4-5-6", "X & calc", "Domain"), corp).is_none());
         let sync = end("S-1-5-21-1-2-3-1110", "SVC_SYNC@CORP.LOCAL", "User");
         assert!(fix_command("DCSync", sync, corp).unwrap().contains("# WARNING: SVC_SYNC@CORP.LOCAL looks like a directory sync account"));

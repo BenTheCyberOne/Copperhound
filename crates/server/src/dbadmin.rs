@@ -193,14 +193,19 @@ pub const DEMO_DIR: &str = "demo-synthetic";
 /// `POST /database/demo` (admin): fill an empty server with made-up demo
 /// data (one synthetic domain, collector-like properties) and ingest it, so a
 /// first look needs no collector run. Refused (`409`) when anything is
-/// uploaded already or an ingest is running. Delete it later under Data →
+/// uploaded already, a graph is loaded or stored (retention or the Danger
+/// zone can empty the uploads under a real graph), or an ingest is running. Delete it later under Data →
 /// Uploads (the `demo-synthetic` folder) or the Danger zone.
 pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result<Json<Value>, ApiError> {
     let dir = st.uploads_dir();
     let busy = st.jobs.lock().iter().any(|j| j.state == "queued" || j.state == "running");
     let has_uploads = std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false);
-    if busy || has_uploads {
-        return Err(ApiError::new(StatusCode::CONFLICT, "demo data only loads into an empty server: delete the uploads first"));
+    let has_graph = st.graph.read().is_some() || std::fs::read_dir(st.graphs_dir()).map(|mut d| d.next().is_some()).unwrap_or(false);
+    if busy || has_uploads || has_graph {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "demo data only loads into an empty server: clear the uploads and the loaded graph first (Data → Danger zone)",
+        ));
     }
     let out = dir.join(DEMO_DIR);
     tokio::task::spawn_blocking(move || {

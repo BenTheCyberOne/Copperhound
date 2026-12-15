@@ -167,8 +167,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const loadResult = useCallback(
     (result: GraphResult, opts: LoadOptions = {}) => {
       const replace = !addToCanvas && !opts.forceMerge;
-      if (replace || store.graph.order === 0) store.generation = generation;
+      const fresh = replace || store.graph.order === 0;
+      // Merge first: Back must save the old canvas with the generation its ids belong to.
       const outcome = store.merge(result, replace);
+      if (fresh) store.generation = generation;
       if (opts.path) {
         store.path = { paths: allHops(result), nodes: result.nodes };
         store.setHighlight(result.nodes.map((n) => n.id), result.edges);

@@ -75,21 +75,36 @@ pub fn active_items(st: &AppState) -> ItemAcceptances {
 /// analysis whose every item is accepted (they carry the most recent item
 /// acceptance, with a note in the reason).
 pub fn active(st: &AppState) -> BTreeMap<String, Acceptance> {
+    if let Some(a) = crate::analysis::current_analysis(st) {
+        let guard = st.graph.read_recursive();
+        if let Some(l) = guard.as_ref().filter(|l| l.generation == a.generation) {
+            return active_for(st, &a.findings, &l.graph);
+        }
+    }
+    whole_findings(st)
+}
+
+/// Findings accepted as a whole, in force now.
+fn whole_findings(st: &AppState) -> BTreeMap<String, Acceptance> {
     let now = SystemTime::now();
-    let mut out: BTreeMap<String, Acceptance> = all(st).into_iter().filter(|(_, a)| a.active(now)).collect();
+    all(st).into_iter().filter(|(_, a)| a.active(now)).collect()
+}
+
+/// [`active`] for the given findings of graph `g` (a posture snapshot is
+/// recorded before its analysis becomes the current one).
+pub fn active_for(st: &AppState, findings: &[ch_analysis::findings::FindingResult], g: &ch_store::Graph) -> BTreeMap<String, Acceptance> {
+    let mut out = whole_findings(st);
     let items = active_items(st);
     if items.is_empty() {
         return out;
     }
-    let Some(a) = crate::analysis::current_analysis(st) else { return out };
-    let guard = st.graph.read_recursive();
-    let Some(l) = guard.as_ref().filter(|l| l.generation == a.generation) else { return out };
-    for f in a.findings.iter() {
+    for f in findings {
         let (Some(acc), false) = (items.get(f.def.id), out.contains_key(f.def.id)) else { continue };
-        if acc.len() < f.items.len() {
+        // Items past the cap were never listed, so never accepted.
+        if f.truncated || acc.len() < f.items.len() {
             continue;
         }
-        if f.item_labels(&l.graph).iter().all(|(k, _)| acc.contains_key(k)) {
+        if f.item_labels(g).iter().all(|(k, _)| acc.contains_key(k)) {
             let latest = acc.values().max_by(|x, y| x.accepted_at.cmp(&y.accepted_at)).expect("non-empty").clone();
             out.insert(f.def.id.to_string(), Acceptance { reason: format!("Every item accepted one by one (latest: {})", latest.reason), ..latest });
         }

@@ -114,20 +114,11 @@ impl Marks {
             }
         }
     }
-    fn set(list: &mut Vec<String>, oid: &str, on: bool) {
+    /// Put `oid` in `list` (once) or take it out.
+    pub fn set(list: &mut Vec<String>, oid: &str, on: bool) {
         list.retain(|x| x != oid);
         if on {
             list.push(oid.to_string());
-        }
-    }
-    pub fn mark(&mut self, oid: &str, owned: Option<bool>, tier0: Option<bool>, ingest_tier0: bool) {
-        if let Some(o) = owned {
-            Self::set(&mut self.owned, oid, o);
-        }
-        if let Some(t) = tier0 {
-            // Store only deviations from what ingest decided.
-            Self::set(&mut self.tier0_add, oid, t && !ingest_tier0);
-            Self::set(&mut self.tier0_remove, oid, !t && ingest_tier0);
         }
     }
 }
@@ -160,11 +151,12 @@ pub struct AppState {
     pub update_status: Mutex<crate::updates::UpdateStatus>,
     pub graph: RwLock<Option<Loaded>>,
     pub marks: Mutex<Marks>,
-    /// Tier Zero as ingest decided it for every node of the active graph,
-    /// before operator marks (one bit per node id). A mark is stored relative
-    /// to this, so it must not be read off the current flags: those also
-    /// carry Tier Zero derived from other marks.
-    pub ingest_tier0: RwLock<Vec<u64>>,
+    /// Nodes of the active graph that ingest made Tier Zero by a rule of
+    /// their own (not derived from other Tier Zero objects), before operator
+    /// marks; one bit per node id. Marking one of them stores no mark. Read
+    /// before marks apply: the current flags also carry Tier Zero derived
+    /// from marks.
+    pub ingest_tier0_roots: RwLock<Vec<u64>>,
     /// The active graph was built before Tier Zero derivation was recorded
     /// (0.5 and earlier): a rebuild applies the 1.0 Tier Zero rules fully.
     pub legacy_tier0: AtomicBool,
@@ -336,7 +328,7 @@ impl AppState {
             update_status: Mutex::new(Default::default()),
             graph: RwLock::new(None),
             marks: Mutex::new(marks),
-            ingest_tier0: RwLock::new(Vec::new()),
+            ingest_tier0_roots: RwLock::new(Vec::new()),
             legacy_tier0: AtomicBool::new(false),
             jobs: Mutex::new(Vec::new()),
             job_seq: Mutex::new(0),
@@ -375,13 +367,15 @@ impl AppState {
     /// for past-snapshot queries up to `retention.keep_graphs`
     /// ([`crate::history::prune`]).
     pub fn install(&self, mut g: Graph, dir: PathBuf) {
-        // Remember ingest's own Tier Zero decisions, before any mark.
+        // Remember which nodes ingest made Tier Zero by their own rule, before any mark.
         let marks = self.marks.lock().clone();
         let mut base = vec![0u64; g.node_count().div_ceil(64)];
         let (mut any_tier0, mut any_derived) = (false, false);
         for (i, &f) in g.flags_column().iter().enumerate() {
             if f & flags::TIER0 != 0 {
-                base[i / 64] |= 1 << (i % 64);
+                if f & flags::TIER0_DERIVED == 0 {
+                    base[i / 64] |= 1 << (i % 64);
+                }
                 any_tier0 = true;
             }
             any_derived |= f & flags::TIER0_DERIVED != 0;
@@ -400,7 +394,7 @@ impl AppState {
             crate::api::reapply_tier0_marks(&mut g, &marks);
         }
         crate::extensions::apply(self, &mut g);
-        *self.ingest_tier0.write() = base;
+        *self.ingest_tier0_roots.write() = base;
         self.legacy_tier0.store(legacy, Ordering::SeqCst);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let old = self.graph.write().replace(Loaded::new(g, dir.clone(), generation));

@@ -266,10 +266,13 @@ fn items_for(g: &Graph, edges: &[EdgeRef], accepted: &std::collections::HashMap<
 }
 
 /// DCSync that `s` gets from rights held by its groups: removing an ACE for
-/// `s` itself would change nothing. Lists each change that removes the edge
-/// (leave a group, or take the right away from the group) as a function and
-/// runs the first, the narrowest: removing `s` from a group affects only `s`.
-/// `None` when `s` holds the rights itself.
+/// `s` itself would change nothing. Lists each change on the shown route that
+/// removes it on its own (leave a group, or take the right away from a
+/// group; checked against every other route) as a function and runs the
+/// first, the narrowest: removing `s` from a group affects only `s`. When no
+/// single change does (`s` gets a right through more than one group), lists
+/// the changes on the shown route and runs none. `None` when `s` holds the
+/// rights itself.
 fn derived_dcsync(g: &Graph, s: u32, d: u32) -> Option<String> {
     use ch_model::ek;
     let k = g.edge_kind_id("DCSync")?;
@@ -281,36 +284,51 @@ fn derived_dcsync(g: &Graph, s: u32, d: u32) -> Option<String> {
     }
     let end = |n: u32| ch_model::FixEnd { oid: g.oid(n), name: g.name(n), kind: g.kind_name(n) };
     let line = |n: &str| n.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
-    let mut options: Vec<(String, String)> = Vec::new();
-    for e in c.edges.iter().filter(|e| e.0 == s && e.2 == ek::MEMBER_OF) {
+    // (edge removed, label, command)
+    let mut options: Vec<((u32, u32, u16), String, String)> = Vec::new();
+    for &e in c.edges.iter().filter(|e| e.0 == s && e.2 == ek::MEMBER_OF) {
         if let Some(cmd) = ch_model::fix_command("MemberOf", end(e.0), end(e.1)) {
-            options.push((format!("remove {} from {} (affects only this account)", line(g.name(s)), line(g.name(e.1))), cmd));
+            options.push((e, format!("remove {} from {} (affects only this account)", line(g.name(s)), line(g.name(e.1))), cmd));
         }
     }
-    for &(h, _, kind) in rights.iter().filter(|e| e.0 != s) {
-        let right = g.edge_kind_name(kind);
-        if let Some(cmd) = ch_model::fix_command(right, end(h), end(d)) {
-            options.push((format!("remove {right} on {} from {} (affects every member)", line(g.name(d)), line(g.name(h))), cmd));
+    for &e in rights.iter().filter(|e| e.0 != s) {
+        let right = g.edge_kind_name(e.2);
+        if let Some(cmd) = ch_model::fix_command(right, end(e.0), end(d)) {
+            options.push((e, format!("remove {right} on {} from {} (affects every member)", line(g.name(d)), line(g.name(e.0))), cmd));
         }
     }
     if options.is_empty() {
         return None;
     }
+    let enough: Vec<_> = options.iter().filter(|o| !ch_ingest::postprocess::repl::dcsync_without(g, s, d, o.0)).collect();
     let mut out = format!("# {} can DCSync {} through rights held by groups:
 ", line(g.name(s)), line(g.name(d)));
     for &(a, b, kind) in &c.edges {
         out.push_str(&format!("#   {} -[{}]-> {}
 ", line(g.name(a)), g.edge_kind_name(kind), line(g.name(b))));
     }
-    out.push_str("# Any one of the changes below removes it. Option 1 runs; to use another, run that function instead.
+    let (shown, run) = if enough.is_empty() {
+        out.push_str(&format!(
+            "# No single change below removes it: {} also gets these rights through other groups. Review its group memberships and the rights on {}, then run the options you need.
+",
+            line(g.name(s)),
+            line(g.name(d))
+        ));
+        (options.iter().collect::<Vec<_>>(), false)
+    } else {
+        out.push_str("# Any one of the changes below removes it. Option 1 runs; to use another, run that function instead.
 ");
-    for (i, (label, cmd)) in options.iter().enumerate() {
+        (enough, true)
+    };
+    for (i, (_, label, cmd)) in shown.iter().enumerate() {
         out.push_str(&format!("function Fix-Option{} {{ # {label}
 {cmd}
 }}
 ", i + 1));
     }
-    out.push_str("Fix-Option1");
+    if run {
+        out.push_str("Fix-Option1");
+    }
     Some(out)
 }
 
@@ -698,6 +716,46 @@ mod tests {
         let s = merge_target(None, input(json!({"name":"S","type":"servicenow","url":"https://x.service-now.com","username":"u","token":"p"}))).unwrap();
         assert_eq!(s.table, "incident");
         assert!(merge_target(None, input(json!({"name":"W","type":"webhook","url":"ftp://x"}))).is_err());
+    }
+
+    /// Domain 0; 1 = group A (GetChanges), 2 = group B (GetChangesAll),
+    /// 3 = user in A and B (DCSync), plus `extra` edges.
+    fn dcsync_graph(extra: &[(u32, u32, &str)], nodes: usize) -> ch_store::Graph {
+        use ch_model::{builtin_edge_kind, builtin_kind_tables, NodeKind};
+        let (edge_kinds, traversable) = builtin_kind_tables();
+        let mut kinds = vec![NodeKind::Domain as u8, NodeKind::Group as u8, NodeKind::Group as u8, NodeKind::User as u8];
+        kinds.resize(nodes, NodeKind::Group as u8);
+        let oids: Vec<String> = (0..nodes).map(|i| if i == 0 { "S-1-5-21-1".into() } else { format!("S-1-5-21-1-{}", 1000 + i) }).collect();
+        let names: Vec<Option<String>> = (0..nodes).map(|i| Some(if i == 0 { "CORP.LOCAL".into() } else { format!("N{i}@CORP.LOCAL") })).collect();
+        let base = [(1, 0, "GetChanges"), (2, 0, "GetChangesAll"), (3, 1, "MemberOf"), (3, 2, "MemberOf"), (3, 0, "DCSync")];
+        let parts = ch_store::GraphParts {
+            sessions: Vec::new(),
+            flags: vec![0; nodes],
+            names,
+            oids,
+            props: vec![None; nodes],
+            edge_chunks: vec![base.iter().chain(extra).map(|&(s, d, k)| ch_store::Edge::new(s, d, builtin_edge_kind(k).unwrap())).collect()],
+            kinds,
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        };
+        ch_store::Graph::build(parts).unwrap().0
+    }
+
+    #[test]
+    fn dcsync_options_hold_against_other_routes() {
+        let one = derived_dcsync(&dcsync_graph(&[], 4), 3, 0).unwrap();
+        assert!(one.contains("# Any one of the changes below removes it.") && one.trim_end().ends_with("Fix-Option1"), "{one}");
+        assert!(one.contains("Fix-Option4"), "two memberships and two rights: {one}");
+        // C (4) also gives GetChangesAll: leaving B or taking the right from B is not enough.
+        let two = derived_dcsync(&dcsync_graph(&[(4, 0, "GetChangesAll"), (3, 4, "MemberOf")], 5), 3, 0).unwrap();
+        assert!(two.contains("Fix-Option2") && !two.contains("Fix-Option3"), "{two}");
+        assert!(!two.contains("from N2@CORP.LOCAL") && two.contains("from N1@CORP.LOCAL"), "{two}");
+        assert!(two.trim_end().ends_with("Fix-Option1"), "{two}");
+        // B and C also give GetChanges, A and C GetChangesAll: no single change on the shown route is enough.
+        let none = derived_dcsync(&dcsync_graph(&[(4, 0, "GetChanges"), (4, 0, "GetChangesAll"), (3, 4, "MemberOf"), (2, 0, "GetChanges"), (1, 0, "GetChangesAll")], 5), 3, 0).unwrap();
+        assert!(none.contains("No single change below removes it") && none.contains("function Fix-Option1") && !none.trim_end().ends_with("Fix-Option1"), "{none}");
     }
 
     #[test]

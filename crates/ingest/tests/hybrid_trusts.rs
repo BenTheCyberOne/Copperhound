@@ -225,3 +225,26 @@ fn synth_covers_trust_and_hybrid_edges() {
     assert!(g.has_flag(connect, flags::TIER0));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// An uncollected domain stays Tier Zero unless its trust says it is in
+/// another forest: older SharpHound trust records carry no type.
+#[test]
+fn untyped_trust_keeps_uncollected_domain_tier0() {
+    let d = dir("untyped-trust");
+    let untyped = |sid: &str, name: &str| json!({"TargetDomainSid": sid, "TargetDomainName": name, "TrustDirection": "Bidirectional"});
+    let forest = json!({"TargetDomainSid": OTHER, "TargetDomainName": "OTHER.LOCAL", "TrustType": "Forest",
+                        "TrustDirection": "Outbound", "SidFilteringEnabled": true});
+    write(&d, "u_domains.json", "domains", json!([
+        {"ObjectIdentifier": D, "Properties": {"name": "CORP.LOCAL"}, "Aces": [],
+         "Trusts": [untyped(CHILD, "EU.CORP.LOCAL"), forest]}
+    ]));
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    let g = &b.graph;
+    let id = |q: &str| g.lookup(q).unwrap_or_else(|| panic!("missing {q}"));
+    let (corp, child, other) = (id(D), id(CHILD), id(OTHER));
+    assert!(has_edge(g, corp, child, "TrustedBy") || has_edge(g, child, corp, "TrustedBy"));
+    assert!(g.has_flag(corp, flags::TIER0));
+    assert!(g.has_flag(child, flags::TIER0), "trust type unknown: may be in CORP's forest");
+    assert!(!g.has_flag(other, flags::TIER0), "a partner forest is outside the boundary");
+    let _ = fs::remove_dir_all(&d);
+}

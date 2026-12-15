@@ -228,17 +228,20 @@ fn gpo_permission(src: &FixEnd, dst: &FixEnd) -> Option<String> {
     let domain = domain_of(dst);
     let domain_arg = domain.as_deref().map(|d| format!(" -DomainName {}", q(d))).unwrap_or_default();
     let hdr = header("GroupPolicy, ActiveDirectory", domain.as_deref());
+    let path = acl_path(domain.as_deref());
     Some(format!(
         "{hdr}
 # Remove the GPO edit permissions of {src_name} on {dst_name} (AD object and SYSVOL folder together)
 $gpo = {gpo} -Properties cn
 $guid = $gpo.cn.Trim('{{}}')
+$target = $gpo
+{path}
 $who = ([System.Security.Principal.SecurityIdentifier]{sid}).Translate([System.Security.Principal.NTAccount]).Value
 Get-GPPermission -Guid $guid{domain_arg} -TargetName $who -TargetType {target_type}
 # If the GPO applies to {src_name} (security filtering), keep Read and Apply: removing
 # every permission would silently stop the GPO from applying to it.
 $applyRight = [guid]'edacfd8f-ffb3-11d1-b41d-00a0c968f939'
-$applies = (Get-Acl ('AD:' + $gpo.DistinguishedName) -ErrorAction Stop).Access | Where-Object {{ $_.AccessControlType -eq 'Allow' -and $_.ObjectType -eq $applyRight -and $_.IdentityReference.Value -eq $who }}
+$applies = (Get-Acl -Path $path -ErrorAction Stop).Access | Where-Object {{ $_.AccessControlType -eq 'Allow' -and $_.ObjectType -eq $applyRight -and $_.IdentityReference.Value -eq $who }}
 $level = if ($applies) {{ 'GpoApply' }} else {{ 'None' }}
 Set-GPPermission -Guid $guid{domain_arg} -TargetName $who -TargetType {target_type} -PermissionLevel $level -Replace
 # A custom permission (shown as 'Custom' in GPMC) may survive this: remove it in GPMC, Delegation > Advanced, which also updates SYSVOL.",
@@ -751,6 +754,9 @@ mod tests {
             // Security filtering survives: a trustee the GPO applies to keeps Read and Apply.
             assert!(c.contains("$level = if ($applies) { 'GpoApply' } else { 'None' }") && c.contains("edacfd8f-ffb3-11d1-b41d-00a0c968f939"), "{k}: {c}");
             assert!(!c.contains("Set-Acl"), "{k}: {c}");
+            // The ACL is read through a drive bound to the GPO's own domain (the AD: drive is the signed-in user's).
+            assert!(c.contains("-Server 'corp.local' -WhatIf:$false\n$path = \"CHAD:$($target.DistinguishedName)\"") && c.contains("Get-Acl -Path $path"), "{k}: {c}");
+            assert!(c.find("$target = $gpo").unwrap() < c.find("Get-Acl").unwrap() && !c.contains("'AD:'"), "{k}: {c}");
         }
         // gMSA: never empties the list, and warns when the reader is a host.
         let ws = end("S-1-5-21-1-2-3-1201", "WS01.CORP.LOCAL", "Computer");

@@ -1542,6 +1542,10 @@ async fn past_snapshot_queries() {
         json!({"data": data, "meta": {"type": "users", "count": names.len(), "version": 6}}).to_string()
     };
     std::fs::write(up.join("users.json"), users(&[(1101, "ALICE"), (1102, "BOB")])).unwrap();
+    // OPS (ALICE is a member) is in both graphs.
+    let ops = json!([{"ObjectIdentifier": format!("{d}-1200"), "Properties": {"name": "OPS@CORP.LOCAL"},
+                      "Members": [{"ObjectIdentifier": format!("{d}-1101"), "ObjectType": "User"}]}]);
+    std::fs::write(up.join("groups.json"), json!({"data": ops, "meta": {"type": "groups", "count": 1, "version": 6}}).to_string()).unwrap();
     let (st, _) = AppState::new(data.clone(), None).unwrap();
     let app = ch_server::router(st);
     let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
@@ -1561,7 +1565,7 @@ async fn past_snapshot_queries() {
     assert_eq!(g.len(), 2, "{h}");
     assert_eq!((g[0]["active"].clone(), g[1]["active"].clone()), (json!(true), json!(false)));
     assert_eq!(g[1]["snapshot_id"], first.as_str());
-    assert_eq!(g[1]["nodes"], 2, "{h}");
+    assert_eq!(g[1]["nodes"], 3, "{h}");
     assert!(g[1]["created_at"].as_str().unwrap().ends_with('Z'));
     let current = g[0]["snapshot_id"].as_str().unwrap().to_string();
 
@@ -1602,6 +1606,16 @@ async fn past_snapshot_queries() {
     let (_, v) = call(&app, json_req("POST", "/api/v1/query/compare", Some(t), json!({"query": tq, "snapshot": first}))).await;
     assert_eq!(v["rows"]["added"], json!([]), "{v}");
     assert_eq!((v["rows"]["before"].as_u64(), v["rows"]["after"].as_u64()), (Some(1), Some(1)), "{v}");
+    // Tier Zero derived from a mark is derived in past graphs too: with OPS
+    // marked instead of ALICE, ALICE is Tier Zero then and now as a member.
+    let (s, v) = call(&app, json_req("POST", &format!("/api/v1/nodes/{alice}/marks"), Some(t), json!({"tier0": false, "reason": "test"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = call(&app, json_req("POST", "/api/v1/nodes/resolve", Some(t), json!({"objectids": [format!("{d}-1200")]}))).await;
+    let ops = v[0]["id"].as_u64().unwrap_or_else(|| panic!("{v}"));
+    let (s, v) = call(&app, json_req("POST", &format!("/api/v1/nodes/{ops}/marks"), Some(t), json!({"tier0": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = call(&app, json_req("POST", "/api/v1/query/compare", Some(t), json!({"query": tq, "snapshot": first}))).await;
+    assert_eq!((v["rows"]["before"].as_u64(), v["rows"]["after"].as_u64(), v["rows"]["added"].clone()), (Some(1), Some(1), json!([])), "{v}");
 
     // Deleting a posture snapshot removes its graph.
     let (s, v) = call(&app, json_req("DELETE", &format!("/api/v1/posture/{first}"), Some(t), json!({}))).await;

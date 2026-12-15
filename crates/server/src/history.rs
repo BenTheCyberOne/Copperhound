@@ -159,7 +159,9 @@ pub fn loaded(st: &AppState, id: &str, who: &Principal) -> Result<Arc<Loaded>, A
         return Err(ApiError::new(StatusCode::NOT_FOUND, format!("the graph of snapshot '{id}' is not kept")));
     }
     let mut g = Graph::open(&dir).map_err(ApiError::from)?;
-    st.marks.lock().clone().apply(&mut g);
+    // Tier Zero as on the active graph: the same marks, derived the same way.
+    let marks = st.marks.lock().clone();
+    crate::state::apply_marks(&mut g, &marks);
     crate::extensions::apply(st, &mut g);
     let g = match &key {
         None => g,

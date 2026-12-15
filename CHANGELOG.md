@@ -27,6 +27,8 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   exposure; partner domains you only reference and templates no CA publishes are no longer Tier Zero;
   `SyncedToADUser` needs the new `password_writeback` ingest setting (Admin → Server) if you use Entra password
   writeback.
+- *Unconstrained delegation outside Tier Zero* (`coerce-to-tgt`) now lists accounts, not one edge per domain.
+  Posture diffs compare old snapshots by account, so the upgrade alone shows no change.
 - Collector clients: the setup commands changed. Re-open the collector under Admin → Collectors and run the new
   one-time setup (it writes the upload token to a file only the task's account can read) and schedule lines;
   scripts no longer contain the token, and schedules now follow the interval you set.

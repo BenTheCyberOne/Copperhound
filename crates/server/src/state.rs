@@ -370,28 +370,17 @@ impl AppState {
         // Remember which nodes ingest made Tier Zero by their own rule, before any mark.
         let marks = self.marks.lock().clone();
         let mut base = vec![0u64; g.node_count().div_ceil(64)];
-        let (mut any_tier0, mut any_derived) = (false, false);
         for (i, &f) in g.flags_column().iter().enumerate() {
-            if f & flags::TIER0 != 0 {
-                if f & flags::TIER0_DERIVED == 0 {
-                    base[i / 64] |= 1 << (i % 64);
-                }
-                any_tier0 = true;
+            if f & flags::TIER0 != 0 && f & flags::TIER0_DERIVED == 0 {
+                base[i / 64] |= 1 << (i % 64);
             }
-            any_derived |= f & flags::TIER0_DERIVED != 0;
         }
-        // Graphs from before 1.0 lack the derived flag: derive Tier Zero again
-        // (containers and GPOs above Tier Zero) until a rebuild redoes it all.
-        let legacy = any_tier0 && !any_derived && built_before_1_0(&g.meta().created_by);
+        let legacy = apply_marks(&mut g, &marks);
         if legacy {
             tracing::warn!(
                 "{}: graph built before 1.0; rebuild it (Data → Rebuild graph) to apply the 1.0 Tier Zero rules",
                 dir.display()
             );
-        }
-        marks.apply(&mut g);
-        if legacy || !marks.tier0_add.is_empty() || !marks.tier0_remove.is_empty() {
-            crate::api::reapply_tier0_marks(&mut g, &marks);
         }
         crate::extensions::apply(self, &mut g);
         *self.ingest_tier0_roots.write() = base;
@@ -402,6 +391,23 @@ impl AppState {
         crate::history::prune(self);
         tracing::info!("graph loaded from {}", dir.display());
     }
+}
+
+/// Apply the operator's `marks` to `g` (the active graph or a past one) and
+/// derive Tier Zero again where they change it. Graphs from before 1.0 lack
+/// the derived flag: Tier Zero is derived again for them too (containers and
+/// GPOs above Tier Zero) until a rebuild redoes it all. Returns whether `g`
+/// is such a graph.
+pub(crate) fn apply_marks(g: &mut Graph, marks: &Marks) -> bool {
+    let col = g.flags_column();
+    let any_tier0 = col.iter().any(|f| f & flags::TIER0 != 0);
+    let any_derived = col.iter().any(|f| f & flags::TIER0_DERIVED != 0);
+    let legacy = any_tier0 && !any_derived && built_before_1_0(&g.meta().created_by);
+    marks.apply(g);
+    if legacy || !marks.tier0_add.is_empty() || !marks.tier0_remove.is_empty() {
+        crate::api::reapply_tier0_marks(g, marks);
+    }
+    legacy
 }
 
 /// `created_by` of a graph ("copperhound 0.5.0") names a version before 1.0.

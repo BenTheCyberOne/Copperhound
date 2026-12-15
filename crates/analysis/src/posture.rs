@@ -161,14 +161,16 @@ pub fn diff_with_data(from: &SnapshotItems, to: &SnapshotItems, drops: &[DataDro
     let empty = BTreeMap::new();
     let mut out = Vec::new();
     for id in ids {
-        let a = from.findings.get(id).unwrap_or(&empty);
-        let b = to.findings.get(id).unwrap_or(&empty);
+        let def = crate::findings::CATALOG.iter().find(|d| d.id == id.as_str());
+        let nodes = def.is_some_and(|d| d.kind == crate::findings::ItemKind::Nodes);
+        let a = as_nodes(from.findings.get(id).unwrap_or(&empty), nodes);
+        let b = as_nodes(to.findings.get(id).unwrap_or(&empty), nodes);
+        let (a, b) = (a.as_ref(), b.as_ref());
         let added: Vec<(&String, &String)> = b.iter().filter(|(k, _)| !a.contains_key(*k)).collect();
         let removed: Vec<(&String, &String)> = a.iter().filter(|(k, _)| !b.contains_key(*k)).collect();
         if added.is_empty() && removed.is_empty() {
             continue;
         }
-        let def = crate::findings::CATALOG.iter().find(|d| d.id == id.as_str());
         let to_labels = |v: &[(&String, &String)]| {
             v.iter().take(sample).map(|(k, l)| ItemLabel { key: (*k).clone(), label: (*l).clone() }).collect()
         };
@@ -186,6 +188,23 @@ pub fn diff_with_data(from: &SnapshotItems, to: &SnapshotItems, drops: &[DataDro
         });
     }
     out
+}
+
+/// Items of a finding that lists nodes, from a snapshot taken when it listed
+/// edges (`coerce-to-tgt` before 1.0): each edge (`src|kind|dst`, labelled
+/// `src -[kind]-> dst`) counts as its source node, so an upgrade alone shows
+/// no change.
+fn as_nodes(m: &BTreeMap<String, String>, nodes: bool) -> std::borrow::Cow<'_, BTreeMap<String, String>> {
+    if !nodes || !m.keys().any(|k| k.contains('|')) {
+        return std::borrow::Cow::Borrowed(m);
+    }
+    let mut out = BTreeMap::new();
+    for (k, l) in m {
+        let key = k.split('|').next().unwrap_or(k);
+        let label = l.split(" -[").next().unwrap_or(l);
+        out.entry(key.to_string()).or_insert_with(|| label.to_string());
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// "GPO data shrank from 12 to 0 objects" when `query` needs a dropped kind
@@ -266,5 +285,36 @@ mod tests {
         assert_eq!((dc.added, dc.removed), (1, 1));
         assert_eq!(dc.severity, "critical");
         assert_eq!(dc.added_items[0].label, "C");
+    }
+
+    #[test]
+    fn edge_items_of_a_node_finding_count_as_their_source() {
+        // coerce-to-tgt listed edges before 1.0 (one per domain), now accounts.
+        let mut a = SnapshotItems::default();
+        let mut b = SnapshotItems::default();
+        a.findings.insert(
+            "coerce-to-tgt".into(),
+            [
+                ("S-1|CoerceToTGT|S-D1".into(), "WS1 -[CoerceToTGT]-> CORP".into()),
+                ("S-1|CoerceToTGT|S-D2".into(), "WS1 -[CoerceToTGT]-> EU".into()),
+                ("S-2|CoerceToTGT|S-D1".into(), "WS2 -[CoerceToTGT]-> CORP".into()),
+            ]
+            .into(),
+        );
+        b.findings.insert("coerce-to-tgt".into(), [("S-1".into(), "WS1".into()), ("S-3".into(), "WS3".into())].into());
+        let d = diff(&a, &b, 10);
+        let c = d.iter().find(|x| x.id == "coerce-to-tgt").unwrap();
+        assert_eq!((c.added, c.removed), (1, 1), "{c:?}");
+        assert_eq!((c.added_items[0].key.as_str(), c.removed_items[0].key.as_str()), ("S-3", "S-2"));
+        assert_eq!(c.removed_items[0].label, "WS2");
+        // Unchanged accounts: no diff at all.
+        b.findings.insert("coerce-to-tgt".into(), [("S-1".into(), "WS1".into()), ("S-2".into(), "WS2".into())].into());
+        assert!(diff(&a, &b, 10).is_empty());
+        // Edge findings keep their edge keys.
+        let mut e = SnapshotItems::default();
+        e.findings.insert("dcsync-non-tier0".into(), [("S-1|DCSync|S-D1".into(), "A".into()), ("S-1|DCSync|S-D2".into(), "B".into())].into());
+        let mut f = SnapshotItems::default();
+        f.findings.insert("dcsync-non-tier0".into(), [("S-1|DCSync|S-D1".into(), "A".into())].into());
+        assert_eq!(diff(&e, &f, 10)[0].removed, 1);
     }
 }

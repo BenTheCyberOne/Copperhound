@@ -8,7 +8,7 @@ mod azure;
 mod ca;
 mod hybrid;
 mod ntlm;
-mod repl;
+pub mod repl;
 mod tiers;
 pub use tiers::tiers;
 pub(crate) use ad::{domain_of, netbios_name};
@@ -55,7 +55,9 @@ pub fn tier0_nodes(g: &Graph) -> Vec<u32> {
 /// - domains that were not collected (only referenced, e.g. by a trust) and
 ///   share no forest with a collected domain: a partner forest is outside
 ///   this security boundary; trust abuse edges (SID history, TGT
-///   delegation) still model what control of it gives;
+///   delegation) still model what control of it gives. A trust whose type
+///   was not collected (only `TrustedBy`, from older SharpHound) may be
+///   inside the forest, so its domain stays Tier Zero;
 /// - certificate templates not published to any enterprise CA: no CA issues
 ///   from them. Control of a published template is control of what its CAs
 ///   issue (ESC4), whatever its current settings, so those stay Tier Zero.
@@ -64,6 +66,7 @@ pub fn tier0_nodes(g: &Graph) -> Vec<u32> {
 pub fn default_tier0_exceptions(g: &Graph) -> Vec<u32> {
     let collected = |i: u32| g.props(i).len() > 2;
     let sft = g.edge_kind_id("SameForestTrust");
+    let cft = g.edge_kind_id("CrossForestTrust");
     let published_to = g.edge_kind_id("PublishedTo");
     let mut out = Vec::new();
     for i in 0..g.node_count() as u32 {
@@ -72,11 +75,22 @@ pub fn default_tier0_exceptions(g: &Graph) -> Vec<u32> {
         }
         match g.kind(i) {
             NodeKind::Domain if !collected(i) => {
-                let in_forest = sft.is_some_and(|k| {
-                    let (os, oks) = g.out_edges(i);
-                    let (is, iks) = g.in_edges(i);
-                    os.iter().zip(oks).chain(is.iter().zip(iks)).any(|(&d, &kk)| kk == k && collected(d))
-                });
+                // Trusts with collected domains: (domain, same forest, cross forest).
+                let mut trusts: Vec<(u32, bool, bool)> = Vec::new();
+                let (os, oks) = g.out_edges(i);
+                let (is, iks) = g.in_edges(i);
+                for (&d, &k) in os.iter().zip(oks).chain(is.iter().zip(iks)) {
+                    let (s, c) = (Some(k) == sft, Some(k) == cft);
+                    if !(s || c || k == ek::TRUSTED_BY) || !collected(d) {
+                        continue;
+                    }
+                    match trusts.iter_mut().find(|t| t.0 == d) {
+                        Some(t) => (t.1, t.2) = (t.1 || s, t.2 || c),
+                        None => trusts.push((d, s, c)),
+                    }
+                }
+                // Same forest, or a trust of unknown type (TrustedBy only).
+                let in_forest = trusts.iter().any(|&(_, s, c)| s || !c);
                 if !in_forest {
                     out.push(i);
                 }

@@ -66,18 +66,19 @@ fn complete(bits: u8, pair: u8) -> bool {
     bits & pair == pair
 }
 
-/// Syncers of one domain: `(DCSync sources, SyncLAPSPassword sources)`.
-fn syncers(g: &Graph, d: u32) -> (Vec<u32>, Vec<u32>) {
+/// Replication rights on `d`: each holder's own, each principal's effective
+/// ones (own rights spread down `MemberOf`), and those everyone holds through
+/// Authenticated Users / Everyone. `skip` is an edge taken as absent.
+type Rights = (AHashMap<u32, u8>, AHashMap<u32, u8>, u8);
+
+fn rights(g: &Graph, d: u32, skip: Option<(u32, u32, u16)>) -> Rights {
     let mut own: AHashMap<u32, u8> = AHashMap::new();
     let (ss, ks) = g.in_edges(d);
     for (&s, &k) in ss.iter().zip(ks) {
         let b = right_bit(k);
-        if b != 0 {
+        if b != 0 && skip != Some((s, d, k)) {
             *own.entry(s).or_default() |= b;
         }
-    }
-    if own.is_empty() {
-        return Default::default();
     }
 
     // Propagate down the membership graph. Each node's bits only grow (three
@@ -92,7 +93,7 @@ fn syncers(g: &Graph, d: u32) -> (Vec<u32>, Vec<u32>) {
         }
         let (ms, ks) = g.in_edges(x);
         for (&m, &k) in ms.iter().zip(ks) {
-            if k == ek::MEMBER_OF {
+            if k == ek::MEMBER_OF && skip != Some((m, x, k)) {
                 let e = eff.entry(m).or_default();
                 if *e | bx != *e {
                     *e |= bx;
@@ -100,6 +101,23 @@ fn syncers(g: &Graph, d: u32) -> (Vec<u32>, Vec<u32>) {
                 }
             }
         }
+    }
+    (own, eff, universal)
+}
+
+/// Whether `s` could still DCSync domain `d` without the edge `skip` (a
+/// membership or a replication right): through itself, any of its groups, or
+/// Authenticated Users / Everyone.
+pub fn dcsync_without(g: &Graph, s: u32, d: u32, skip: (u32, u32, u16)) -> bool {
+    let (_, eff, universal) = rights(g, d, Some(skip));
+    complete(eff.get(&s).copied().unwrap_or(0) | universal, DCSYNC_PAIR)
+}
+
+/// Syncers of one domain: `(DCSync sources, SyncLAPSPassword sources)`.
+fn syncers(g: &Graph, d: u32) -> (Vec<u32>, Vec<u32>) {
+    let (own, eff, universal) = rights(g, d, None);
+    if own.is_empty() {
+        return Default::default();
     }
 
     let mut dcsync = Vec::new();
@@ -263,6 +281,24 @@ mod tests {
         let e = pass(&g);
         assert_eq!(pairs(&e, "DCSync"), vec![(3, 0), (4, 0), (6, 0), (7, 0), (10, 0)]);
         assert!(pairs(&e, "SyncLAPSPassword").is_empty());
+    }
+
+    #[test]
+    fn dcsync_without_one_edge() {
+        // 3 is in A (1, GetChanges), B (2, GetChangesAll) and C (4, GetChangesAll).
+        let g = graph(
+            &[("1", G, ""), ("2", G, ""), ("3", U, ""), ("4", G, "")],
+            &[(1, 0, "GetChanges"), (2, 0, "GetChangesAll"), (4, 0, "GetChangesAll"), (3, 1, "MemberOf"), (3, 2, "MemberOf"), (3, 4, "MemberOf")],
+        );
+        let (m, gc, gca) = (ek::MEMBER_OF, ek::GET_CHANGES, ek::GET_CHANGES_ALL);
+        // C still gives GetChangesAll when B goes, either way.
+        assert!(dcsync_without(&g, 3, 0, (3, 2, m)));
+        assert!(dcsync_without(&g, 3, 0, (2, 0, gca)));
+        // A is the only GetChanges.
+        assert!(!dcsync_without(&g, 3, 0, (3, 1, m)));
+        assert!(!dcsync_without(&g, 3, 0, (1, 0, gc)));
+        // An unrelated edge changes nothing.
+        assert!(dcsync_without(&g, 3, 0, (4, 0, gc)));
     }
 
     #[test]

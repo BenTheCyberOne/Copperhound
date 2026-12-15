@@ -1,0 +1,57 @@
+name: Bug report
+description: Something doesn't work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Don't attach real collector data or screenshots of a real environment.** Reproduce with
+        `python scripts/demo_data.py demo/` or `copperhound synth` if you can, or redact names.
+        Security problems: report them privately (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown at the right of the top bar, or `copperhound --version`.
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run it?
+      options:
+        - Docker image (ghcr.io)
+        - Docker Compose from source
+        - Helm chart
+        - Release binary
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Load the demo data
+        2. Open Findings
+        3. ...
+  - type: input
+    id: data
+    attributes:
+      label: Data source
+      description: Which collector and version, if it matters.
+      placeholder: SharpHound CE 2.6, AzureHound 2.2, LDAP collector, ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log
+      description: Relevant lines from `docker compose logs copperhound` (check for names first).
+      render: text

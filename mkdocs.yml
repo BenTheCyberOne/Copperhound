@@ -1,0 +1,83 @@
+# Documentation website (GitHub Pages), built from docs/ by .github/workflows/docs.yml.
+# Local preview: pip install -r scripts/docs-requirements.txt && mkdocs serve
+site_name: CopperHound
+site_url: https://benthecyberone.github.io/Copperhound/
+site_description: >-
+  CopperHound is an open-source BloodHound alternative written in Rust: Active Directory, ADCS and
+  Entra ID attack-path analysis, Tier Zero exposure, findings and a remediation planner, fast on very
+  large environments. Works with SharpHound and AzureHound data.
+repo_url: https://github.com/BenTheCyberOne/Copperhound
+repo_name: BenTheCyberOne/Copperhound
+edit_uri: edit/main/docs/
+copyright: CopperHound is licensed under Apache-2.0.
+
+theme:
+  name: material
+  custom_dir: scripts/mkdocs-overrides
+  logo: logo.svg
+  favicon: logo.svg
+  palette:
+    - scheme: slate
+      primary: brown
+      accent: deep orange
+      toggle:
+        icon: material/brightness-4
+        name: Light theme
+    - scheme: default
+      primary: brown
+      accent: deep orange
+      toggle:
+        icon: material/brightness-7
+        name: Dark theme
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+
+hooks:
+  - scripts/mkdocs_hooks.py
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Requirements: REQUIREMENTS.md
+      - User guide: USER_GUIDE.md
+      - Deployment: DEPLOYMENT.md
+      - Upgrading: UPGRADING.md
+  - Data:
+      - Data sources: DATA.md
+      - SCCM and SQL Server: SCCM_MSSQL.md
+      - OT and ICS: OT.md
+  - Reference:
+      - CHQL query language: CHQL.md
+      - Edge reference: EDGES.md
+      - REST API: API.md
+  - Internals:
+      - Architecture: ARCHITECTURE.md
+      - Performance: PERFORMANCE.md
+  - Research:
+      - ADCS in SharpHound CE: research/adcs.md
+      - AzureHound output: research/azurehound.md
+  - Changelog: https://github.com/BenTheCyberOne/Copperhound/blob/main/CHANGELOG.md
+
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+      # Anchors as GitHub makes them, so the same links work on GitHub, in the app and here.
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+validation:
+  links:
+    anchors: warn

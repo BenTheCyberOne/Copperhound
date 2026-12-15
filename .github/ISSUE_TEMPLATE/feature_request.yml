@@ -1,0 +1,20 @@
+name: Feature or finding idea
+description: A new feature, finding, edge, query or data source.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: The task or question you have, not only the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: How it could work. For a new finding or edge, link the research or technique it comes from.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today instead?

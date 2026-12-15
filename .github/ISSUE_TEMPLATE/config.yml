@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/BenTheCyberOne/Copperhound/security/advisories/new
+    about: Report security problems privately, never in a public issue.
+  - name: Questions and ideas
+    url: https://github.com/BenTheCyberOne/Copperhound/discussions
+    about: Ask how to do something or share an idea.
+  - name: Documentation
+    url: https://benthecyberone.github.io/Copperhound/
+    about: User guide, deployment, data sources, CHQL and the REST API.

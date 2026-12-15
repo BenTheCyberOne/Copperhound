@@ -2,25 +2,62 @@
 
 # CopperHound
 
-Open-source Active Directory, ADCS and Entra ID / Azure attack-path analysis,
-built in Rust for very large environments. CopperHound ingests SharpHound,
-bloodhound-python, ldapdomaindump and AzureHound output, raw LDIF dumps,
-Sysinternals AD Explorer snapshots and Windows / Defender logon data into a
-memory-mapped graph store and runs
-path, exposure and CHQL queries directly on it, with no graph database. One
-container serves the web UI and REST API.
+**Open-source attack-path analysis for Active Directory, AD CS and Entra ID.** A BloodHound
+alternative written in Rust: it reads the SharpHound and AzureHound data you already collect,
+needs no graph database, and stays fast on graphs with millions of objects.
 
-![All shortest paths from a helpdesk user to Tier Zero](docs/screenshots/all-paths.png)
+[![CI](https://github.com/BenTheCyberOne/Copperhound/actions/workflows/ci.yml/badge.svg)](https://github.com/BenTheCyberOne/Copperhound/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/BenTheCyberOne/Copperhound)](https://github.com/BenTheCyberOne/Copperhound/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Docker image](https://img.shields.io/badge/docker-ghcr.io-2496ED?logo=docker&logoColor=white)](https://github.com/BenTheCyberOne/Copperhound/pkgs/container/copperhound)
+[![Docs](https://img.shields.io/badge/docs-website-e3965f)](https://benthecyberone.github.io/Copperhound/)
 
-<table>
-<tr>
-<td><img src="docs/screenshots/findings.png" alt="Findings ranked by exposure impact"></td>
-<td><img src="docs/screenshots/remediation.png" alt="Remediation planner"></td>
-<td><img src="docs/screenshots/posture.png" alt="Posture over time"></td>
-</tr>
-</table>
+[Quick start](#quick-start-docker) · [Try it with demo data](docs/USER_GUIDE.md#try-it-with-demo-data) ·
+[User guide](docs/USER_GUIDE.md) · [FAQ](#faq) · [Documentation website](https://benthecyberone.github.io/Copperhound/)
+
+![Findings, a path to Tier Zero, choke points and a remediation plan in CopperHound](docs/assets/demo.gif)
+
+## What it does
+
+- **Attack paths to Tier Zero**: shortest, least-effort and stealthiest paths, all shortest
+  paths, and paths from everything you have marked owned, on a WebGL graph.
+- **Measured findings**: 81 finding types across AD, AD CS (ESC1 to ESC16), Entra ID, hybrid
+  identity, NTLM relay, SCCM, SQL Server and OT. Each one says how many principals lose their
+  path to Tier Zero if you fix it, so you fix the ones that matter first.
+- **Remediation planner**: picks the fixes that cut the most attack paths, step by step, and
+  hands them off as PowerShell, Jira, ServiceNow or webhooks.
+- **Posture over time**: exposure, findings and a hygiene score per collection, with a diff
+  between any two.
+- **Queries**: CHQL, a Cypher dialect (most BloodHound CE queries run unchanged), with 173
+  prebuilt queries.
+- **One small container**: web UI, REST API, MCP server for AI assistants, SSO (OIDC, SAML),
+  scheduled reports and alerts. Runs offline: no outbound connections unless you turn them on.
+
+CopperHound ingests SharpHound, bloodhound-python, ldapdomaindump and AzureHound output, raw
+LDIF dumps, Sysinternals AD Explorer snapshots and Windows / Defender logon data into a
+memory-mapped graph store and runs path, exposure and CHQL queries directly on it.
+
+| | |
+|---|---|
+| ![All shortest paths from a helpdesk user to Tier Zero](docs/screenshots/all-paths.png) | ![Findings ranked by exposure impact](docs/screenshots/findings.png) |
+| ![Remediation planner](docs/screenshots/remediation.png) | ![Posture over time](docs/screenshots/posture.png) |
 
 <sub>Screenshots use fabricated demo data (<code>scripts/demo_data.py</code>).</sub>
+
+## How it compares
+
+| | CopperHound | BloodHound CE |
+|---|---|---|
+| Collector data | SharpHound, AzureHound, bloodhound-python, ldapdomaindump, LDIF, AD Explorer, OpenGraph, built-in LDAP collector | SharpHound, AzureHound, bloodhound-python (CE), OpenGraph |
+| Storage | Memory-mapped files in one container, no database to run | Neo4j and PostgreSQL |
+| Query language | CHQL (Cypher dialect) | Cypher |
+| License | Apache-2.0 | Apache-2.0 |
+
+<sub>BloodHound CE as of December 2026. BloodHound, SharpHound and AzureHound are trademarks of
+SpecterOps, Inc. CopperHound is not affiliated with or endorsed by SpecterOps.</sub>
+
+Moving over? [Coming from BloodHound](docs/USER_GUIDE.md#coming-from-bloodhound) maps the
+familiar features to where they live in CopperHound.
 
 **Documentation:** [Requirements](docs/REQUIREMENTS.md) · [User guide](docs/USER_GUIDE.md) · [Deployment](docs/DEPLOYMENT.md) · [Upgrading](docs/UPGRADING.md) ·
 [Data sources](docs/DATA.md) · [REST API](docs/API.md) ([OpenAPI](docs/openapi.json)) · [CHQL](docs/CHQL.md) ·
@@ -214,6 +251,41 @@ Several collections of the same domain merge object by object, newest wins.
 Formats, raw LDAP collection, derived edges, Tier Zero defaults and merge rules:
 [docs/DATA.md](docs/DATA.md).
 
+## FAQ
+
+**Is this a fork of BloodHound?**
+No. CopperHound is written from scratch in Rust and reads the open collector output formats.
+It isn't affiliated with SpecterOps.
+
+**Can I use my existing SharpHound or AzureHound data?**
+Yes. Drop the `.zip` or `.json` files on the **Data** page. SharpHound v4 to v6 and CE,
+bloodhound-python and AzureHound v2 and v3 all work.
+
+**Do I need Neo4j or another database?**
+No. The graph lives in memory-mapped files next to the server; there is nothing else to run.
+
+**Does it work offline or air-gapped?**
+Yes. Run the container image or the binary; the full documentation is built into the app's
+**Help** panel. The server makes no outbound connection unless you set one up (update check,
+single sign-on, notifications).
+
+**How big an environment can it handle?**
+A 2 GB server is enough for about 100k users and computers. A 10 GB SharpHound collection
+(12.5M objects) ingests in under a minute. See [Requirements](docs/REQUIREMENTS.md) and
+[Performance](docs/PERFORMANCE.md).
+
+**Will my BloodHound Cypher queries work?**
+Most BloodHound CE and legacy queries run unchanged. The [CHQL reference](docs/CHQL.md) lists
+the differences.
+
+**Can it collect data itself?**
+Yes. The built-in LDAP collector (**Admin → Collectors**) needs nothing installed on your
+network, and `copperhound-agent` collects sessions and local group members on Windows.
+
+**Can I use it commercially?**
+Yes, under the Apache-2.0 license. Use it only against environments you are authorised to
+assess.
+
 ## Layout
 
 | crate | role |
@@ -268,10 +340,19 @@ Each version, in short; the details are in [CHANGELOG.md](CHANGELOG.md).
     correctness fixes, and BloodHound-signed uploads over 8 MiB work again.
 - **0.1.0** (2026-11-11): first public release.
 
+## Acknowledgements
+
+CopperHound builds on public work by SpecterOps and the BloodHound community. It reads the
+output formats of SharpHound and AzureHound, and its standard edge names and AD CS and NTLM
+relay edge rules follow [BloodHound CE](https://github.com/SpecterOps/BloodHound) (Apache-2.0).
+CopperHound reimplements these in its own code, so existing collector data and queries work
+unchanged.
+
 ## License
 
 Apache-2.0. PDF reports embed Liberation Sans, under the SIL Open Font License 1.1
 (`crates/analysis/fonts/LICENSE-OFL.txt`). CopperHound is an independent project and is not affiliated with
-SpecterOps or BloodHound; it reads the open collector output formats.
+or endorsed by SpecterOps. BloodHound, SharpHound and AzureHound are trademarks of SpecterOps, Inc.;
+they are named here only to say which data CopperHound reads.
 
 Use CopperHound only against environments you are authorised to assess.

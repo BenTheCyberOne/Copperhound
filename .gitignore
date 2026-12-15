@@ -6,3 +6,7 @@ __pycache__/
 
 # cargo-cyclonedx output (scripts/sbom.sh moves it out)
 *.cdx.json
+
+# Documentation website build output (mkdocs build)
+/site/
+/_site/

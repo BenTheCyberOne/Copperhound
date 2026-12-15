@@ -95,7 +95,9 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
   operations with their minimum role. Tests keep the description in step with the router, and check real
   responses against the schemas.
 - **Docs**: [Requirements](docs/REQUIREMENTS.md) (measured sizing, ports, collector permissions) and
-  [Upgrading](docs/UPGRADING.md) (steps, graph format versions, rollback).
+  [Upgrading](docs/UPGRADING.md) (steps, graph format versions, rollback). The docs are also published as
+  a [website](https://benthecyberone.github.io/Copperhound/), and the repository has a contributing guide,
+  a code of conduct and issue templates.
 - **Post-quantum TLS**: all TLS, in and out (HTTPS, SSO, webhooks, SMTP, LDAPS, SIEM, the agent),
   now prefers the hybrid X25519MLKEM768 key exchange, with classical fallback. rustls now uses the
   aws-lc-rs provider instead of ring.

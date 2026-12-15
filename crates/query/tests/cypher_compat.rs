@@ -4,6 +4,14 @@
 //!
 //! `PORTED` lists queries that run unchanged. `NEEDS_CHANGE` lists original
 //! queries CHQL rejects, with the reason and the working rewrite.
+//!
+//! The queries are quoted only to test compatibility and are not shipped in
+//! CopperHound. Sources: BloodHound CE pre-built queries
+//! (github.com/SpecterOps/BloodHound, Apache-2.0), legacy BloodHound pre-built
+//! queries (github.com/SpecterOps/BloodHound-Legacy, GPL-3.0) and community
+//! collections (github.com/hausec/Bloodhound-Custom-Queries,
+//! github.com/CompassSecurity/BloodHoundQueries). Copyright in each query stays
+//! with its authors.
 
 mod common;
 

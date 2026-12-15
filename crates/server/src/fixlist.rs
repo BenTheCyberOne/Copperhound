@@ -16,6 +16,12 @@ fn path(st: &crate::state::AppState, user: &str) -> std::path::PathBuf {
     st.data_dir.join("fixlists").join(format!("{name}.json"))
 }
 
+/// Delete `user`'s list with the account, so a later account of the same
+/// name starts empty.
+pub fn remove(st: &crate::state::AppState, user: &str) {
+    let _ = std::fs::remove_file(path(st, user));
+}
+
 /// `GET /me/fixlist`: the stored list, or `null`.
 pub async fn get(State(st): St, Extension(who): Extension<Principal>) -> Json<Value> {
     let v = std::fs::read(path(&st, &who.username)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);

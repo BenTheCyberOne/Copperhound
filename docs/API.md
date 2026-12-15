@@ -1678,7 +1678,8 @@ conduits allow.
 
 - `GET /backup[?uploads=1&tls=1]` → zip (`manifest.json` + files): `users.json`, `sso.json`, `saml.json`,
   `settings.json`, `notify.json`, `alert_rules.json`, `schedules.json`, `zones.json`, `saved_queries.json`,
-  `marks.json`, `accepted_risks.json`, `detections.json`, `collectors.json`, `posture.json`, `snapshots/*`, `alert_state.json`,
+  `marks.json`, `accepted_risks.json`, `accepted_items.json`, `detections.json`, `collectors.json`, `posture.json`,
+  `snapshots/*`, `fixlists/*` (each user's fix list), `alert_state.json`,
   `kind_styles.json`, `extensions.json`, `siem.json` (SIEM destinations with their tokens), `audit.jsonl`,
   `alerts.jsonl` and the other configuration files; with `uploads=1` the collector uploads, with `tls=1` `tls/cert.pem` /
   `tls/key.pem`. Graphs are not included (rebuilt from the uploads). The archive holds password, token and

@@ -2279,6 +2279,23 @@ async fn persona_fixes_api() {
     assert_eq!(v, list);
     let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), json!([1, 2]))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    // A deleted account's list goes with it: a new account of the same name starts empty.
+    let login = |u: &'static str| {
+        let app = app.clone();
+        async move { call(&app, json_req("POST", "/api/v1/login", None, json!({"username": u, "password": "long-enough-pass"}))).await.1["token"].as_str().unwrap().to_string() }
+    };
+    let (s, v) = call(&app, json_req("POST", "/api/v1/users", Some(t), json!({"username": "jdoe", "password": "long-enough-pass", "role": "analyst"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let j = login("jdoe").await;
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(&j), list.clone())).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v) = call(&app, json_req("DELETE", "/api/v1/users/jdoe", Some(t), json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(&app, json_req("POST", "/api/v1/users", Some(t), json!({"username": "jdoe", "password": "long-enough-pass", "role": "viewer"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let j = login("jdoe").await;
+    let (_, v) = call(&app, get("/api/v1/me/fixlist", &j)).await;
+    assert!(v.is_null(), "the old account's list is gone: {v}");
 
     // An operator mark on an object that is Tier Zero only through another
     // mark is kept when that other mark goes: mark a group, then its member,
@@ -2305,13 +2322,14 @@ async fn persona_fixes_api() {
     // Unmarking an object that is Tier Zero only through a marked group takes it out.
     let (_, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{repl}/marks"), Some(t), json!({"tier0": true}))).await;
     assert!(tier0(carol).await, "member of the marked group again");
-    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{carol}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{carol}/marks"), Some(t), json!({"tier0": false, "reason": "lab\ntest\r\nfake log line"}))).await;
     assert_eq!(s, StatusCode::OK);
     let (_, v) = call(&app, get(&format!("/api/v1/nodes/{carol}"), t)).await;
     assert_eq!((v["tier0"].clone(), v["tier0_unmarked"].clone()), (json!(false), json!(true)), "{v}");
     let (_, a) = call(&app, get("/api/v1/audit", t)).await;
     let last = a["entries"].as_array().unwrap().iter().find(|e| e["action"] == "POST /nodes/{id}/marks").unwrap()["detail"].as_str().unwrap().to_string();
     assert!(last.starts_with("CAROL@CORP.LOCAL") && last.contains("tier0 true -> false"), "the audit log says what happened: {last}");
+    assert!(last.ends_with("reason: lab test  fake log line") && !last.chars().any(char::is_control), "one line in the audit log: {last:?}");
     // Marking a member of an unmarked built-in group stores the mark: the rules no longer reach it.
     let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{da}/marks"), Some(t), json!({"tier0": false, "reason": "lab test", "confirm_builtin": true}))).await;
     assert_eq!(s, StatusCode::OK);

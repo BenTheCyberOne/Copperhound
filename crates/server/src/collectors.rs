@@ -298,7 +298,9 @@ pub async fn delete(State(st): St, Path(id): Path<String>) -> Result<Json<Value>
         store_json(&path(&st), &all)?;
         c
     };
-    let _ = st.auth.delete(&removed.username);
+    if st.auth.delete(&removed.username).is_ok() {
+        crate::fixlist::remove(&st, &removed.username);
+    }
     Ok(Json(json!({ "deleted": id, "account_removed": removed.username })))
 }
 

@@ -328,6 +328,7 @@ pub async fn patch_user(State(st): St, Path(id): Path<String>, Json(body): Json<
 pub async fn delete_user(State(st): St, Path(id): Path<String>) -> Result<Response, ScimError> {
     let name = st.auth.scim_user(&id).map(|u| u.username).ok_or_else(|| ScimError::new(StatusCode::NOT_FOUND, "no such user"))?;
     st.auth.scim_delete(&id).map_err(update_err)?;
+    crate::fixlist::remove(&st, &name);
     audit(&st, "scim-user-deleted", 204, name);
     Ok(StatusCode::NO_CONTENT.into_response())
 }

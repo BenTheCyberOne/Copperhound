@@ -44,6 +44,7 @@ const ROOT_FILES: &[&str] = &[
     "saved_queries.json",
     "marks.json",
     "accepted_risks.json",
+    "accepted_items.json",
     "detections.json",
     "collectors.json",
     "posture.json",
@@ -75,6 +76,10 @@ pub fn allowed(name: &str) -> bool {
     }
     if let Some(u) = name.strip_prefix("uploads/") {
         return sanitize_upload_name(u).is_some_and(|c| c == u);
+    }
+    // Fix lists: `<hex of the user name>.json` (see `fixlist.rs`).
+    if let Some(f) = name.strip_prefix("fixlists/") {
+        return f.strip_suffix(".json").is_some_and(|h| !h.is_empty() && h.len() <= 1024 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     }
     false
 }
@@ -118,6 +123,7 @@ pub fn write_backup(data: &Path, out: &Path, uploads: bool, tls: bool) -> anyhow
         Ok(())
     };
     add_dir("snapshots", &allowed)?;
+    add_dir("fixlists", &allowed)?;
     if uploads {
         add_dir("uploads", &allowed)?;
     }
@@ -267,7 +273,7 @@ pub fn apply_pending(data: &Path) -> anyhow::Result<bool> {
         }
     }
     let mut moved = 0;
-    for sub in ["", "snapshots", "uploads", "tls"] {
+    for sub in ["", "snapshots", "fixlists", "uploads", "tls"] {
         let from = if sub.is_empty() { pending.clone() } else { pending.join(sub) };
         let to = if sub.is_empty() { data.to_path_buf() } else { data.join(sub) };
         let files = walk(&from);
@@ -307,10 +313,10 @@ mod tests {
 
     #[test]
     fn names() {
-        for ok in ["users.json", "snapshots/g-1.json", "uploads/a.zip", "tls/key.pem", "manifest.json"] {
+        for ok in ["users.json", "accepted_items.json", "snapshots/g-1.json", "fixlists/616c696365.json", "uploads/a.zip", "tls/key.pem", "manifest.json"] {
             assert!(allowed(ok), "{ok}");
         }
-        for bad in ["../users.json", "graphs/g/meta.json", "uploads/../x.zip", "snapshots/a/b.json", "admin_password", "uploads/x.exe", "/etc/passwd"] {
+        for bad in ["../users.json", "graphs/g/meta.json", "uploads/../x.zip", "snapshots/a/b.json", "admin_password", "uploads/x.exe", "/etc/passwd", "fixlists/../users.json", "fixlists/ZZ.json", "fixlists/.json", "fixlists/61.json.tmp"] {
             assert!(!allowed(bad), "{bad}");
         }
     }
@@ -328,6 +334,10 @@ mod tests {
         std::fs::write(a.join("zones.json"), "[2]").unwrap();
         std::fs::write(a.join("admin_password"), "secret").unwrap();
         std::fs::write(a.join("snapshots/g-1.json"), "{}").unwrap();
+        std::fs::write(a.join("accepted_items.json"), "{\"f\":{}}").unwrap();
+        std::fs::create_dir_all(a.join("fixlists")).unwrap();
+        std::fs::write(a.join("fixlists/616c696365.json"), "{\"edges\":[]}").unwrap();
+        std::fs::write(a.join("fixlists/616c696365.json.tmp"), "partial").unwrap();
         std::fs::write(a.join("uploads/x.zip"), "zip").unwrap();
         std::fs::write(b.join("uploads/old.json"), "old").unwrap();
         std::fs::write(b.join("users.json"), "[old]").unwrap();
@@ -340,6 +350,9 @@ mod tests {
         assert!(apply_pending(&b).unwrap());
         assert_eq!(std::fs::read_to_string(b.join("users.json")).unwrap(), "[1]");
         assert_eq!(std::fs::read_to_string(b.join("snapshots/g-1.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(b.join("accepted_items.json")).unwrap(), "{\"f\":{}}", "item acceptances restored");
+        assert_eq!(std::fs::read_to_string(b.join("fixlists/616c696365.json")).unwrap(), "{\"edges\":[]}", "fix lists restored");
+        assert!(!b.join("fixlists/616c696365.json.tmp").exists(), "half-written lists are left out");
         assert!(b.join("uploads/x.zip").exists() && !b.join("uploads/old.json").exists(), "uploads replaced");
         assert!(take_ingest_marker(&b) && !take_ingest_marker(&b));
         assert!(!b.join(PENDING).exists());

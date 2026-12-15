@@ -827,9 +827,8 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
         crate::analysis::start_analysis(&st, false);
     }
     let (body, detail) = res?;
-    let mut resp = body.into_response();
-    resp.extensions_mut().insert(crate::audit::AuditDetail(detail));
-    Ok(resp)
+    // The reason is free text: control characters dropped like every audit detail.
+    Ok(crate::audit::json_with_detail(body.0, &detail))
 }
 
 /// Redo derived Tier Zero (role holders, group members, containers, linked

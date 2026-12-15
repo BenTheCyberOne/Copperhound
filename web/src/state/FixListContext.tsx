@@ -5,7 +5,7 @@
 // items were added.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import type { Node, SimulateRequest } from "../api/types";
 import { readLocal, writeLocal } from "../hooks/localStore";
 import { useCatalog } from "./CatalogContext";
@@ -95,34 +95,47 @@ export function FixListProvider({ username, children }: { username: string; chil
   // Load the account's list after sign-in (this provider is mounted per user).
   useEffect(() => {
     let live = true;
-    api.fixList().then(
-      (stored) => {
-        if (!live) return;
-        where.current = "server";
-        try {
-          localStorage.removeItem(LEGACY_KEY);
-        } catch {
-          // storage unavailable
-        }
-        const local = load(KEY);
-        const localSize = local.edges.length + local.kinds.length + local.nodes.length;
-        if (stored && !changedEarly.current) {
-          fromServer.current = true;
-          const next = sanitize(stored);
-          writeLocal(KEY, next);
-          setList(next);
-        } else if ((stored === null && localSize > 0) || changedEarly.current) {
-          // First sign-in with a server that stores lists: move the browser's list up.
-          void api.saveFixList(local as unknown as Record<string, unknown>).catch(() => undefined);
-        }
-      },
-      () => {
-        // Older server (404) or no connection: keep the browser-only list.
-        if (live) where.current = "local";
-      },
-    );
+    let timer = 0;
+    let tries = 0;
+    const attempt = () =>
+      api.fixList().then(
+        (stored) => {
+          if (!live) return;
+          where.current = "server";
+          try {
+            localStorage.removeItem(LEGACY_KEY);
+          } catch {
+            // storage unavailable
+          }
+          const local = load(KEY);
+          const localSize = local.edges.length + local.kinds.length + local.nodes.length;
+          if (stored && !changedEarly.current) {
+            fromServer.current = true;
+            const next = sanitize(stored);
+            writeLocal(KEY, next);
+            setList(next);
+          } else if ((stored === null && localSize > 0) || changedEarly.current) {
+            // First sign-in with a server that stores lists: move the browser's list up.
+            void api.saveFixList(local as unknown as Record<string, unknown>).catch(() => undefined);
+          }
+        },
+        (e: unknown) => {
+          if (!live) return;
+          // An older server without /me/fixlist: the list stays in the browser.
+          if (e instanceof ApiError && e.status === 404) {
+            where.current = "local";
+            return;
+          }
+          // Anything else (no connection, a restart) passes: ask again. Changes
+          // made meanwhile stay local and are uploaded once the server answers.
+          tries += 1;
+          timer = window.setTimeout(attempt, Math.min(60_000, 2_000 * 2 ** Math.min(tries, 5)));
+        },
+      );
+    void attempt();
     return () => {
       live = false;
+      window.clearTimeout(timer);
     };
   }, [KEY]);
 

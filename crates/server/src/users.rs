@@ -204,6 +204,7 @@ pub async fn delete_user(State(st): St, Extension(who): Extension<Principal>, Pa
         return Err(ApiError::bad("you cannot delete your own account"));
     }
     st.auth.delete(&name).map_err(bad)?;
+    crate::fixlist::remove(&st, &name);
     Ok(Json(json!({ "deleted": name })))
 }
 

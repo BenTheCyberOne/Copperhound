@@ -166,6 +166,9 @@ pub struct SourceInfo {
     pub t_meta: Option<i64>,
     #[serde(skip)]
     pub t_name: Option<i64>,
+    /// `t_name` came from a date-only `YYYYMMDD_` prefix (midnight UTC).
+    #[serde(skip)]
+    pub t_name_day: bool,
     #[serde(skip)]
     pub t_zip: Option<i64>,
     #[serde(skip)]
@@ -176,16 +179,25 @@ impl SourceInfo {
     pub fn new(file: String, entry: Option<String>, format: &'static str) -> Self {
         let base = entry.as_deref().unwrap_or(&file);
         let base = base.rsplit(['/', '\\']).next().unwrap_or(base).to_string();
-        SourceInfo { t_name: filename_time(&base), file, entry, format, ..Default::default() }
+        SourceInfo { t_name: filename_time(&base), t_name_day: date_only_name(&base), file, entry, format, ..Default::default() }
     }
 
     /// Pick the collection time from the available evidence. File mtimes are
     /// never used: uploads and copies reset them.
     fn resolve_time(&mut self) {
+        // A date-only file name gives the day: a zip-entry or whenChanged time
+        // on that day is more precise (two dumps of one day stay ordered).
+        let name = match self.t_name {
+            Some(day) if self.t_name_day => {
+                let on_day = |t: Option<i64>| t.filter(|t| (day..day + 86_400).contains(t));
+                on_day(self.t_zip).or(on_day(self.t_changed)).or(Some(day))
+            }
+            t => t,
+        };
         let pick = [
             (self.t_snapshot, "snapshot"),
             (self.t_meta, "meta"),
-            (self.t_name, "filename"),
+            (name, "filename"),
             (self.t_zip, "zip-entry"),
             (self.t_changed, "whenchanged"),
         ]
@@ -245,9 +257,15 @@ fn civil_secs(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<i64> {
 /// `YYYYMMDDHHMMSS_…` file name prefix (SharpHound, bloodhound-python, and the
 /// documented way to date any input) → unix seconds, read as UTC. A date-only
 /// `YYYYMMDD_` prefix counts as midnight UTC of that day.
+/// The file name starts with a date-only `YYYYMMDD_` (or `-`, `.`) prefix.
+pub fn date_only_name(base: &str) -> bool {
+    let b = base.as_bytes();
+    b.len() >= 9 && b[..8].iter().all(u8::is_ascii_digit) && matches!(b[8], b'_' | b'-' | b'.')
+}
+
 pub fn filename_time(base: &str) -> Option<i64> {
     let b = base.as_bytes();
-    if b.len() >= 9 && b[..8].iter().all(u8::is_ascii_digit) && matches!(b[8], b'_' | b'-' | b'.') {
+    if date_only_name(base) {
         let n = |r: std::ops::Range<usize>| base[r].parse::<i64>().ok();
         return civil_secs(n(0..4)?, n(4..6)?, n(6..8)?, 0, 0, 0);
     }
@@ -1113,5 +1131,26 @@ mod tests {
         assert_eq!(meta_time(br#"{"type":"users","count":1,"version":6}"#), None);
         assert_eq!(meta_time(br#"{"type":"users","collected":"2024-01-02T03:04:05Z"}"#), Some(1_704_164_645));
         assert_eq!(meta_time(br#"{"timestamp":1704164645000}"#), Some(1_704_164_645));
+    }
+
+    /// A date-only file name gives the day; a zip-entry or whenChanged time on
+    /// that day is more precise, so two dumps of one day stay in order.
+    #[test]
+    fn date_only_names_keep_same_day_precision() {
+        let day = 1_794_182_400; // 2026-11-09T00:00:00Z
+        let at = |file: &str, zip: Option<i64>, changed: Option<i64>| {
+            let mut s = SourceInfo::new(file.to_string(), None, "ldif");
+            (s.t_zip, s.t_changed) = (zip, changed);
+            s.resolve_time();
+            (s.collected_at_unix, s.collected_at_source)
+        };
+        assert_eq!(at("20261109_morning.ldif", None, Some(day + 9 * 3600)), (Some(day + 9 * 3600), Some("filename")));
+        assert_eq!(at("20261109_evening.ldif", None, Some(day + 19 * 3600)), (Some(day + 19 * 3600), Some("filename")));
+        assert_eq!(at("20261109_x.zip", Some(day + 3600), Some(day + 7200)), (Some(day + 3600), Some("filename")), "zip entry first");
+        // Evidence from another day does not move the date the name gives.
+        assert_eq!(at("20261109_x.ldif", None, Some(day - 3600)), (Some(day), Some("filename")));
+        assert_eq!(at("20261109_x.ldif", None, None), (Some(day), Some("filename")));
+        // A full stamp is exact and wins.
+        assert_eq!(at("20261109101500_x.ldif", None, Some(day + 19 * 3600)), (Some(day + 10 * 3600 + 900), Some("filename")));
     }
 }

@@ -253,10 +253,10 @@ fn items_for(g: &Graph, edges: &[EdgeRef], accepted: &std::collections::HashMap<
             command: (e.kind == "DCSync").then(|| derived_dcsync(g, s, d)).flatten().or_else(|| ch_model::fix_command(&e.kind, end(s), end(d))),
             caution: ch_model::fix_caution(&e.kind, g.name(s)),
             accepted: {
-                // The pseudo kinds stand for a node finding's item: the node.
-                let key = match e.kind.as_str() {
-                    ch_model::FIX_NO_PREAUTH | ch_model::FIX_SPN => g.oid(s).to_string(),
-                    _ => format!("{}|{}|{}", g.oid(s), e.kind, g.oid(d)),
+                // A pseudo kind stands for one node finding's item: the node.
+                let key = match crate::analysis::pseudo_fix_finding(&e.kind) {
+                    Some(f) => crate::risk::item_lookup_key(f, g.oid(s)),
+                    None => format!("{}|{}|{}", g.oid(s), e.kind, g.oid(d)),
                 };
                 accepted.get(&key).cloned()
             },

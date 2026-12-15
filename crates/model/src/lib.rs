@@ -164,6 +164,11 @@ pub mod flags {
     /// not by a rule of its own. Set with [`TIER0`]; see
     /// `ch_ingest::postprocess::propagate_tier0`.
     pub const TIER0_DERIVED: u32 = 1 << 15;
+    /// The collector reported the account disabled. Unlike a missing
+    /// [`ENABLED`], this is known: accounts with no enabled state (objects of
+    /// an uncollected trusted domain, records without the property) are
+    /// neither. When sources disagree, [`ENABLED`] wins.
+    pub const DISABLED: u32 = 1 << 16;
 }
 
 /// Ids of the built-in edge kinds. Must match [`BUILTIN_EDGE_KINDS`] order.

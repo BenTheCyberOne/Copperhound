@@ -150,6 +150,12 @@ function StatsSummary({ stats }: { stats: Stats }) {
           <span className="stat-label">owned</span>
         </div>
       </div>
+      {stats.rebuild_recommended && (
+        <p className="warn-text">
+          ⚠ This graph was built by an older version. Press <strong>Rebuild graph</strong> once so Tier Zero follows the current
+          rules (until then, unmarking a group may leave its members Tier Zero).
+        </p>
+      )}
       <p className="muted small-text">
         Graph loaded: {stats.loaded_at ? when(stats.loaded_at) : "no graph loaded yet"}
         {stats.snapshot_id && <> · snapshot <code>{stats.snapshot_id}</code></>} · generation {stats.generation}

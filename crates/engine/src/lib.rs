@@ -443,13 +443,13 @@ pub fn is_principal(k: NodeKind) -> bool {
 }
 
 /// A principal an attacker can start from and that counts in exposure:
-/// [`is_principal`], and not a disabled account. Users, computers, Entra users
-/// and service principals carry an enabled state (a disabled one cannot sign
-/// in); Entra devices do not. Disabled accounts still relay paths that run
-/// through them (an attacker who controls one can re-enable it).
+/// [`is_principal`], and not an account the collector reported disabled (a
+/// disabled account cannot sign in). An account with no enabled state, such
+/// as one of an uncollected trusted domain, counts. Disabled accounts still
+/// relay paths that run through them (an attacker who controls one can
+/// re-enable it).
 pub fn is_entry(g: &Graph, v: u32) -> bool {
-    let k = g.kind(v);
-    is_principal(k) && (k == NodeKind::AzDevice || g.has_flag(v, flags::ENABLED))
+    is_principal(g.kind(v)) && (g.has_flag(v, flags::ENABLED) || !g.has_flag(v, flags::DISABLED))
 }
 
 /// Exposure of Tier Zero and the edges whose removal cuts the most attack paths.
@@ -801,6 +801,29 @@ mod tests {
         })
         .unwrap();
         g
+    }
+
+    /// Exposure leaves out accounts reported disabled, not accounts with no
+    /// enabled state (an object of an uncollected trusted domain).
+    #[test]
+    fn exposure_skips_only_known_disabled_accounts() {
+        let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+        // 0 enabled, 1 unknown, 2 disabled, 3 both reported (sources disagree): all GenericAll on 4 DA.
+        let (g, _) = Graph::build(GraphParts { sessions: Vec::new(),
+            kinds: vec![1, 1, 1, 1, 2],
+            flags: vec![flags::ENABLED, 0, flags::DISABLED, flags::ENABLED | flags::DISABLED, flags::TIER0],
+            names: vec![None; 5],
+            oids: (0..5).map(|i| format!("S-{i}")).collect(),
+            props: vec![None; 5],
+            edge_chunks: vec![(0..4).map(|s| Edge::new(s, 4, ek::GENERIC_ALL)).collect()],
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!((0..4).map(|v| is_entry(&g, v)).collect::<Vec<_>>(), [true, true, false, true]);
+        let r = tier0_analysis(&g, &EdgeFilter::traversable(&g), 5);
+        assert_eq!(r.exposed_principals, 3, "the disabled account is left out");
     }
 
     /// Every shortest path, checked against brute-force enumeration of all

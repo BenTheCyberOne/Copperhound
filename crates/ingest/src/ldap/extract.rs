@@ -799,9 +799,7 @@ impl X<'_, '_, '_> {
 
         if matches!(kind, K::User | K::Computer) {
             let enabled = uac & 0x2 == 0;
-            if enabled {
-                fl |= flags::ENABLED;
-            }
+            fl |= if enabled { flags::ENABLED } else { flags::DISABLED };
             if uac & 0x80000 != 0 {
                 fl |= flags::UNCONSTRAINED_DELEGATION;
             }

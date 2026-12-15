@@ -231,7 +231,11 @@ pub fn extract(rec: Record, em: &mut Emitter) {
             em.edge(t, child, k("AZContains"));
         }
     };
-    let enabled = |key: &str| if d.get(key).and_then(Value::as_bool) == Some(true) { flags::ENABLED } else { 0 };
+    let enabled = |key: &str| match d.get(key).and_then(Value::as_bool) {
+        Some(true) => flags::ENABLED,
+        Some(false) => flags::DISABLED,
+        None => 0,
+    };
 
     match rec.kind.as_str() {
         "AZTenant" => {

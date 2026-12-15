@@ -149,8 +149,8 @@ pub fn extract(r: Record, file_kind: Option<NodeKind>, em: &mut Emitter) {
 
     let uac = a.uac.first_u64().unwrap_or(0);
     let mut fl = 0;
-    if kind != Some(NodeKind::Group) && uac & UAC_ACCOUNTDISABLE == 0 {
-        fl |= flags::ENABLED;
+    if kind != Some(NodeKind::Group) {
+        fl |= if uac & UAC_ACCOUNTDISABLE == 0 { flags::ENABLED } else { flags::DISABLED };
     }
     if uac & UAC_TRUSTED_FOR_DELEGATION != 0 {
         fl |= flags::UNCONSTRAINED_DELEGATION;

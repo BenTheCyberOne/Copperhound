@@ -98,8 +98,9 @@ fn ldapdomaindump_end_to_end() {
     let alice = g.lookup("ALICE@CORP.LOCAL").unwrap();
     let bob = g.lookup("bob@corp.local").unwrap();
     let da = g.lookup("DOMAIN ADMINS@CORP.LOCAL").unwrap();
-    assert!(g.has_flag(alice, flags::ENABLED));
-    assert!(!g.has_flag(bob, flags::ENABLED));
+    assert!(g.has_flag(alice, flags::ENABLED) && !g.has_flag(alice, flags::DISABLED));
+    assert!(!g.has_flag(bob, flags::ENABLED) && g.has_flag(bob, flags::DISABLED), "reported disabled");
+    assert!(!g.has_flag(da, flags::DISABLED), "groups have no enabled state");
     assert!(g.has_flag(bob, flags::ADMINCOUNT));
     assert!(g.has_flag(da, flags::TIER0));
 

@@ -206,6 +206,8 @@ pub fn extract(f: File, em: &mut Emitter) {
         let mut fl = 0;
         if truthy(p, "enabled") {
             fl |= flags::ENABLED;
+        } else if p.iter().any(|(k, v)| k.eq_ignore_ascii_case("enabled") && v.as_bool() == Some(false)) {
+            fl |= flags::DISABLED;
         }
         let tags = system_tags(p);
         let has_kind = |name: &str| n.kinds.iter().any(|k| k.trim().eq_ignore_ascii_case(name));

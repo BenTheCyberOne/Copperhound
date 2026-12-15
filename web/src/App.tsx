@@ -16,7 +16,7 @@ import { SettingsDialog } from "./settings/SettingsDialog";
 import { SettingsProvider } from "./settings/SettingsContext";
 import { AppProvider, useApp } from "./state/AppContext";
 import { CatalogProvider, useCatalog } from "./state/CatalogContext";
-import { FixListProvider } from "./state/FixListContext";
+import { FixListProvider, flushFixLists } from "./state/FixListContext";
 import { SessionProvider } from "./state/SessionContext";
 import { ZonesProvider } from "./state/ZonesContext";
 import { ZoneDialogs } from "./views/zones/AddToZoneDialog";
@@ -214,10 +214,13 @@ export function App() {
   }, []);
 
   const logout = () => {
-    void api.logout().finally(() => {
-      setUser(null);
-      setLoginNotice(null);
-    });
+    // Save a pending fix list change while the session still works.
+    void flushFixLists()
+      .then(() => api.logout())
+      .finally(() => {
+        setUser(null);
+        setLoginNotice(null);
+      });
   };
 
   return (

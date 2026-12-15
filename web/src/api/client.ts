@@ -138,6 +138,8 @@ export interface ApiRequest {
   token: string | null;
   /** Stops waiting for the answer (the server may still finish the work). */
   signal?: AbortSignal;
+  /** Let the request outlive the page (a save when the tab closes). */
+  keepalive?: boolean;
 }
 
 export interface ApiResponse {
@@ -273,15 +275,18 @@ function parseJson(text: string): unknown {
 }
 
 const httpBackend: Backend = {
-  async request({ method, path, query, body, token: tok, signal }) {
+  async request({ method, path, query, body, token: tok, signal, keepalive }) {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (tok) headers.Authorization = `Bearer ${tok}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
+    const text = body === undefined ? undefined : JSON.stringify(body);
     const res = await fetch(buildUrl(path, query), {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: text,
       signal,
+      // Browsers refuse keepalive bodies over 64 KiB; larger ones are sent normally.
+      keepalive: keepalive === true && (text?.length ?? 0) < 60_000,
     });
     return { status: res.status, body: parseJson(await res.text()) };
   },
@@ -346,11 +351,11 @@ function unwrap<T>(res: ApiResponse, path: string): T {
   );
 }
 
-async function call<T>(method: Method, path: string, opts: { query?: QueryParams; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+async function call<T>(method: Method, path: string, opts: { query?: QueryParams; body?: unknown; signal?: AbortSignal; keepalive?: boolean } = {}): Promise<T> {
   const backend = await backendPromise;
   let res: ApiResponse;
   try {
-    res = await backend.request({ method, path, query: opts.query, body: opts.body, token, signal: opts.signal });
+    res = await backend.request({ method, path, query: opts.query, body: opts.body, token, signal: opts.signal, keepalive: opts.keepalive });
   } catch (e) {
     if (e instanceof ApiError) throw e;
     if (opts.signal?.aborted) throw new ApiError(0, "Cancelled", null, "cancelled");
@@ -400,7 +405,7 @@ export const api = {
   },
   /** Own fix list (null when none is stored); 404 on older servers. */
   fixList: () => call<Record<string, unknown> | null>("GET", "/me/fixlist"),
-  saveFixList: (list: Record<string, unknown>) => call<object>("PUT", "/me/fixlist", { body: list }),
+  saveFixList: (list: Record<string, unknown>, keepalive = false) => call<object>("PUT", "/me/fixlist", { body: list, keepalive }),
   myTokens: () => call<{ tokens: ApiTokenInfo[] }>("GET", "/me/tokens"),
   createToken: (name: string, expires_days?: number) =>
     call<CreatedToken>("POST", "/me/tokens", { body: { name, ...(expires_days ? { expires_days } : {}) } }),

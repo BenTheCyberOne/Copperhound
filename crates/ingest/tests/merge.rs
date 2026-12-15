@@ -146,7 +146,8 @@ fn newest_collection_wins() {
     let p = props(g, &sid(1101));
     assert_eq!(p["description"], "new");
     assert_eq!(p["title"], "only-old");
-    assert!(!g.has_flag(id(g, &sid(1101)), flags::ENABLED), "flags come from the newest record");
+    let u = id(g, &sid(1101));
+    assert!(!g.has_flag(u, flags::ENABLED) && g.has_flag(u, flags::DISABLED), "flags come from the newest record");
     let srcs = &b.ingest.sources;
     let file_of = |i: &Value| srcs[i.as_u64().unwrap() as usize].file.clone();
     let listed: Vec<String> = p["_sources"].as_array().unwrap().iter().map(file_of).collect();

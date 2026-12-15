@@ -183,6 +183,8 @@ export interface Stats {
   loaded_at: string | null;
   generation: number;
   snapshot_id?: string;
+  /** The graph was built by a version before 1.0: a rebuild applies the current Tier Zero rules. */
+  rebuild_recommended?: boolean;
 }
 
 export interface NodeDetail extends Node {

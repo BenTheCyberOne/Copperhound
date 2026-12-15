@@ -498,6 +498,9 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
         if v == Some(true) {
             fl |= f;
         }
+        if f == flags::ENABLED && v == Some(false) {
+            fl |= flags::DISABLED;
+        }
     }
     if let Some(d) = p.domain.as_deref() {
         em.note_domain(d);

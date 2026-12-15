@@ -252,6 +252,15 @@ fn node_fix<'a>(g: &'a Graph, finding: &str, n: u32) -> (Vec<(u32, u32, &'a str)
     }
 }
 
+/// The node finding an account-setting pseudo edge of [`node_fix`] fixes.
+pub(crate) fn pseudo_fix_finding(kind: &str) -> Option<&'static str> {
+    match kind {
+        ch_model::FIX_NO_PREAUTH => Some("asrep-roastable"),
+        ch_model::FIX_SPN => Some("kerberoastable-privileged"),
+        _ => None,
+    }
+}
+
 fn finding_json(f: &FindingResult, accepted: Option<&crate::risk::Acceptance>) -> Value {
     let d = f.def;
     json!({

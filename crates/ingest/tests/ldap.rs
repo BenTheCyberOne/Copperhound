@@ -32,7 +32,7 @@ fn build(p: &Path) -> Built {
 }
 
 const FLAG_MASK: u32 =
-    flags::ENABLED | flags::ADMINCOUNT | flags::UNCONSTRAINED_DELEGATION | flags::DONT_REQ_PREAUTH | flags::HAS_SPN | flags::TIER0;
+    flags::ENABLED | flags::DISABLED | flags::ADMINCOUNT | flags::UNCONSTRAINED_DELEGATION | flags::DONT_REQ_PREAUTH | flags::HAS_SPN | flags::TIER0;
 
 type Nodes = BTreeMap<String, (NodeKind, String, u32)>;
 type Edges = BTreeSet<(String, String, String)>;

@@ -560,6 +560,10 @@ async fn v12_findings_simulation_zones_posture() {
     // Removing it again: the selector still matches it, so it stays (pending).
     let (_, v) = call(&app, json_req("POST", &format!("/api/v1/zones/{zid}/objects"), Some(t), json!({"remove": [rev.clone()]}))).await;
     assert_eq!((v["zone"]["member_count"].as_u64(), v["still_matched"].clone()), (Some(157), json!([rev])), "{v}");
+    // Adding and removing objects by hand changes the zone: both are audited.
+    let (_, a) = call(&app, get("/api/v1/audit?limit=500", t)).await;
+    let zone_edits = a["entries"].as_array().unwrap().iter().filter(|e| e["action"] == "POST /zones/{id}/objects").count();
+    assert!(zone_edits >= 2, "zone object edits audited: {a}");
     let (s, _) = call(&app, json_req("POST", &format!("/api/v1/zones/{zid}/review"), Some(t), json!({"objectids": [oids[2].clone()], "status": "revoked"}))).await;
     assert_eq!(s, StatusCode::OK);
     let (s, _) = call(&app, Request::builder().method("DELETE").uri(format!("/api/v1/zones/{hid}")).header(header::AUTHORIZATION, format!("Bearer {t}")).body(Body::empty()).unwrap()).await;
@@ -2179,6 +2183,17 @@ async fn persona_fixes_api() {
     let (_, v) = call(&app, json_req("POST", "/api/v1/remediation/commands", Some(t), json!({"edges": [{"src": oid, "kind": "NoPreAuth", "dst": oid}]}))).await;
     let cmd = v["items"][0]["command"].as_str().unwrap_or_default();
     assert!(cmd.contains("-DoesNotRequirePreAuth $false") && v["items"][0]["guidance"].is_string(), "{v}");
+    // Accepting the account as AS-REP roastable accepts that fix only, not another
+    // account setting of the same account.
+    let key = item["key"].as_str().unwrap();
+    let (s, v) = call(&app, json_req("PUT", "/api/v1/findings/asrep-roastable/acceptance", Some(t), json!({"reason": "legacy app", "items": [key]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let pseudo = |k: &str| json!({"src": oid, "kind": k, "dst": oid});
+    let (_, v) = call(&app, json_req("POST", "/api/v1/remediation/commands", Some(t), json!({"edges": [pseudo("NoPreAuth"), pseudo("HasSPN")]}))).await;
+    assert_eq!(v["items"][0]["accepted"]["reason"], "legacy app", "{v}");
+    assert!(v["items"][1].get("accepted").is_none(), "an SPN fix is not accepted by the AS-REP acceptance: {v}");
+    let (s, _) = call(&app, json_req("DELETE", "/api/v1/findings/asrep-roastable/acceptance", Some(t), json!({}))).await;
+    assert_eq!(s, StatusCode::OK);
 
     // Item-level risk acceptance: one item, then all of them.
     let (_, f) = call(&app, get("/api/v1/findings/dcsync-non-tier0", t)).await;
@@ -2233,6 +2248,38 @@ async fn persona_fixes_api() {
     assert_eq!(v, list);
     let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), json!([1, 2]))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // An operator mark on an object that is Tier Zero only through another
+    // mark is kept when that other mark goes: mark a group, then its member,
+    // then unmark the group.
+    let repl = node_id("REPL CHANGES@CORP.LOCAL").await;
+    let carol = node_id("CAROL@CORP.LOCAL").await;
+    let tier0 = |id: u64| {
+        let app = app.clone();
+        async move { call(&app, get(&format!("/api/v1/nodes/{id}"), t)).await.1["tier0"] == json!(true) }
+    };
+    assert!(!tier0(repl).await && !tier0(carol).await, "neither is Tier Zero by ingest");
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{repl}/marks"), Some(t), json!({"tier0": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(tier0(carol).await, "member of a marked group");
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{carol}/marks"), Some(t), json!({"tier0": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, json_req("POST", &format!("/api/v1/nodes/{repl}/marks"), Some(t), json!({"tier0": false, "reason": "lab test"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!tier0(repl).await && tier0(carol).await, "CAROL keeps her own mark");
+    let (_, s) = call(&app, get("/api/v1/stats", t)).await;
+    assert_eq!(s["rebuild_recommended"], false, "a graph built by this version needs no rebuild: {s}");
+
+    // After a restart, the marks still give the same Tier Zero.
+    drop(app);
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    for (id, want) in [(repl, false), (carol, true)] {
+        let (_, v) = call(&app, get(&format!("/api/v1/nodes/{id}"), &t)).await;
+        assert_eq!(v["tier0"], want, "after restart: {v}");
+    }
     let _ = std::fs::remove_dir_all(&data);
 }
 

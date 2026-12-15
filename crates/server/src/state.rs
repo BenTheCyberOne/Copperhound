@@ -8,7 +8,7 @@ use ch_model::flags;
 use ch_store::Graph;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -160,8 +160,14 @@ pub struct AppState {
     pub update_status: Mutex<crate::updates::UpdateStatus>,
     pub graph: RwLock<Option<Loaded>>,
     pub marks: Mutex<Marks>,
-    /// Tier Zero flags as ingest set them, before operator marks (by object id).
-    pub ingest_tier0: RwLock<AHashMap<u32, bool>>,
+    /// Tier Zero as ingest decided it for every node of the active graph,
+    /// before operator marks (one bit per node id). A mark is stored relative
+    /// to this, so it must not be read off the current flags: those also
+    /// carry Tier Zero derived from other marks.
+    pub ingest_tier0: RwLock<Vec<u64>>,
+    /// The active graph was built before Tier Zero derivation was recorded
+    /// (0.5 and earlier): a rebuild applies the 1.0 Tier Zero rules fully.
+    pub legacy_tier0: AtomicBool,
     pub jobs: Mutex<Vec<Job>>,
     pub job_seq: Mutex<u64>,
     pub generation: AtomicU64,
@@ -330,7 +336,8 @@ impl AppState {
             update_status: Mutex::new(Default::default()),
             graph: RwLock::new(None),
             marks: Mutex::new(marks),
-            ingest_tier0: RwLock::new(AHashMap::new()),
+            ingest_tier0: RwLock::new(Vec::new()),
+            legacy_tier0: AtomicBool::new(false),
             jobs: Mutex::new(Vec::new()),
             job_seq: Mutex::new(0),
             generation: AtomicU64::new(0),
@@ -368,26 +375,45 @@ impl AppState {
     /// for past-snapshot queries up to `retention.keep_graphs`
     /// ([`crate::history::prune`]).
     pub fn install(&self, mut g: Graph, dir: PathBuf) {
-        // Remember ingest's own Tier Zero decisions for nodes the operator touched.
+        // Remember ingest's own Tier Zero decisions, before any mark.
         let marks = self.marks.lock().clone();
-        let mut base = AHashMap::new();
-        for oid in marks.tier0_add.iter().chain(&marks.tier0_remove) {
-            if let Some(id) = g.lookup(oid) {
-                base.insert(id, g.has_flag(id, flags::TIER0));
+        let mut base = vec![0u64; g.node_count().div_ceil(64)];
+        let (mut any_tier0, mut any_derived) = (false, false);
+        for (i, &f) in g.flags_column().iter().enumerate() {
+            if f & flags::TIER0 != 0 {
+                base[i / 64] |= 1 << (i % 64);
+                any_tier0 = true;
             }
+            any_derived |= f & flags::TIER0_DERIVED != 0;
+        }
+        // Graphs from before 1.0 lack the derived flag: derive Tier Zero again
+        // (containers and GPOs above Tier Zero) until a rebuild redoes it all.
+        let legacy = any_tier0 && !any_derived && built_before_1_0(&g.meta().created_by);
+        if legacy {
+            tracing::warn!(
+                "{}: graph built before 1.0; rebuild it (Data → Rebuild graph) to apply the 1.0 Tier Zero rules",
+                dir.display()
+            );
         }
         marks.apply(&mut g);
-        if !marks.tier0_add.is_empty() || !marks.tier0_remove.is_empty() {
+        if legacy || !marks.tier0_add.is_empty() || !marks.tier0_remove.is_empty() {
             crate::api::reapply_tier0_marks(&mut g, &marks);
         }
         crate::extensions::apply(self, &mut g);
         *self.ingest_tier0.write() = base;
+        self.legacy_tier0.store(legacy, Ordering::SeqCst);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let old = self.graph.write().replace(Loaded::new(g, dir.clone(), generation));
         drop(old); // unmap before pruning
         crate::history::prune(self);
         tracing::info!("graph loaded from {}", dir.display());
     }
+}
+
+/// `created_by` of a graph ("copperhound 0.5.0") names a version before 1.0.
+fn built_before_1_0(created_by: &str) -> bool {
+    let version = created_by.rsplit(' ').next().unwrap_or("");
+    version.split('.').next().and_then(|m| m.parse::<u32>().ok()).is_some_and(|major| major < 1)
 }
 
 /// Load (or, for graphs written before property columns existed, build and
@@ -427,4 +453,22 @@ fn latest_graph_dir(graphs: &Path) -> Option<PathBuf> {
         .collect();
     dirs.sort();
     dirs.pop().map(|d| d.1)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn graphs_built_before_1_0() {
+        for (by, old) in [
+            ("copperhound 0.5.0", true),
+            ("copperhound 0.1.0", true),
+            ("copperhound 1.0.0", false),
+            ("copperhound 1.2.3", false),
+            ("copperhound 10.0.0", false),
+            ("", false),
+            ("something else", false),
+        ] {
+            assert_eq!(super::built_before_1_0(by), old, "{by}");
+        }
+    }
 }

@@ -68,6 +68,9 @@ log; **Rebuild graph** writes a fresh one.
 - One rebuild picks up CA key data, template key sizes and Kerberos encryption
   types, which feed post-quantum readiness and four new findings, and places
   computers and admins in Tier 1 / Tier 2 for the three tiering findings.
+  It also applies the 1.0 Tier Zero rules in full: until then, unmarking a
+  group can leave its members Tier Zero. The Data page says so while a graph
+  from 0.5 is loaded.
 - TLS now prefers a post-quantum key exchange and falls back on its own.
   Existing certificates, SSO, notifications and schedules keep working as
   they are. If a TLS-inspecting proxy breaks connections, set

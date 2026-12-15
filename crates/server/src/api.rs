@@ -275,7 +275,6 @@ fn is_read_only_post(route: &str) -> bool {
             | "/query"
             | "/query/compare"
             | "/zones/membership"
-            | "/zones/{id}/objects"
             | "/simulate"
             | "/remediation-plan"
             | "/remediation/commands"
@@ -507,6 +506,7 @@ pub async fn stats(State(st): St, axum::Extension(who): axum::Extension<crate::a
         "loaded_at": crate::rfc3339::format_rfc3339_seconds(l.loaded_at).to_string(),
         "generation": l.generation,
         "snapshot_id": l.snapshot_id(),
+        "rebuild_recommended": l.scope == 0 && st.legacy_tier0.load(std::sync::atomic::Ordering::SeqCst),
     }))
 }
 
@@ -656,6 +656,7 @@ pub async fn node(State(st): St, axum::Extension(who): axum::Extension<crate::au
             (flags::REVERSIBLE_PASSWORD, "reversiblepassword"),
             (flags::GPP_PASSWORD, "gpppassword"),
             (flags::TIER0_DERIVED, "tier0_derived"),
+            (flags::DISABLED, "disabled"),
         ]
         .into_iter()
         .filter(|(b, _)| f & b != 0)
@@ -761,10 +762,7 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
                 ));
             }
         }
-        let ingest_t0 = {
-            let mut base = st2.ingest_tier0.write();
-            *base.entry(id).or_insert(g.has_flag(id, flags::TIER0))
-        };
+        let ingest_t0 = st2.ingest_tier0.read().get(id as usize / 64).is_some_and(|w| w >> (id % 64) & 1 == 1);
         let mut detail = Vec::new();
         if let Some(o) = r.owned {
             let was = g.has_flag(id, flags::OWNED);

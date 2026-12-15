@@ -230,12 +230,17 @@ fn gpo_permission(src: &FixEnd, dst: &FixEnd) -> Option<String> {
     let hdr = header("GroupPolicy, ActiveDirectory", domain.as_deref());
     Some(format!(
         "{hdr}
-# Remove the GPO permissions of {src_name} on {dst_name} (AD object and SYSVOL folder together)
+# Remove the GPO edit permissions of {src_name} on {dst_name} (AD object and SYSVOL folder together)
 $gpo = {gpo} -Properties cn
 $guid = $gpo.cn.Trim('{{}}')
 $who = ([System.Security.Principal.SecurityIdentifier]{sid}).Translate([System.Security.Principal.NTAccount]).Value
 Get-GPPermission -Guid $guid{domain_arg} -TargetName $who -TargetType {target_type}
-Set-GPPermission -Guid $guid{domain_arg} -TargetName $who -TargetType {target_type} -PermissionLevel None -Replace
+# If the GPO applies to {src_name} (security filtering), keep Read and Apply: removing
+# every permission would silently stop the GPO from applying to it.
+$applyRight = [guid]'edacfd8f-ffb3-11d1-b41d-00a0c968f939'
+$applies = (Get-Acl ('AD:' + $gpo.DistinguishedName) -ErrorAction Stop).Access | Where-Object {{ $_.AccessControlType -eq 'Allow' -and $_.ObjectType -eq $applyRight -and $_.IdentityReference.Value -eq $who }}
+$level = if ($applies) {{ 'GpoApply' }} else {{ 'None' }}
+Set-GPPermission -Guid $guid{domain_arg} -TargetName $who -TargetType {target_type} -PermissionLevel $level -Replace
 # A custom permission (shown as 'Custom' in GPMC) may survive this: remove it in GPMC, Delegation > Advanced, which also updates SYSVOL.",
         src_name = src.name,
         dst_name = dst.name,
@@ -731,7 +736,9 @@ mod tests {
         let gpo = end("6A1B2C3D-0000-0000-0000-0000000000C1", "DEFAULT DOMAIN POLICY@CORP.LOCAL", "GPO");
         for k in ["GenericAll", "GenericWrite", "WriteDacl", "WriteOwner"] {
             let c = fix_command(k, u, gpo).unwrap();
-            assert!(c.contains("Set-GPPermission -Guid $guid -DomainName 'corp.local' -TargetName $who -TargetType User -PermissionLevel None -Replace"), "{k}: {c}");
+            assert!(c.contains("Set-GPPermission -Guid $guid -DomainName 'corp.local' -TargetName $who -TargetType User -PermissionLevel $level -Replace"), "{k}: {c}");
+            // Security filtering survives: a trustee the GPO applies to keeps Read and Apply.
+            assert!(c.contains("$level = if ($applies) { 'GpoApply' } else { 'None' }") && c.contains("edacfd8f-ffb3-11d1-b41d-00a0c968f939"), "{k}: {c}");
             assert!(!c.contains("Set-Acl"), "{k}: {c}");
         }
         // gMSA: never empties the list, and warns when the reader is a host.

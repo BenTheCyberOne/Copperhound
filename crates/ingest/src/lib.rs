@@ -316,6 +316,7 @@ fn extract_zips(zips: &[InFile], tmp: &Path, sources: &mut Vec<SourceInfo>) -> R
                     if s.t_name.is_none() {
                         let zb = z.rel.rsplit('/').next().unwrap_or(&z.rel);
                         s.t_name = merge::filename_time(zb);
+                        s.t_name_day = merge::date_only_name(zb);
                     }
                     s.file_mtime = zip_mtime.clone();
                     s.path = z.path.to_string_lossy().into_owned();

@@ -35,6 +35,15 @@ const EMPTY: FixList = { zone: "tier0", edges: [], kinds: [], nodes: [], generat
 /** Saves to the server this long after the last change. */
 const SAVE_DELAY_MS = 700;
 
+/** Save functions of mounted providers (one per signed-in user). */
+const flushers = new Set<() => Promise<void>>();
+
+/** Saves a fix list change still waiting for its delayed save. Sign-out awaits
+ * this first: after it, the session token no longer works. */
+export async function flushFixLists(): Promise<void> {
+  await Promise.all([...flushers].map((f) => f()));
+}
+
 function load(key: string): FixList {
   return sanitize(readLocal<unknown>(key, {}));
 }
@@ -117,6 +126,18 @@ export function FixListProvider({ username, children }: { username: string; chil
     };
   }, [KEY]);
 
+  /** A change not saved to the server yet. */
+  const unsaved = useRef<FixList | null>(null);
+  const save = useCallback((keepalive: boolean) => {
+    const l = unsaved.current;
+    if (!l || where.current !== "server") return Promise.resolve();
+    unsaved.current = null;
+    return api.saveFixList(l as unknown as Record<string, unknown>, keepalive).then(
+      () => undefined,
+      () => undefined,
+    );
+  }, []);
+
   // Save every change to the server, debounced.
   useEffect(() => {
     if (fromServer.current) {
@@ -124,11 +145,24 @@ export function FixListProvider({ username, children }: { username: string; chil
       return;
     }
     if (where.current !== "server") return;
-    const timer = window.setTimeout(() => {
-      void api.saveFixList(list as unknown as Record<string, unknown>).catch(() => undefined);
-    }, SAVE_DELAY_MS);
+    unsaved.current = list;
+    const timer = window.setTimeout(() => void save(false), SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [list]);
+  }, [list, save]);
+
+  // A change made just before the tab closes or the user signs out is saved
+  // at once; otherwise the next sign-in would load the older server copy.
+  useEffect(() => {
+    const flush = () => save(true);
+    const onHide = () => void flush();
+    flushers.add(flush);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      flushers.delete(flush);
+      void flush();
+    };
+  }, [save]);
 
   const update = useCallback(
     (f: (l: FixList) => FixList) =>

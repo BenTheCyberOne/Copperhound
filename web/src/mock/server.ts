@@ -832,13 +832,13 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
             ? {
                 script_name: "install-agent.ps1",
                 setup: "",
-                script: `$dir = 'C:\\CopperHound'\nSet-Content -Path "$dir\\agent.token" -Value '${token}' -NoNewline -Encoding ascii\n& "$dir\\copperhound-agent.exe" run --server ${location.origin} --token-file "$dir\\agent.token"`,
+                script: `$dir = 'C:\\CopperHound'\nSet-Content -Path "$dir\\agent-${c.username.replace(/^collector-/, "")}.token" -Value '${token}' -NoNewline -Encoding ascii\n& "$dir\\copperhound-agent.exe" run --server ${location.origin} --token-file "$dir\\agent-${c.username.replace(/^collector-/, "")}.token"`,
                 schedule: `schtasks /Create /TN CopperHound-Agent-${c.username.replace(/^collector-/, "")} /SC HOURLY /MO ${c.interval_hours} /RU CORP\\svc-agent /RP * /TR "..."`,
               }
             : {
-                script_name: "collect.ps1",
-                setup: `Set-Content -Path "C:\\CopperHound\\upload.token" -Value '${token}' -NoNewline -Encoding ascii`,
-                script: `$token = (Get-Content "C:\\CopperHound\\upload.token" -Raw).Trim()\n& C:\\CopperHound\\SharpHound.exe -c All --outputdirectory C:\\CopperHound\ncurl.exe -H "Authorization: Bearer $token" -F "files=@..." ${location.origin}/api/v1/upload`,
+                script_name: `collect-${c.username.replace(/^collector-/, "")}.ps1`,
+                setup: `Set-Content -Path "C:\\CopperHound\\upload-${c.username.replace(/^collector-/, "")}.token" -Value '${token}' -NoNewline -Encoding ascii`,
+                script: `$token = (Get-Content "C:\\CopperHound\\upload-${c.username.replace(/^collector-/, "")}.token" -Raw).Trim()\n& C:\\CopperHound\\SharpHound.exe -c All --outputdirectory C:\\CopperHound\ncurl.exe -H "Authorization: Bearer $token" -F "files=@..." ${location.origin}/api/v1/upload`,
                 schedule: `schtasks /Create /TN CopperHound-Collect-${c.username.replace(/^collector-/, "")} /SC HOURLY /MO ${c.interval_hours} ...`,
               },
       } satisfies NewCollectorResponse);

@@ -144,7 +144,9 @@ fn cron_every(hours: u32) -> String {
 
 /// Collection + upload commands for a client: `setup` runs once (it stores
 /// the upload token in a file only the task account can read), `script` on
-/// every run, `schedule` registers it. `name` makes the task name unique.
+/// every run, `schedule` registers it. `name` (the collector's slug) makes the
+/// task, token file, script and output file names unique, so several
+/// collectors can run on one host without overwriting each other.
 pub fn commands(kind: &str, base: &str, token: &str, interval_hours: u32, name: &str) -> Value {
     // The scripts read the token from the file, so it is never part of a
     // script that gets copied around. A failed upload keeps the collected
@@ -157,20 +159,21 @@ if ($LASTEXITCODE) {{ throw \"uploaded, but starting the ingest failed (curl exi
     );
     let upload_sh = |file: &str| {
         format!(
-            "TOKEN=$(cat /opt/copperhound/upload.token)\ncurl -sf -H \"Authorization: Bearer $TOKEN\" -F 'files=@{file}' {base}/api/v1/upload\ncurl -sf -X POST -H \"Authorization: Bearer $TOKEN\" {base}/api/v1/ingest"
+            "TOKEN=$(cat /opt/copperhound/upload-{name}.token)\ncurl -sf -H \"Authorization: Bearer $TOKEN\" -F 'files=@{file}' {base}/api/v1/upload\ncurl -sf -X POST -H \"Authorization: Bearer $TOKEN\" {base}/api/v1/ingest"
         )
     };
     let setup_ps = format!(
         r#"# Run once as administrator. Replace CORP\svc-collect with the account the task runs as.
 $dir = 'C:\CopperHound'
 New-Item -ItemType Directory -Force $dir | Out-Null
-Set-Content -Path "$dir\upload.token" -Value '{token}' -NoNewline -Encoding ascii
-icacls "$dir\upload.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R' 'CORP\svc-collect:R' | Out-Null"#
+Set-Content -Path "$dir\upload-{name}.token" -Value '{token}' -NoNewline -Encoding ascii
+icacls "$dir\upload-{name}.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R' 'CORP\svc-collect:R' | Out-Null"#
     );
     let setup_sh = format!(
-        "# Run once as root. Replace svc-collect with the account that runs the cron job.\nmkdir -p /opt/copperhound\n(umask 077; printf '%s' '{token}' > /opt/copperhound/upload.token)\nchown svc-collect /opt/copperhound/upload.token"
+        "# Run once as root. Replace svc-collect with the account that runs the cron job.\nmkdir -p /opt/copperhound\n(umask 077; printf '%s' '{token}' > /opt/copperhound/upload-{name}.token)\nchown svc-collect /opt/copperhound/upload-{name}.token"
     );
-    let cron = |script: &str| format!("# crontab -e (as svc-collect):\n{} /opt/copperhound/{script}", cron_every(interval_hours));
+    let script_sh = format!("collect-{name}.sh");
+    let cron = format!("# crontab -e (as svc-collect):\n{} /opt/copperhound/{script_sh}", cron_every(interval_hours));
     match kind {
         "agent" => json!({
             "script_name": "install-agent.ps1",
@@ -180,53 +183,53 @@ icacls "$dir\upload.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R'
 # The task account (CORP\svc-agent here) needs local admin rights on the computers it polls.
 $dir = 'C:\CopperHound'
 New-Item -ItemType Directory -Force $dir | Out-Null
-Set-Content -Path "$dir\agent.token" -Value '{token}' -NoNewline -Encoding ascii
-icacls "$dir\agent.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R' 'CORP\svc-agent:R' | Out-Null
-& "$dir\copperhound-agent.exe" run --server {base} --token-file "$dir\agent.token"
+Set-Content -Path "$dir\agent-{name}.token" -Value '{token}' -NoNewline -Encoding ascii
+icacls "$dir\agent-{name}.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R' 'CORP\svc-agent:R' | Out-Null
+& "$dir\copperhound-agent.exe" run --server {base} --token-file "$dir\agent-{name}.token"
 "#
             ),
             "schedule": format!(
-                r#"schtasks /Create /TN CopperHound-Agent-{name} {} /RU CORP\svc-agent /RP * /TR "C:\CopperHound\copperhound-agent.exe run --server {base} --token-file C:\CopperHound\agent.token""#,
+                r#"schtasks /Create /TN CopperHound-Agent-{name} {} /RU CORP\svc-agent /RP * /TR "C:\CopperHound\copperhound-agent.exe run --server {base} --token-file C:\CopperHound\agent-{name}.token""#,
                 schtasks_every(interval_hours)
             ),
         }),
         "sharphound" => json!({
-            "script_name": "collect.ps1",
+            "script_name": format!("collect-{name}.ps1"),
             "setup": setup_ps,
             "script": format!(
-                "# Runs as the collection's domain account.\n$ErrorActionPreference = 'Stop'\n$out = 'C:\\CopperHound'\n$token = (Get-Content \"$out\\upload.token\" -Raw).Trim()\n& \"$out\\SharpHound.exe\" -c All --outputdirectory $out --zipfilename copperhound.zip\n$f = Get-ChildItem \"$out\\*copperhound.zip\" | Sort-Object LastWriteTime | Select-Object -Last 1\nif (-not $f) {{ throw 'SharpHound wrote no zip' }}\n{upload_ps}\nRemove-Item $f.FullName\n"
+                "# Runs as the collection's domain account.\n$ErrorActionPreference = 'Stop'\n$out = 'C:\\CopperHound'\n$token = (Get-Content \"$out\\upload-{name}.token\" -Raw).Trim()\n& \"$out\\SharpHound.exe\" -c All --outputdirectory $out --zipfilename copperhound-{name}.zip\n$f = Get-ChildItem \"$out\\*copperhound-{name}.zip\" | Sort-Object LastWriteTime | Select-Object -Last 1\nif (-not $f) {{ throw 'SharpHound wrote no zip' }}\n{upload_ps}\nRemove-Item $f.FullName\n"
             ),
             "schedule": format!(
-                "schtasks /Create /TN CopperHound-Collect-{name} {} /RU CORP\\svc-collect /RP * /TR \"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\CopperHound\\collect.ps1\"",
+                "schtasks /Create /TN CopperHound-Collect-{name} {} /RU CORP\\svc-collect /RP * /TR \"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\CopperHound\\collect-{name}.ps1\"",
                 schtasks_every(interval_hours)
             ),
         }),
         "azurehound" => json!({
-            "script_name": "collect.sh",
+            "script_name": script_sh,
             "setup": setup_sh,
             "script": format!(
-                "#!/bin/sh\nset -e\nazurehound list --tenant \"$TENANT_ID\" --app \"$APP_ID\" --secret \"$APP_SECRET\" -o /tmp/copperhound-azure.json\n{}\nrm -f /tmp/copperhound-azure.json\n",
-                upload_sh("/tmp/copperhound-azure.json")
+                "#!/bin/sh\nset -e\nazurehound list --tenant \"$TENANT_ID\" --app \"$APP_ID\" --secret \"$APP_SECRET\" -o /tmp/copperhound-azure-{name}.json\n{}\nrm -f /tmp/copperhound-azure-{name}.json\n",
+                upload_sh(&format!("/tmp/copperhound-azure-{name}.json"))
             ),
-            "schedule": cron("collect.sh"),
+            "schedule": cron,
         }),
         "bloodhound-python" => json!({
-            "script_name": "collect.sh",
+            "script_name": script_sh,
             "setup": setup_sh,
             "script": format!(
-                "#!/bin/sh\nset -e\ncd /tmp\nbloodhound-python -c All -d \"$DOMAIN\" -u \"$USER\" -p \"$PASS\" -ns \"$DC_IP\" --zip\nf=$(ls -t /tmp/*_bloodhound.zip | head -1)\n{}\nrm -f \"$f\"\n",
+                "#!/bin/sh\nset -e\nmkdir -p /tmp/copperhound-{name}\ncd /tmp/copperhound-{name}\nbloodhound-python -c All -d \"$DOMAIN\" -u \"$USER\" -p \"$PASS\" -ns \"$DC_IP\" --zip\nf=$(ls -t /tmp/copperhound-{name}/*_bloodhound.zip | head -1)\n{}\nrm -f \"$f\"\n",
                 upload_sh("$f")
             ),
-            "schedule": cron("collect.sh"),
+            "schedule": cron,
         }),
         _ => json!({
-            "script_name": "collect.sh",
+            "script_name": script_sh,
             "setup": setup_sh,
             "script": format!(
-                "#!/bin/sh\nset -e\nBASE='DC=corp,DC=local'; DC=dc01.corp.local\nldapsearch -LLL -o ldif-wrap=no -H ldap://$DC -Y GSSAPI -E pr=1000/noprompt -E '!1.2.840.113556.1.4.801=::MAMCAQc=' -b \"$BASE\" '(objectClass=*)' '*' nTSecurityDescriptor msDS-GroupMSAMembership msDS-AllowedToActOnBehalfOfOtherIdentity | gzip > /tmp/copperhound.ldif.gz\n{}\nrm -f /tmp/copperhound.ldif.gz\n",
-                upload_sh("/tmp/copperhound.ldif.gz")
+                "#!/bin/sh\nset -e\nBASE='DC=corp,DC=local'; DC=dc01.corp.local\nldapsearch -LLL -o ldif-wrap=no -H ldap://$DC -Y GSSAPI -E pr=1000/noprompt -E '!1.2.840.113556.1.4.801=::MAMCAQc=' -b \"$BASE\" '(objectClass=*)' '*' nTSecurityDescriptor msDS-GroupMSAMembership msDS-AllowedToActOnBehalfOfOtherIdentity | gzip > /tmp/copperhound-{name}.ldif.gz\n{}\nrm -f /tmp/copperhound-{name}.ldif.gz\n",
+                upload_sh(&format!("/tmp/copperhound-{name}.ldif.gz"))
             ),
-            "schedule": cron("collect.sh"),
+            "schedule": cron,
         }),
     }
 }
@@ -331,5 +334,23 @@ mod tests {
         assert!(sh["schedule"].as_str().unwrap().contains("/TN CopperHound-Collect-corp-dc01 "));
         // A failed upload stops before the zip is deleted.
         assert!(script.find("if ($LASTEXITCODE)").unwrap() < script.find("Remove-Item").unwrap(), "{script}");
+    }
+
+    /// Two collectors on one host: no file is shared (a second setup would
+    /// otherwise overwrite the first one's token).
+    #[test]
+    fn collectors_on_one_host_use_their_own_files() {
+        for kind in ["agent", "sharphound", "azurehound", "bloodhound-python", "ldap"] {
+            let a = super::commands(kind, "https://ch", "cht_a", 6, "corp");
+            let b = super::commands(kind, "https://ch", "cht_b", 6, "child");
+            let text = |c: &serde_json::Value| ["script_name", "setup", "script", "schedule"].map(|k| c[k].as_str().unwrap().to_string()).join("\n");
+            let (ta, tb) = (text(&a), text(&b));
+            assert!(!ta.contains("child") && tb.replace("child", "corp").replace("cht_b", "cht_a") == ta, "{kind}: only the name and token differ\n{ta}\n---\n{tb}");
+            for (t, n) in [(&ta, "corp"), (&tb, "child")] {
+                for word in ["upload.token", "agent.token", "collect.ps1", "collect.sh", "copperhound.zip", "copperhound.ldif", "copperhound-azure.json"] {
+                    assert!(!t.contains(word), "{kind}/{n} shares {word}");
+                }
+            }
+        }
     }
 }

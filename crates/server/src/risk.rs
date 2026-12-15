@@ -97,14 +97,25 @@ pub fn active(st: &AppState) -> BTreeMap<String, Acceptance> {
     out
 }
 
-/// Acceptances in force now by item key (`src|kind|dst` object ids for an
-/// edge, the object id for a node), across all findings: accepted items, plus
+/// Lookup key of [`accepted_by_key`]: an edge item (`src|kind|dst` object
+/// ids) is the same risk in every finding that lists it; a node item (an
+/// object id) is accepted for one finding only (accepting a user as
+/// AS-REP roastable says nothing about its SPN).
+pub fn item_lookup_key(finding: &str, key: &str) -> String {
+    if key.contains('|') {
+        key.to_string()
+    } else {
+        format!("{finding}:{key}")
+    }
+}
+
+/// Acceptances in force now by [`item_lookup_key`]: accepted items, plus
 /// every current item of a finding accepted as a whole.
 pub fn accepted_by_key(st: &AppState) -> std::collections::HashMap<String, Acceptance> {
     let mut out = std::collections::HashMap::new();
-    for m in active_items(st).into_values() {
+    for (f, m) in active_items(st) {
         for (k, a) in m {
-            out.entry(k).or_insert(a);
+            out.entry(item_lookup_key(&f, &k)).or_insert(a);
         }
     }
     let now = SystemTime::now();
@@ -118,7 +129,7 @@ pub fn accepted_by_key(st: &AppState) -> std::collections::HashMap<String, Accep
     for f in a.findings.iter() {
         let Some(acc) = whole.get(f.def.id) else { continue };
         for (k, _) in f.item_labels(&l.graph) {
-            out.entry(k).or_insert_with(|| acc.clone());
+            out.entry(item_lookup_key(f.def.id, &k)).or_insert_with(|| acc.clone());
         }
     }
     out

@@ -11,6 +11,8 @@ authorised to share, including collector output, hostnames and credentials.
 
 ## Reporting
 
-Use GitHub's **Report content** on the comment, issue or pull request; reports go to the
-maintainers. Reports are handled privately, and maintainers may remove content, warn, or block
-people who break this code of conduct.
+Use **Report content** in the **...** menu of the comment, issue or pull request; it goes to
+GitHub's support team. For anything the maintainers should handle privately, such as real
+environment data posted by mistake, open a private report under **Security → Report a
+vulnerability** on this repository. Maintainers may remove content, warn, or block people who
+break this code of conduct.

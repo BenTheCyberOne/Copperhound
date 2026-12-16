@@ -6,6 +6,10 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-16
+
+First stable release: Tier Zero you can explain, findings you can fix, and the tooling to run it in production.
+
 ### Upgrading from 0.5
 
 See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.

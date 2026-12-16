@@ -309,6 +309,15 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details and the road
 
 Each version, in short; the details are in [CHANGELOG.md](CHANGELOG.md).
 
+- **1.0.0** (2026-12-16): first stable release.
+  - Tier Zero now covers the OUs, containers and GPOs above it, and every
+    object says why it is Tier Zero; fix commands stop on the first error
+    and print how to undo.
+  - Identity risk scores, password audit, detection coverage with ATT&CK
+    export, post-quantum readiness and weak-crypto findings, PDF reports.
+  - MCP server, OpenAPI, SCIM, SIEM export, high availability, Helm chart,
+    post-quantum TLS and signed releases with SBOMs.
+  - Rebuild the graph after upgrading; see the CHANGELOG.
 - **0.5.0** (2026-11-30): more AD CS edges, cost tuning and CHQL cheapest paths.
   - `ADCSESC5` (rogue CA trust through a root CA object and the NTAuth store)
     and opt-in `ADCSESC15` for CAs without the November 2024 update.

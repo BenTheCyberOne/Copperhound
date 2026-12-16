@@ -1143,7 +1143,7 @@ function routePublic(req: ApiRequest): ApiResponse {
     return ok({
       status: "ok",
       graph_loaded: true,
-      version: "0.5.0-mock",
+      version: "1.0.0-mock",
       generation: state.generation,
       limits: LIMITS,
       snapshot_id: state.snapshotId,

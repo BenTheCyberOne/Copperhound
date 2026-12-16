@@ -279,9 +279,10 @@ See [Upgrading](docs/UPGRADING.md) for the general steps and rollback.
 
 - Collector client scripts read their upload token from a file only the task's account can read, instead of
   embedding it; the PowerShell script stops on a failed upload instead of deleting the collection.
-- Dependency updates for RustSec advisories: `zip` 9 (archive extraction issues), `lettre` 0.11.25 (SMTP
-  injection, STARTTLS response injection), `url` 2.5.9. `humantime` (unmaintained) is replaced by a vendored
-  copy of its RFC 3339 module, checked identical on 60 million parses and 15 million formats.
+- Dependency updates for RustSec advisories: `zip` 9 (archive extraction issues), `lettre` 0.11.26 (SMTP
+  command and header injection, STARTTLS response injection), `serde_json` 1.0.157 (stack overflow on deeply
+  nested input), `url` 2.5.9. `humantime` (unmaintained) is replaced by a vendored copy of its RFC 3339
+  module, checked identical on 60 million parses and 15 million formats.
 - The Docker base images are pinned by digest. Minimum Rust version is now 1.89.
 
 ### Fixed

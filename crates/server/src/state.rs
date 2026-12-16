@@ -140,7 +140,8 @@ pub struct Job {
 
 pub struct AppState {
     pub data_dir: PathBuf,
-    pub web_dir: Option<PathBuf>,
+    /// Where the web UI comes from; `None` serves the API only.
+    pub web: Option<crate::web::WebUi>,
     pub auth: Auth,
     pub audit: crate::audit::Audit,
     /// OpenID Connect single sign-on (`<data>/sso.json` + env).
@@ -291,7 +292,7 @@ impl AppState {
         self.data_dir.join("snapshots").join(format!("{snapshot_id}.json"))
     }
 
-    pub fn new(data_dir: PathBuf, web_dir: Option<PathBuf>) -> Result<(Arc<AppState>, Option<String>)> {
+    pub fn new(data_dir: PathBuf, web: Option<crate::web::WebUi>) -> Result<(Arc<AppState>, Option<String>)> {
         crate::tls::install_provider();
         for d in [data_dir.clone(), data_dir.join("uploads"), data_dir.join("graphs")] {
             std::fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
@@ -319,7 +320,7 @@ impl AppState {
         let sso = crate::sso::Sso::init(&data_dir)?;
         let st = Arc::new(AppState {
             data_dir,
-            web_dir,
+            web,
             auth,
             audit,
             sso,

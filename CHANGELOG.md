@@ -6,6 +6,13 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Release binaries now include the web UI. 1.0.0's binaries served only the API unless pointed at a built
+  `web/dist`; the container image was not affected. The UI is compiled into the binary, and `--web-dir` /
+  `COPPERHOUND_WEB_DIR` still serve another one instead. Release builds fail if the UI is missing.
+- The README explains how to download a release binary or pull the signed image.
+
 ## [1.0.0] - 2026-12-16
 
 First stable release: Tier Zero you can explain, findings you can fix, and the tooling to run it in production.

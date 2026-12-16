@@ -511,6 +511,7 @@ dependencies = [
  "jsonwebtoken",
  "ldap3",
  "lettre",
+ "mime_guess",
  "parking_lot",
  "qrcode",
  "rayon",

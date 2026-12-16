@@ -96,9 +96,9 @@ enum Cmd {
         /// Data directory (uploads, graphs, marks, admin password).
         #[arg(long, env = "COPPERHOUND_DATA_DIR", default_value = "data")]
         data_dir: PathBuf,
-        /// Directory with the built web UI.
-        #[arg(long, env = "COPPERHOUND_WEB_DIR", default_value = "web/dist")]
-        web_dir: PathBuf,
+        /// Directory with a built web UI to serve instead of the one built into the binary.
+        #[arg(long, env = "COPPERHOUND_WEB_DIR")]
+        web_dir: Option<PathBuf>,
     },
     /// Evaluate the attack-path findings catalog.
     Findings {
@@ -505,7 +505,7 @@ fn main() -> Result<()> {
                 .block_on(ch_server::serve(ch_server::ServerConfig {
                     listen,
                     data_dir,
-                    web_dir: Some(web_dir),
+                    web_dir,
                 }))
         }
         Cmd::Stats { graph } => stats(&graph),

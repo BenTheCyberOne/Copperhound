@@ -1790,7 +1790,7 @@ async fn web_ui_cache_headers() {
     std::fs::write(web.join("index.html"), "<!doctype html><title>t</title>").unwrap();
     std::fs::write(web.join("assets/index-abc123.js"), "console.log(1)").unwrap();
     std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
-    let (st, _) = AppState::new(data.join("d"), Some(web)).unwrap();
+    let (st, _) = AppState::new(data.join("d"), Some(ch_server::web::WebUi::Dir(web))).unwrap();
     let app = ch_server::router(st);
     let cache = |uri: &str| {
         let app = app.clone();
@@ -1804,6 +1804,31 @@ async fn web_ui_cache_headers() {
     assert_eq!(cache("/zones/abc").await, (StatusCode::OK, Some("no-cache".into())), "client-side route");
     assert_eq!(cache("/assets/index-abc123.js").await, (StatusCode::OK, Some("public, max-age=31536000, immutable".into())));
     assert_eq!(cache("/api/v1/health").await.1, None, "API responses unchanged");
+
+    // The UI built into the binary (when this build has one) follows the same rules.
+    if ch_server::web::builtin_files() > 0 {
+        let (st, _) = AppState::new(data.join("d2"), Some(ch_server::web::WebUi::BuiltIn)).unwrap();
+        let app = ch_server::router(st);
+        let get = |uri: &str| {
+            let app = app.clone();
+            let uri = uri.to_string();
+            async move {
+                let r = tower::ServiceExt::oneshot(app, Request::get(&uri).body(Body::empty()).unwrap()).await.unwrap();
+                let h = |n: &str| r.headers().get(n).map(|v| v.to_str().unwrap().to_string());
+                let out = (r.status(), h("cache-control"), h("content-type"));
+                let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+                (out, String::from_utf8_lossy(&body).into_owned())
+            }
+        };
+        let (head, index) = get("/").await;
+        assert_eq!(head, (StatusCode::OK, Some("no-cache".into()), Some("text/html".into())));
+        assert!(index.contains("<div id=\"root\"") || index.contains("id=root"), "{index}");
+        assert_eq!(get("/zones/abc").await.1, index, "client-side route");
+        let asset = index.split('"').find(|s| s.starts_with("/assets/") && s.ends_with(".js")).expect("index.html links a script");
+        assert_eq!(get(asset).await.0 .1.as_deref(), Some("public, max-age=31536000, immutable"));
+        assert_eq!(get("/assets/missing-0000.js").await.0 .0, StatusCode::NOT_FOUND);
+        assert_eq!(get("/api/v1/nope").await.0 .2.as_deref(), Some("application/json"), "API 404 stays JSON");
+    }
     let _ = std::fs::remove_dir_all(&data);
 }
 

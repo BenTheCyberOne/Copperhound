@@ -84,4 +84,5 @@ attack paths.
   (already needed for Rust), `gcc` or `clang` on Linux. No CMake or NASM
   needed.
 
-Then `cd web && npm ci && npm run build` and `cargo build --release`.
+Then `cd web && npm ci && npm run build` and `cargo build --release`, in that order: the build
+compiles the web UI into the binary.

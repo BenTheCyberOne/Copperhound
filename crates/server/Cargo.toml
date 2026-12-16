@@ -24,6 +24,8 @@ serde_json.workspace = true
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "signal", "net", "io-util", "io-std", "time", "sync"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "compression-gzip"] }
+# Content types of the built-in web UI (already used by tower-http's ServeDir).
+mime_guess = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 getrandom = "0.2"

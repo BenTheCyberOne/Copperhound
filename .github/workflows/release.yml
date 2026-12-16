@@ -34,8 +34,17 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ matrix.target }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.15.0"
+      - name: Web UI
+        shell: bash
+        run: (cd web && npm ci --no-audit --no-fund && npm run build)
       - name: Build
         shell: bash
+        env:
+          # The server embeds web/dist; fail rather than ship a binary without the UI.
+          COPPERHOUND_REQUIRE_WEB: "1"
         run: |
           # Embed the dependency list so scanners can audit the binaries.
           cargo install --locked cargo-auditable@0.7.8

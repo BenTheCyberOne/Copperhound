@@ -50,6 +50,7 @@ pub mod view;
 pub mod history;
 pub mod identity;
 pub mod watch;
+pub mod web;
 pub mod zonereview;
 
 use anyhow::{Context, Result};
@@ -63,11 +64,12 @@ use std::sync::Arc;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
+use web::WebUi;
 
 pub struct ServerConfig {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
-    /// Built web UI (`web/dist`). `None` serves the API only.
+    /// Directory with a built web UI, used instead of the built-in one.
     pub web_dir: Option<PathBuf>,
 }
 
@@ -226,10 +228,16 @@ pub fn router(st: Arc<AppState>) -> Router {
         .fallback(|| async { api::ApiError::new(axum::http::StatusCode::NOT_FOUND, "no such endpoint") });
 
     let mut app = Router::new().nest("/api/v1", api).nest("/api/v2", v2).nest("/scim/v2", scim::routes(st.clone()));
-    if let Some(web) = &st.web_dir {
-        let index = web.join("index.html");
-        // `fallback` (not `not_found_service`) so client-side routes get 200 + index.html.
-        app = app.fallback_service(ServeDir::new(web).fallback(ServeFile::new(index)));
+    match &st.web {
+        Some(WebUi::Dir(web)) => {
+            let index = web.join("index.html");
+            // `fallback` (not `not_found_service`) so client-side routes get 200 + index.html.
+            app = app.fallback_service(ServeDir::new(web).fallback(ServeFile::new(index)));
+        }
+        Some(WebUi::BuiltIn) => app = app.fallback(web::builtin),
+        None => {}
+    }
+    if st.web.is_some() {
         app = app.layer(axum::middleware::from_fn(web_cache_headers));
     }
     app.layer(CompressionLayer::new()).layer(TraceLayer::new_for_http()).with_state(st)
@@ -255,11 +263,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
     let Some(_lock) = ha::acquire_or_wait(&cfg.data_dir, cfg.listen, shutdown_signal()).await? else {
         return Ok(());
     };
-    let web_dir = cfg.web_dir.filter(|d| d.join("index.html").exists());
-    if web_dir.is_none() {
-        tracing::warn!("web UI not found; serving the API only");
-    }
-    let (st, generated) = AppState::new(cfg.data_dir.clone(), web_dir)?;
+    let (st, generated) = AppState::new(cfg.data_dir.clone(), web::resolve(cfg.web_dir))?;
     if let Some(p) = generated {
         // Shown once, like a first-boot credential; also saved in the data dir.
         tracing::info!("################################################################");

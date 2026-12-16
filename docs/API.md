@@ -1979,7 +1979,7 @@ A subset of BloodHound CE's API, so existing upload tooling works unchanged:
 |---|---|
 | `COPPERHOUND_LISTEN` | address to listen on (`copperhound serve --listen`, default `127.0.0.1:8080`) |
 | `COPPERHOUND_DATA_DIR` | data directory (`--data-dir`, default `data`) — the `<data>` in this document |
-| `COPPERHOUND_WEB_DIR` | built web UI directory (`--web-dir`, default `web/dist`); without it only the API is served |
+| `COPPERHOUND_WEB_DIR` | directory with a built web UI to serve instead of the one built into the binary (`--web-dir`) |
 | `COPPERHOUND_TLS` | `self-signed` (certificate generated in `<data>/tls/`) or `off` (default) |
 | `COPPERHOUND_TLS_CERT`, `COPPERHOUND_TLS_KEY` | PEM certificate and key (set both) |
 | `COPPERHOUND_TLS_HOSTNAMES` | comma-separated host names for the self-signed certificate |

@@ -15,8 +15,8 @@ Thanks for helping. Bug reports, finding ideas, docs fixes and code are all welc
 You need Rust (stable) and Node.js 24.
 
 ```sh
+(cd web && npm ci && npm run build)  # web UI: web/dist, built into the server
 cargo build --release                # server and CLI: target/release/copperhound
-(cd web && npm ci && npm run build)  # web UI: web/dist
 cargo run --release -- serve         # http://127.0.0.1:8080, data in ./data
 ```
 

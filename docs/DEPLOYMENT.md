@@ -13,9 +13,10 @@ Released images are on GitHub Container Registry, signed and with an SBOM attach
 `COPPERHOUND_PORT` / `COPPERHOUND_HOST` change the published address (default
 `127.0.0.1:8090`, so it can run next to BloodHound on 8080).
 
-Without Docker: `cd web && npm ci && npm run build`, then
-`cargo run --release -- serve` (defaults: `127.0.0.1:8080`, data in `./data`,
-UI from `./web/dist`).
+Release binaries (Linux x86_64 and arm64, Windows) have the web UI built in:
+`copperhound serve` is all it takes. From source: `cd web && npm ci && npm run build`, then
+`cargo run --release -- serve` (defaults: `127.0.0.1:8080`, data in `./data`). The build compiles
+`web/dist` into the binary; `--web-dir` / `COPPERHOUND_WEB_DIR` serve another built UI instead.
 
 ## Users and automation
 

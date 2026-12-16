@@ -84,9 +84,15 @@ graph**. `COPPERHOUND_ADMIN_PASSWORD` sets the password, and
 environment (AD, ADCS and Entra ID with deliberate weaknesses) to upload; see
 [Try it with demo data](docs/USER_GUIDE.md#try-it-with-demo-data).
 
-Without Docker: `cd web && npm ci && npm run build`, then
-`cargo run --release -- serve` (defaults: `127.0.0.1:8080`, data in `./data`,
-UI from `./web/dist`).
+**Ready-made builds:** each [release](https://github.com/BenTheCyberOne/Copperhound/releases/latest) has
+signed Linux and Windows binaries with the web UI built in. Run
+`copperhound serve --listen 127.0.0.1:8090` (data in `./data`; the initial admin password is printed
+once). The signed image is `ghcr.io/benthecyberone/copperhound:<version>`:
+`docker run -d -p 127.0.0.1:8090:8080 -v copperhound-data:/data ghcr.io/benthecyberone/copperhound:1.0`.
+
+From source without Docker: `cd web && npm ci && npm run build`, then
+`cargo run --release -- serve` (defaults: `127.0.0.1:8080`, data in `./data`;
+the UI built in `web/dist` is compiled into the binary).
 
 Accounts, API tokens, the watch folder, scheduled reports, change alerts, HTTPS
 and single sign-on (OpenID Connect, SAML 2.0): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).

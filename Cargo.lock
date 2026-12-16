@@ -394,7 +394,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "ch-agent"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "ch-analysis"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ahash",
  "ch-engine",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "ch-engine"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "ch-ingest"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -465,11 +465,11 @@ dependencies = [
 
 [[package]]
 name = "ch-model"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "ch-query"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ahash",
  "ch-engine",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "ch-server"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "ch-store"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "ch-synth"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
 ]
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "copperhound"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "ch-analysis",

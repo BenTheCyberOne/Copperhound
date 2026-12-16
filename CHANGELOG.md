@@ -6,6 +6,8 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-16
+
 ### Fixed
 
 - Release binaries now include the web UI. 1.0.0's binaries served only the API unless pointed at a built

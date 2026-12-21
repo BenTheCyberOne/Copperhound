@@ -128,6 +128,7 @@ type Mapping = (&'static str, &'static [&'static str], &'static [&'static str], 
 const MAP: &[Mapping] = &[
     ("dcsync-non-tier0", &["5.4", "6.8"], &["AC-6", "AC-6(5)"], &["vuln_permissions_naming_context"]),
     ("tier0-control", &["3.3", "6.8"], &["AC-3", "AC-6"], &[]),
+    ("domain-control", &["3.3", "6.8"], &["AC-3", "AC-6"], &[]),
     ("broad-group-rights", &["3.3", "6.8"], &["AC-3", "AC-6"], &[]),
     ("broad-group-in-tier0", &["3.3", "6.8"], &["AC-3", "AC-6"], &[]),
     ("delegation-to-tier0", &["6.8"], &["AC-3", "AC-6"], &[]),

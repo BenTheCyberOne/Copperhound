@@ -146,8 +146,8 @@ pub const SPECIAL_IDENTITIES: &[&str] = &[
     "S-1-18-1",   // Authentication Authority Asserted Identity
     "S-1-18-4",   // Key Trust
     "S-1-18-5",   // MFA Key Property
-    "S-1-64-10",  // NTLM Authentication
-    "S-1-64-14",  // Schannel Authentication
+    "S-1-5-64-10", // NTLM Authentication
+    "S-1-5-64-14", // Schannel Authentication
 ];
 
 /// `ClaimSpecialIdentity`: Authenticated Users → each special identity group
@@ -430,5 +430,19 @@ mod tests {
         let g = graph(vec![(1, 0, "SameForestTrust"), (1, 2, "AbuseTGTDelegation")]);
         let e = pass(&g);
         assert!(has(&e, 3, 2, "CoerceToTGT"));
+    }
+}
+
+#[cfg(test)]
+mod special_identity_tests {
+    /// NTLM and Schannel Authentication are `S-1-5-64-10` and `S-1-5-64-14`,
+    /// the SIDs the security descriptor reader names.
+    #[test]
+    fn package_identities_use_the_nt_authority() {
+        for sid in ["S-1-5-64-10", "S-1-5-64-14"] {
+            assert!(super::SPECIAL_IDENTITIES.contains(&sid), "{sid}");
+            assert!(crate::ldap::sd::well_known(sid).is_some(), "{sid}");
+        }
+        assert!(super::SPECIAL_IDENTITIES.iter().all(|s| !s.starts_with("S-1-64-")));
     }
 }

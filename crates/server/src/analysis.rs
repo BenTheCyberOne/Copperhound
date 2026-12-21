@@ -18,6 +18,7 @@ use ch_store::Graph;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -29,10 +30,20 @@ pub const TIER0_ZONE: &str = "tier0";
 /// posture snapshot (once per snapshot id) and store finding items for diffs.
 pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
     let Some(generation) = st.graph.read_recursive().as_ref().map(|l| l.generation) else { return };
-    *st.analysis.write() = Analysis::Computing { generation, progress: 0 };
+    // Runs are numbered: marks changed since an earlier run started make its
+    // result stale, so only the newest run may finish.
+    let run = {
+        let mut a = st.analysis.write();
+        *a = Analysis::Computing { generation, progress: 0 };
+        st.analysis_run.fetch_add(1, Ordering::SeqCst) + 1
+    };
+    if record_posture {
+        st.posture_pending.store(true, Ordering::SeqCst);
+    }
     let st = st.clone();
     std::thread::spawn(move || {
         let t = Instant::now();
+        let newest = |st: &AppState| st.analysis_run.load(Ordering::SeqCst) == run;
         // Hold the graph read lock per step only, so marks / installs (writers)
         // never wait for the whole analysis.
         let current = |st: &AppState| -> bool { st.graph.read_recursive().as_ref().is_some_and(|l| l.generation == generation) };
@@ -54,13 +65,18 @@ pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
                     }
                 }
             }
+            if !newest(&st) {
+                return;
+            }
             let guard = st.graph.read_recursive();
             let Some(l) = guard.as_ref().filter(|l| l.generation == generation) else { return };
             findings.extend(evaluate_one(&l.graph, def, &tier0, base, &cancel));
         }
         sort_results(&mut findings);
         let mut new_snapshot = false;
-        if record_posture && current(&st) {
+        // Whichever run finishes records the snapshot an ingest asked for,
+        // also when the run the ingest started gave way to a later one.
+        if newest(&st) && current(&st) && st.posture_pending.swap(false, Ordering::SeqCst) {
             let guard = st.graph.read_recursive();
             if let Some(l) = guard.as_ref().filter(|l| l.generation == generation) {
                 match record(&st, &l.graph, &snapshot_id, &tier0, &findings) {
@@ -74,9 +90,10 @@ pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
         {
             let mut a = st.analysis.write();
             // A newer graph may have been installed meanwhile; keep only current results.
-            if matches!(&*a, Analysis::Computing { generation: gen, .. } if *gen == generation) {
-                *a = Analysis::Ready(result.clone());
+            if !newest(&st) || !matches!(&*a, Analysis::Computing { generation: gen, .. } if *gen == generation) {
+                return;
             }
+            *a = Analysis::Ready(result.clone());
         }
         tracing::info!("analysis ready in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
         // Change alerts: once per new posture snapshot (i.e. after each ingest).

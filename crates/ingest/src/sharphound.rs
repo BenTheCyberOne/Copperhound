@@ -12,6 +12,25 @@ use serde_json::value::RawValue;
 pub struct Meta {
     #[serde(rename = "type")]
     pub ty: Option<String>,
+    /// Bit mask of the collection methods that ran (see [`method`]).
+    pub methods: Option<u64>,
+}
+
+/// SharpHound collection method bits, as written to `meta.methods`.
+pub mod method {
+    pub const GROUP: u64 = 1;
+    pub const TRUSTS: u64 = 1 << 5;
+    pub const ACL: u64 = 1 << 6;
+    pub const CONTAINER: u64 = 1 << 7;
+    pub const OBJECT_PROPS: u64 = 1 << 9;
+    pub const SPN_TARGETS: u64 = 1 << 13;
+}
+
+/// Whether a record's list is the complete data for its category. SharpHound
+/// writes `[]` for lists whose method did not run (a session loop still has
+/// `"Aces": []`), so an empty list only counts when the method was collected.
+fn complete<T>(list: &Option<Vec<T>>, em: &Emitter, method: u64) -> bool {
+    list.as_ref().is_some_and(|l| !l.is_empty() || em.collected(method))
 }
 
 #[derive(Deserialize, Default)]
@@ -487,6 +506,9 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
         .and_then(|raw| serde_json::from_str(raw.get()).ok())
         .unwrap_or_default();
     let mut fl = 0;
+    // Flags whose property the record does not carry (a session-only run has
+    // no `enabled`): an older record's value stands.
+    let mut unknown = 0;
     for (v, f) in [
         (p.enabled, flags::ENABLED),
         (p.highvalue, flags::HIGHVALUE),
@@ -501,6 +523,9 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
         if f == flags::ENABLED && v == Some(false) {
             fl |= flags::DISABLED;
         }
+        if v.is_none() {
+            unknown |= if f == flags::ENABLED { f | flags::DISABLED } else { f };
+        }
     }
     if let Some(d) = p.domain.as_deref() {
         em.note_domain(d);
@@ -510,9 +535,10 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
     let Some(me) = em.own(oid, None, p.name.as_deref(), fl, raw_props) else {
         return;
     };
+    em.unknown_flags(unknown);
     extract_adcs(&r, me, em);
 
-    em.scope(me, cat::MEMBERS, r.members.is_some());
+    em.scope(me, cat::MEMBERS, complete(&r.members, em, method::GROUP));
     for m in r.members.iter().flatten() {
         if let Some(x) = em.hint_str(&m.id, m.ty.as_deref()) {
             em.edge(x, me, ek::MEMBER_OF);
@@ -526,7 +552,7 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
         em.scope(me, cat::PRIMARY_GROUP, true);
         em.edge(me, g, ek::MEMBER_OF);
     }
-    em.scope(me, cat::ACES, r.aces.is_some());
+    em.scope(me, cat::ACES, complete(&r.aces, em, method::ACL));
     for a in r.aces.iter().flatten() {
         let (Some(sid), Some(right)) = (a.principal_sid.as_deref(), a.right_name.as_deref()) else {
             continue;
@@ -539,25 +565,25 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
             em.edge(pr, me, k);
         }
     }
-    em.scope(me, cat::DELEGATE, r.allowed_to_delegate.is_some());
+    em.scope(me, cat::DELEGATE, complete(&r.allowed_to_delegate, em, method::OBJECT_PROPS));
     for t in r.allowed_to_delegate.iter().flatten() {
         if let Some(x) = em.hint_str(&t.id, t.ty.as_deref()) {
             em.edge(me, x, ek::ALLOWED_TO_DELEGATE);
         }
     }
-    em.scope(me, cat::ALLOWED_TO_ACT, r.allowed_to_act.is_some());
+    em.scope(me, cat::ALLOWED_TO_ACT, complete(&r.allowed_to_act, em, method::OBJECT_PROPS));
     for t in r.allowed_to_act.iter().flatten() {
         if let Some(x) = em.hint_str(&t.id, t.ty.as_deref()) {
             em.edge(x, me, ek::ALLOWED_TO_ACT);
         }
     }
-    em.scope(me, cat::DUMP_SMSA, r.dump_smsa.is_some());
+    em.scope(me, cat::DUMP_SMSA, complete(&r.dump_smsa, em, method::OBJECT_PROPS));
     for t in r.dump_smsa.iter().flatten() {
         if let Some(x) = em.hint(&t.id, Some(NodeKind::User)) {
             em.edge(me, x, ek_of("DumpSMSAPassword"));
         }
     }
-    em.scope(me, cat::SPN_TARGETS, r.spn_targets.is_some());
+    em.scope(me, cat::SPN_TARGETS, complete(&r.spn_targets, em, method::SPN_TARGETS));
     for t in r.spn_targets.iter().flatten() {
         if !t.service.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("SQLAdmin")) {
             continue;
@@ -566,7 +592,7 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
             em.edge(me, c, ek_of("SQLAdmin"));
         }
     }
-    em.scope(me, cat::SID_HISTORY, r.sid_history.is_some());
+    em.scope(me, cat::SID_HISTORY, complete(&r.sid_history, em, method::OBJECT_PROPS));
     for t in r.sid_history.iter().flatten() {
         if let Some(x) = em.hint_str(&t.id, t.ty.as_deref()) {
             em.edge(me, x, ek::HAS_SID_HISTORY);
@@ -636,7 +662,7 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
             }
         }
     }
-    em.scope(me, cat::CHILDREN, r.children.is_some());
+    em.scope(me, cat::CHILDREN, complete(&r.children, em, method::CONTAINER));
     for c in r.children.iter().flatten() {
         if let Some(x) = em.hint_str(&c.id, c.ty.as_deref()) {
             em.edge(me, x, ek::CONTAINS);
@@ -650,7 +676,7 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
         em.scope(me, cat::CONTAINED_BY, true);
         em.edge(parent, me, ek::CONTAINS);
     }
-    em.scope(me, cat::GP_LINKS, r.links.is_some());
+    em.scope(me, cat::GP_LINKS, complete(&r.links, em, method::CONTAINER));
     for l in r.links.iter().flatten() {
         if let Some(gpo) = l
             .guid
@@ -681,7 +707,7 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
             }
         }
     }
-    em.scope(me, cat::TRUSTS, r.trusts.is_some());
+    em.scope(me, cat::TRUSTS, complete(&r.trusts, em, method::TRUSTS));
     for t in r.trusts.iter().flatten() {
         let Some(sid) = t.target_sid.as_deref() else {
             continue;

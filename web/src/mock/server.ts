@@ -1193,6 +1193,9 @@ function routeData(req: ApiRequest, who: Principal): ApiResponse {
     const n = getNode(Number(m[1]));
     if (!n) return fail(404, "node not found");
     const marks = (body ?? {}) as MarksRequest;
+    if (marks.generation !== undefined && marks.generation !== state.generation) {
+      return fail(409, "the data was rebuilt since this object was loaded; reload and try again");
+    }
     if (marks.tier0 === false && n.tier0) {
       if (!marks.reason?.trim()) return fail(400, "a reason is required to remove a Tier Zero mark");
       if (builtinTier0(n.objectid) && !marks.confirm_builtin) return fail(409, `${n.name} is built-in Tier Zero. Set confirm_builtin to unmark it anyway.`);

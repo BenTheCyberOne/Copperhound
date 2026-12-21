@@ -21,6 +21,9 @@ pub struct Loaded {
     pub node_kinds: Vec<(String, u64)>,
     pub edge_kinds: Vec<(String, u64)>,
     pub tier0_cache: Option<crate::api::Tier0Cached>,
+    /// Counts changes to Tier Zero marks on this graph: a report computed
+    /// before a change is not cached after it.
+    pub tier0_epoch: u64,
     /// 0 for the loaded graph; an environment view's id otherwise
     /// ([`crate::view`]). Node ids differ between them.
     pub scope: u32,
@@ -60,7 +63,7 @@ impl Loaded {
             .map(|(k, c)| (graph.edge_kind_name(k as u16).to_string(), c))
             .collect();
         edge_kinds.sort_by_key(|e| std::cmp::Reverse(e.1));
-        Loaded { graph, dir, generation, loaded_at: SystemTime::now(), node_kinds, edge_kinds, tier0_cache: None, scope: 0 }
+        Loaded { graph, dir, generation, loaded_at: SystemTime::now(), node_kinds, edge_kinds, tier0_cache: None, tier0_epoch: 0, scope: 0 }
     }
 }
 
@@ -169,6 +172,12 @@ pub struct AppState {
     pub saved: Mutex<Vec<SavedQuery>>,
     /// Background analysis (findings, posture) for the current generation.
     pub analysis: RwLock<Analysis>,
+    /// Number of the newest analysis run: an older run still computing (with
+    /// the marks as they were when it started) gives way to it.
+    pub analysis_run: AtomicU64,
+    /// A posture snapshot is owed for the current graph (set after an ingest,
+    /// cleared by the run that records it).
+    pub posture_pending: AtomicBool,
     pub zones: Mutex<Vec<ZoneDef>>,
     /// Zone weights for cross-zone remediation plans, by zone id (Tier Zero
     /// included); zones not listed weigh 1.
@@ -337,6 +346,8 @@ impl AppState {
             running: Mutex::new(AHashMap::new()),
             saved: Mutex::new(saved),
             analysis: RwLock::new(Analysis::Idle),
+            analysis_run: AtomicU64::new(0),
+            posture_pending: AtomicBool::new(false),
             zones: Mutex::new(load_json(&data_dir_zones)),
             zone_weights: Mutex::new(load_json(&data_dir_zones.with_file_name("zone_weights.json"))),
             zone_cache: Mutex::new(AHashMap::new()),

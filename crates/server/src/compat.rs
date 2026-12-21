@@ -68,15 +68,16 @@ pub async fn login(State(st): St, req: Request) -> Result<Json<Value>, ApiError>
         return Err(ApiError::bad("only login_method \"secret\" is supported"));
     }
     let st2 = st.clone();
+    let ip2 = ip.clone();
     let (u, p) = (r.username.clone(), r.secret);
-    let res = tokio::task::spawn_blocking(move || st2.auth.login_with(&u, &p, None, |x| st2.sso.password_login_allowed(&st2.auth, x)))
+    let res = tokio::task::spawn_blocking(move || st2.auth.login_with(&u, &p, None, ip2.as_deref(), |x| st2.sso.password_login_allowed(&st2.auth, x)))
         .await
         .map_err(|e| ApiError::from(anyhow::anyhow!("login task: {e}")))?;
     // Audited like /api/v1/login.
     let audit = |action: &str, status: u16, role: &str| {
         st.audit.record(crate::audit::AuditEntry {
             ts: now_rfc3339(),
-            user: r.username.clone(),
+            user: crate::auth::audit_name(&r.username),
             role: role.into(),
             action: action.into(),
             method: "POST".into(),

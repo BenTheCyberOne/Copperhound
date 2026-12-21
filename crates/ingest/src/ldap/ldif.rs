@@ -130,6 +130,8 @@ pub fn base64(s: &[u8]) -> Option<Vec<u8>> {
 
 /// Parse every record in `b` (which starts at a record boundary).
 pub fn parse(b: &[u8], need: Need, f: &mut Sink) {
+    // A UTF-8 byte order mark (PowerShell `Out-File -Encoding utf8`) would hide the first `dn:`.
+    let b = b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(b);
     let mut lines: Vec<Cow<[u8]>> = Vec::with_capacity(64);
     let mut in_comment = false;
     let mut pos = 0;
@@ -321,6 +323,10 @@ mod tests {
         }
         assert_eq!(n, 1000);
         assert!(looks_like(b"\xEF\xBB\xBF# x\nversion: 1\n\ndn: DC=x\n"));
+        // The record right after a byte order mark is kept.
+        let mut dns = Vec::new();
+        parse(b"\xEF\xBB\xBFdn: DC=x\ncn: x\n\ndn: CN=a,DC=x\n", NEED_ALL, &mut |r| dns.push(r.unwrap().dn.into_owned()));
+        assert_eq!(dns, ["DC=x", "CN=a,DC=x"]);
         assert!(!looks_like(b"{\"data\":[]}"));
     }
 

@@ -237,6 +237,9 @@ pub struct NodeUpdate {
     /// Merge these properties key by key into the node's other records
     /// instead of replacing them (OpenGraph enrichment of existing objects).
     pub merge: bool,
+    /// Flags this record says nothing about: a newer record keeps the node's
+    /// earlier value for them instead of clearing it.
+    pub unknown: u32,
 }
 
 /// An edge where one endpoint is a distinguished name to resolve after all
@@ -325,6 +328,8 @@ pub struct Emitter<'a> {
     shared: &'a Shared,
     file_kind: Option<NodeKind>,
     hints: AHashMap<u32, u8>,
+    /// Collection methods of the file being parsed; `None`: not stated.
+    methods: Option<u64>,
     /// Batch-local identifier cache. Collector data references a handful of
     /// objects (Domain Admins, Domain Users, the domain) from nearly every
     /// record; without this every thread would serialise on those shards.
@@ -370,7 +375,27 @@ impl<'a> Emitter<'a> {
             hints: AHashMap::new(),
             cache: AHashMap::new(),
             section: None,
+            methods: None,
             out: Emitted::default(),
+        }
+    }
+
+    /// The collection methods the file's `meta.methods` names (SharpHound).
+    pub fn set_methods(&mut self, methods: Option<u64>) {
+        self.methods = methods.filter(|&m| m != 0);
+    }
+
+    /// Whether the file's collector ran `method`. Files that do not say
+    /// (older collectors, bloodhound-python's `0`) count as having run it.
+    #[inline]
+    pub fn collected(&self, method: u64) -> bool {
+        self.methods.is_none_or(|m| m & method != 0)
+    }
+
+    /// Mark flags the record just emitted with [`Emitter::own`] does not state.
+    pub fn unknown_flags(&mut self, mask: u32) {
+        if let Some(u) = self.out.updates.last_mut() {
+            u.unknown = mask;
         }
     }
 
@@ -487,6 +512,7 @@ impl<'a> Emitter<'a> {
             name,
             props,
             merge: false,
+            unknown: 0,
         });
         Some(id)
     }
@@ -501,7 +527,7 @@ impl<'a> Emitter<'a> {
             .map(|n| upper(n).into_owned().into_boxed_str());
         let props = props.filter(|_| self.shared.keep_props);
         self.out.objects += 1;
-        self.out.updates.push(NodeUpdate { id, kind, strength: 3, flags, name, props, merge: true });
+        self.out.updates.push(NodeUpdate { id, kind, strength: 3, flags, name, props, merge: true, unknown: 0 });
         Some(id)
     }
 
@@ -512,7 +538,7 @@ impl<'a> Emitter<'a> {
         if !self.shared.keep_props {
             return;
         }
-        self.out.updates.push(NodeUpdate { id, kind: kind as u8, strength: 1, flags: 0, name: None, props: Some(props), merge: true });
+        self.out.updates.push(NodeUpdate { id, kind: kind as u8, strength: 1, flags: 0, name: None, props: Some(props), merge: true, unknown: 0 });
     }
 
     /// Raw kind for a kind name (registers custom kinds).
@@ -572,6 +598,7 @@ impl<'a> Emitter<'a> {
             name,
             props: None,
             merge: false,
+            unknown: 0,
         });
         Some(id)
     }
@@ -681,7 +708,9 @@ pub fn domain_from_dn(dn: &str) -> Option<String> {
         .split(',')
         .filter_map(|p| {
             let p = p.trim();
-            (p.len() > 3 && p[..3].eq_ignore_ascii_case("DC=")).then(|| p[3..].to_ascii_uppercase())
+            // Compared as bytes: a part cut at an escaped comma can start with any text.
+            let is_dc = p.len() > 3 && p.as_bytes()[..3].eq_ignore_ascii_case(b"DC=");
+            is_dc.then(|| p[3..].to_ascii_uppercase())
         })
         .collect();
     (!parts.is_empty()).then(|| parts.join("."))
@@ -706,6 +735,10 @@ mod tests {
             domain_from_dn("CN=a,DC=contoso,DC=local").as_deref(),
             Some("CONTOSO.LOCAL")
         );
+        // A part after an escaped comma may not have a character boundary at byte 3.
+        for dn in ["CN=Иванов\\, Иван,OU=Staff,DC=corp,DC=local", "CN=Doe\\, Zoë,DC=corp,DC=local", "CN=x,é,DC=corp,DC=local"] {
+            assert_eq!(domain_from_dn(dn).as_deref(), Some("CORP.LOCAL"), "{dn}");
+        }
     }
 
     #[test]

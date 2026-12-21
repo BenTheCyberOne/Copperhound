@@ -56,7 +56,7 @@ fn fixture(d: &Path) {
         "domains",
         json!([{"ObjectIdentifier": D, "Properties": {"name": DOM, "functionallevel": "2016"},
                 "Links": [{"IsEnforced": false, "GUID": guid(11)}],
-                "Aces": [ace(&sid(1301), "Group", "GetChanges"), ace(&sid(1302), "Group", "GetChangesAll")]}]),
+                "Aces": [ace(&sid(1301), "Group", "GetChanges"), ace(&sid(1302), "Group", "GetChangesAll"), ace(&sid(1105), "User", "WriteDacl")]}]),
     );
     let gpo = |n: u32, name: &str, aces: Value| json!({"ObjectIdentifier": guid(n), "Aces": aces, "Properties": {"name": format!("{name}@{DOM}"), "domainsid": D}});
     write(
@@ -185,6 +185,10 @@ fn tier_zero_containers_gpos_and_well_known() {
     // BOB's write on the Default Domain Policy is control of Tier Zero now, not a GPO finding.
     assert!(hits(g, "tier0-control").contains(&"BOB@P.LOCAL -GenericWrite-> DEFAULT DOMAIN POLICY@P.LOCAL".to_string()));
     assert!(!hits(g, "gpo-control").iter().any(|h| h.contains("DEFAULT DOMAIN POLICY")));
+    // PLAIN may change the permissions of the domain object: its own finding
+    // (no DCSync edge is derived from it, and tier0-control leaves domains out).
+    assert_eq!(hits(g, "domain-control"), [format!("PLAIN@P.LOCAL -WriteDacl-> {DOM}")]);
+    assert!(!hits(g, "tier0-control").iter().any(|h| h.contains("PLAIN@")));
 }
 
 #[test]

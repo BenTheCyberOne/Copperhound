@@ -169,6 +169,21 @@ async fn environment_scoped_accounts() {
     // ---- analysis on the view
     let f = ready(&app, v, "/api/v1/findings").await;
     let fa = ready(&app, a, "/api/v1/findings").await;
+    // Accepted items of other environments are not listed for a limited account.
+    let eve = rows(&app, a, "MATCH (n) WHERE n.name STARTS WITH 'EVE@OTHER' RETURN n.objectid").await[0][0].as_str().unwrap().to_string();
+    let fid = fa["findings"][0]["id"].as_str().unwrap().to_string();
+    let (s, r) = call(&app, "PUT", &format!("/api/v1/findings/{fid}/acceptance"), a, json!({"reason": "known", "items": [eve, synth_user]})).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let accepted = |x: &Value| x.as_array().unwrap().iter().filter_map(|e| e["item"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    let (_, la) = call(&app, "GET", "/api/v1/findings/accepted", a, Value::Null).await;
+    assert_eq!(accepted(&la).len(), 2, "{la}");
+    let (_, lv) = call(&app, "GET", "/api/v1/findings/accepted", v, Value::Null).await;
+    assert_eq!(accepted(&lv), vec![synth_user.clone()], "{lv}");
+    assert!(!lv.to_string().to_ascii_uppercase().contains(OTHER), "{lv}");
+    let (_, lc) = call(&app, "GET", "/api/v1/findings/accepted", c, Value::Null).await;
+    assert!(accepted(&lc).is_empty(), "{lc}");
+    let (s, _) = call(&app, "DELETE", &format!("/api/v1/findings/{fid}/acceptance"), a, Value::Null).await;
+    assert_eq!(s, StatusCode::OK);
     for item in f["findings"].as_array().unwrap() {
         let id = item["id"].as_str().unwrap();
         let (_, d) = call(&app, "GET", &format!("/api/v1/findings/{id}?limit=5000"), v, Value::Null).await;

@@ -13,6 +13,16 @@ export interface HandOffEdge {
   dst: Pick<Node, "objectid" | "name">;
 }
 
+/**
+ * Text for a `#` comment line of the script. Names come from the directory or
+ * from uploaded data: a line break in one would start a new line, which
+ * PowerShell would run.
+ */
+function oneLine(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
+}
+
 const TYPE_LABEL: Record<TicketTarget["type"], string> = { jira: "Jira", servicenow: "ServiceNow", webhook: "Webhook" };
 
 async function copy(text: string, notify: (m: string, k?: "error" | "info" | "warn") => void) {
@@ -65,13 +75,13 @@ export function HandOffDialog({ edges, title: defaultTitle = "", more = 0, onClo
   const script = useMemo(() => {
     if (!items) return "";
     const parts = items.map((i, n) => {
-      const head = `# ${n + 1}. ${i.src.name} -[${i.kind}]-> ${i.dst.name}`;
-      if (!i.command) return `${head}\n# No single scripted fix: ${i.guidance ?? "see the edge help"}`;
+      const head = `# ${n + 1}. ${oneLine(i.src.name)} -[${oneLine(i.kind)}]-> ${oneLine(i.dst.name)}`;
+      if (!i.command) return `${head}\n# No single scripted fix: ${oneLine(i.guidance ?? "see the edge help")}`;
       // Flagged items only run when asked for: a sync account's rights, or an accepted risk.
       const sync = i.caution === "sync_account";
       if (!sync && !i.accepted) return `${head}\n${i.command}`;
       const flag = sync ? "IncludeSyncAccounts" : "IncludeAccepted";
-      const why = sync ? "the source looks like a directory sync account" : `accepted as a risk by ${i.accepted!.accepted_by}`;
+      const why = sync ? "the source looks like a directory sync account" : `accepted as a risk by ${oneLine(i.accepted!.accepted_by)}`;
       const label = sync ? "sync account" : "accepted risk";
       return [
         head,

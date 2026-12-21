@@ -85,3 +85,23 @@ fn built_values_are_budgeted() {
     let r = run_with(&g, "RETURN size(range(1,1000000)), size([x IN range(1,1000) | x * 2]), replace('abc','b','xx')", 10, &Cancel::never()).unwrap();
     assert_eq!(r.rows[0], vec![serde_json::json!(1000000), serde_json::json!(1000), serde_json::json!("axxc")]);
 }
+
+/// A parenthesis is tried as a pattern and then as an expression, so
+/// patterns nested in property maps double the parsing work per level.
+/// Each level also adds stack frames. Parsing has no timeout, so the nesting
+/// is bounded and the query refused.
+#[test]
+fn nested_pattern_backtracking_is_bounded() {
+    let t = Instant::now();
+    let q = format!("RETURN {}1{}", "(a)--(b{k:".repeat(60), "})".repeat(60));
+    let e = parse_syntax(&q).expect_err("must be rejected");
+    assert!(e.message.contains("nested too deeply"), "{}", e.message);
+    assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    let q = format!("RETURN {}1{}", "[(a{k:".repeat(60), "})]".repeat(60));
+    let e = parse_syntax(&q).expect_err("must be rejected");
+    assert!(e.message.contains("nested too deeply"), "{}", e.message);
+    assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    // A few levels still parse.
+    let q = format!("MATCH (x) WHERE {}1{} RETURN x", "(a)--(b{k:".repeat(4), "})".repeat(4));
+    parse_syntax(&q).unwrap_or_else(|e| panic!("{}", e.message));
+}

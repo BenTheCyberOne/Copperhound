@@ -727,6 +727,9 @@ async fn rbac_users_tokens_audit() {
     assert_eq!(v["via_token"], true);
     let (s, _) = call(&app, json_req("PUT", "/api/v1/me/password", Some(&pat), json!({"current_password":"long-enough-pass","new_password":"another-long-pass"}))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    // A token cannot create further tokens (a leaked one would outlive its expiry).
+    let (s, v) = call(&app, json_req("POST", "/api/v1/me/tokens", Some(&pat), json!({"name":"forever"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
 
     // Demotion applies immediately; disabling revokes sessions and tokens.
     let (s, _) = call(&app, json_req("PUT", "/api/v1/users/andy", Some(&admin), json!({"role":"viewer"}))).await;
@@ -1601,7 +1604,13 @@ async fn past_snapshot_queries() {
     assert_eq!((v["rows"]["before"].as_u64(), v["rows"]["after"].as_u64()), (Some(0), Some(0)), "{v}");
     let (_, v) = call(&app, json_req("POST", "/api/v1/nodes/resolve", Some(t), json!({"objectids": [format!("{d}-1101")]}))).await;
     let alice = v[0]["id"].as_u64().unwrap_or_else(|| panic!("{v}"));
-    let (s, v) = call(&app, json_req("POST", &format!("/api/v1/nodes/{alice}/marks"), Some(t), json!({"tier0": true}))).await;
+    // A mark that names the generation its node id came from is refused once
+    // the graph was rebuilt: the id would be another object's.
+    let (_, stats) = call(&app, get("/api/v1/stats", t)).await;
+    let gen = stats["generation"].as_u64().unwrap();
+    let (s, v) = call(&app, json_req("POST", &format!("/api/v1/nodes/{alice}/marks"), Some(t), json!({"tier0": true, "generation": gen - 1}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    let (s, v) = call(&app, json_req("POST", &format!("/api/v1/nodes/{alice}/marks"), Some(t), json!({"tier0": true, "generation": gen}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let (_, v) = call(&app, json_req("POST", "/api/v1/query/compare", Some(t), json!({"query": tq, "snapshot": first}))).await;
     assert_eq!(v["rows"]["added"], json!([]), "{v}");

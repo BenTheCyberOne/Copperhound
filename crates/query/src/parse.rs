@@ -45,6 +45,10 @@ enum Tok {
 
 /// Maximum nesting depth of expressions / patterns (stack safety).
 const MAX_DEPTH: usize = 200;
+/// Tokens the parser may consume per token of the query, backtracking included.
+const STEPS_PER_TOKEN: usize = 256;
+/// Pattern predicates nested in one another's property maps.
+const MAX_PATTERN_NESTING: usize = 8;
 /// Maximum query text length.
 pub const MAX_QUERY_LEN: usize = 256 * 1024;
 
@@ -248,6 +252,12 @@ pub struct Parser<'s> {
     toks: Vec<Spanned>,
     p: usize,
     depth: usize,
+    /// Tokens consumed so far, re-reads after backtracking included.
+    steps: usize,
+    /// Pattern predicates being tried inside one another.
+    pattern_depth: usize,
+    /// A limit was hit: the error stands, whatever alternative is tried next.
+    fatal: bool,
     /// Custom node kinds of the target graph (labels resolve to `Raw`).
     custom: &'s [String],
     /// Accept unknown labels (syntax check without a graph).
@@ -273,7 +283,7 @@ fn parse_opts(src: &str, custom: &[String], lenient: bool) -> Result<Query, Quer
     if src.len() > MAX_QUERY_LEN {
         return Err(QueryError::at(format!("query text exceeds {MAX_QUERY_LEN} bytes"), 0));
     }
-    let mut p = Parser { src, toks: Lexer::tokens(src)?, p: 0, depth: 0, custom, lenient };
+    let mut p = Parser { src, toks: Lexer::tokens(src)?, p: 0, depth: 0, steps: 0, pattern_depth: 0, fatal: false, custom, lenient };
     let q = p.query()?;
     while p.peek() == &Tok::Semicolon {
         p.bump();
@@ -324,6 +334,7 @@ impl<'s> Parser<'s> {
     }
     fn bump(&mut self) -> Tok {
         let t = self.toks[self.p].0.clone();
+        self.steps += 1;
         if self.p < self.toks.len() - 1 {
             self.p += 1;
         }
@@ -384,6 +395,13 @@ impl<'s> Parser<'s> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.err("query is nested too deeply"));
+        }
+        // A parenthesis is tried as a pattern, then as an expression; nested
+        // inside property maps that doubles the work per level. Parsing has
+        // no timeout, so the work is bounded here.
+        if self.steps > self.toks.len() * STEPS_PER_TOKEN + 4096 {
+            self.fatal = true;
+            return Err(self.err("query is too complex to parse: simplify the nested patterns"));
         }
         Ok(())
     }
@@ -1011,13 +1029,22 @@ impl<'s> Parser<'s> {
                 // rather than failing on the pattern as a list item.
                 if self.peek() == &Tok::LParen {
                     let (save, depth) = (self.p, self.depth);
-                    if let Ok((_, rels)) = self.chain() {
-                        if !rels.is_empty() {
+                    if self.pattern_depth >= MAX_PATTERN_NESTING {
+                        self.fatal = true;
+                        return Err(self.err("patterns are nested too deeply"));
+                    }
+                    self.pattern_depth += 1;
+                    let chain = self.chain();
+                    self.pattern_depth -= 1;
+                    match chain {
+                        Ok((_, rels)) if !rels.is_empty() => {
                             return Err(QueryError::at(
                                 "pattern comprehensions ([(a)-[r]->(b) | …]) are not supported; MATCH the pattern and use collect()",
                                 pos,
                             ));
                         }
+                        Err(e) if self.fatal => return Err(e),
+                        _ => {}
                     }
                     self.p = save;
                     self.depth = depth;
@@ -1055,10 +1082,21 @@ impl<'s> Parser<'s> {
                 // Pattern predicate `(a)-[..]->(b)` or a parenthesised expression.
                 let save = self.p;
                 let depth = self.depth;
-                if let Ok((nodes, rels)) = self.chain() {
-                    if !rels.is_empty() {
+                // Each level adds several stack frames that the nesting limit
+                // does not see, and doubles the parsing work.
+                if self.pattern_depth >= MAX_PATTERN_NESTING {
+                    self.fatal = true;
+                    return Err(self.err("patterns are nested too deeply"));
+                }
+                self.pattern_depth += 1;
+                let chain = self.chain();
+                self.pattern_depth -= 1;
+                match chain {
+                    Ok((nodes, rels)) if !rels.is_empty() => {
                         return Ok(Expr::Pattern(Box::new(Pattern { path_var: None, func: PathFn::None, nodes, rels, pos })));
                     }
+                    Err(e) if self.fatal => return Err(e),
+                    _ => {}
                 }
                 self.p = save;
                 self.depth = depth;

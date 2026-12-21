@@ -91,6 +91,7 @@ const Ctx = createContext<AppState | null>(null);
 
 /** Max ids per /nodes, /nodes/resolve and /subgraph call. */
 const BATCH = 5000;
+const STALE_CANVAS = "The data was rebuilt since this canvas was drawn. Reload the canvas first.";
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const { settings, update } = useSettings();
@@ -213,6 +214,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const expand = useCallback(
     async (id: NodeId, dir: Direction, kind?: string) => {
+      // The id would name another object in the rebuilt graph.
+      if (stale) {
+        notify(STALE_CANVAS, "warn");
+        return;
+      }
       try {
         const res = await track(api.nodeEdges(id, dir, kind));
         if (res.edges.length === 0) {
@@ -223,20 +229,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
         notify(errorMessage(e), "error");
       }
     },
-    [loadResult, notify, track],
+    [loadResult, notify, stale, track],
   );
 
   const setMarks = useCallback(
     async (id: NodeId, marks: MarksRequest) => {
+      const onCanvas = store.has(id);
+      if (stale && onCanvas) {
+        notify(STALE_CANVAS, "warn");
+        return;
+      }
+      // The server checks the generation too: an ingest can finish between
+      // loading the node and marking it.
+      const from = (onCanvas ? store.generation : generation) ?? undefined;
       try {
-        const node = await track(api.setMarks(id, marks));
+        const node = await track(api.setMarks(id, { ...marks, generation: from }));
         store.updateNode(node);
         setMarksVersion((v) => v + 1);
       } catch (e) {
         notify(errorMessage(e), "error");
       }
     },
-    [notify, store, track],
+    [generation, notify, stale, store, track],
   );
 
   const reloadCanvas = useCallback(async () => {

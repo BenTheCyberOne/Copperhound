@@ -260,7 +260,7 @@ impl NodeFilter {
     fn candidates(&self, cx: &Ctx) -> Vec<u32> {
         let g = cx.g;
         if let Some(keys) = &self.index_keys {
-            let mut ids: Vec<u32> = keys.iter().filter_map(|k| g.lookup(k)).collect();
+            let mut ids: Vec<u32> = keys.iter().flat_map(|k| g.lookup_all(k)).collect();
             ids.sort_unstable();
             ids.dedup();
             ids.retain(|&id| self.matches(cx, id));
@@ -587,12 +587,15 @@ pub(crate) fn plan_match(g: &Graph, patterns: &[Pattern], filter: Option<&Expr>,
         let mut node_slots = Vec::new();
         let mut node_vars = Vec::new();
         let mut bound_before = Vec::new();
+        // Bound by an earlier clause or pattern; a variable repeated inside
+        // this pattern is bound by the walk itself.
+        let earlier: AHashSet<String> = p.nodes.iter().filter_map(|n| n.var.clone()).filter(|v| scope.contains(v)).collect();
         for n in &p.nodes {
             let name = n.var.clone().unwrap_or_else(|| hidden("n", scope));
             if rel_names.contains(&name) {
                 return Err(QueryError::sem_at(format!("variable '{name}' is already bound to a relationship"), n.pos));
             }
-            bound_before.push(scope.contains(&name));
+            bound_before.push(earlier.contains(&name));
             node_slots.push(slot_for(name.clone(), scope));
             node_vars.push(name);
         }

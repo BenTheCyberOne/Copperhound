@@ -18,10 +18,19 @@ export interface Route {
 /** Addresses handled outside the view router (preferences dialog, SSO callback). */
 const SPECIAL = ["settings", "sso", "login"];
 
+/** A hand-edited address can hold a broken escape (`100%`): kept as typed, so it reads as not found. */
+function decodeSegment(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");
   const [path = "", query = ""] = raw.split("?");
-  const [first, second] = path.split("/").map((s) => decodeURIComponent(s));
+  const [first, second] = path.split("/").map(decodeSegment);
   const known = (VIEWS as readonly string[]).includes(first ?? "");
   const view = known ? (first as View) : "explore";
   const notFound = !known && !!first && !SPECIAL.includes(first);

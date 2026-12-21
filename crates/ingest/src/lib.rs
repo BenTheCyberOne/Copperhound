@@ -427,17 +427,11 @@ impl Format {
     }
 }
 
-fn parse_batch(
-    buf: &[u8],
-    ranges: &[(usize, usize)],
-    format: Format,
-    file_kind: Option<NodeKind>,
-    sh: &Shared,
-    file: &str,
-    source: u32,
-) -> Emitted {
+fn parse_batch(f: &ScannedFile, ranges: &[(usize, usize)], sh: &Shared) -> Emitted {
+    let (buf, format, file_kind, file): (&[u8], _, _, &str) = (&f.map, f.format, f.kind, &f.display);
     let mut em = Emitter::new(sh, file_kind);
-    em.out.source = source;
+    em.out.source = f.source;
+    em.set_methods(f.methods);
     for &(s, e) in ranges {
         let bytes = &buf[s..e];
         em.begin();
@@ -473,6 +467,8 @@ struct ScannedFile {
     source: u32,
     meta_type: Option<String>,
     meta_time: Option<i64>,
+    /// SharpHound `meta.methods`: the collection methods that ran.
+    methods: Option<u64>,
     /// Set for [`Format::Schema`].
     schema: Option<opengraph::ExtensionSchema>,
 }
@@ -508,6 +504,7 @@ fn scan_file(path: &Path, source: u32) -> Result<Option<ScannedFile>> {
             source,
             meta_type: None,
             meta_time: None,
+            methods: None,
             schema: Some(schema),
         }));
     }
@@ -522,15 +519,15 @@ fn scan_file(path: &Path, source: u32) -> Result<Option<ScannedFile>> {
             source,
             meta_type: None,
             meta_time: None,
+            methods: None,
             schema: None,
         }));
     }
     let summary = scan::scan_records(&map)?;
     let meta_time = summary.meta.and_then(merge::meta_time);
-    let meta_type = summary
-        .meta
-        .and_then(|m| serde_json::from_slice::<sharphound::Meta>(m).ok())
-        .and_then(|m| m.ty);
+    let meta = summary.meta.and_then(|m| serde_json::from_slice::<sharphound::Meta>(m).ok());
+    let methods = meta.as_ref().and_then(|m| m.methods);
+    let meta_type = meta.and_then(|m| m.ty);
     let ranges = summary.ranges;
     let format = match layout {
         Layout::Array if ranges.first().is_some_and(|&(s, e)| logons::looks_like_defender(&map[s..e])) => Format::Defender,
@@ -567,6 +564,7 @@ fn scan_file(path: &Path, source: u32) -> Result<Option<ScannedFile>> {
         source,
         meta_type,
         meta_time,
+        methods,
         schema: None,
     }))
 }
@@ -626,7 +624,7 @@ fn parse_files(
     batches
         .par_iter()
         .map(|(f, r)| {
-            let out = parse_batch(&f.map, r, f.format, f.kind, sh, &f.display, f.source);
+            let out = parse_batch(f, r, sh);
             let d = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if d * 20 / total != (d - 1) * 20 / total {
                 progress("parsing", (15 + 35 * d / total) as u8);

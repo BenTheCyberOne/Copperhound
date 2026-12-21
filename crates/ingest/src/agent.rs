@@ -175,7 +175,7 @@ pub fn local_group(rid: u32) -> Option<(u16, u8)> {
 pub const LOCAL_GROUP_RIDS: [u32; 4] = [544, 555, 562, 580];
 
 fn domain_sid(s: &str) -> bool {
-    s.len() > 9 && s[..9].eq_ignore_ascii_case("S-1-5-21-")
+    s.len() > 9 && s.as_bytes()[..9].eq_ignore_ascii_case(b"S-1-5-21-")
 }
 
 /// Graph id of a local group member, or `None` when it is not modelled.

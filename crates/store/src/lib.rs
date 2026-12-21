@@ -747,6 +747,19 @@ impl Graph {
             .or_else(|| find(&self.name_idx, &key, |id| self.raw_name(id)))
     }
 
+    /// Every node whose object identifier or name equals `query`,
+    /// case-insensitively: names are not unique (a group and a container
+    /// often share one), and a name can equal another node's identifier.
+    pub fn lookup_all(&self, query: &str) -> Vec<u32> {
+        let key = query.trim().to_ascii_uppercase();
+        let mut ids = Vec::new();
+        find_all(&self.oid_idx, &key, |id| self.oid(id), |id| ids.push(id));
+        find_all(&self.name_idx, &key, |id| self.raw_name(id), |id| ids.push(id));
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     pub fn nodes_with_flag(&self, f: u32) -> Vec<u32> {
         (0..self.node_count() as u32)
             .into_par_iter()

@@ -165,7 +165,7 @@ pub fn is_extension_schema(buf: &[u8]) -> bool {
 }
 
 fn is_tag(k: &str) -> bool {
-    k.len() > 4 && k[..4].eq_ignore_ascii_case("tag_")
+    k.len() > 4 && k.as_bytes()[..4].eq_ignore_ascii_case(b"tag_")
 }
 
 fn truthy(p: &Map<String, Value>, key: &str) -> bool {

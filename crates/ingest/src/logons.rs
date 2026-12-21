@@ -80,7 +80,7 @@ fn text(v: Option<&Value>) -> Option<String> {
 }
 
 fn domain_sid(s: &str) -> bool {
-    s.len() > 9 && s[..9].eq_ignore_ascii_case("S-1-5-21-")
+    s.len() > 9 && s.as_bytes()[..9].eq_ignore_ascii_case(b"S-1-5-21-")
 }
 
 /// One logon observation, before it is recorded.

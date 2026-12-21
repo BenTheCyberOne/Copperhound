@@ -126,6 +126,11 @@ pub async fn list_my_tokens(State(st): St, Extension(who): Extension<Principal>)
 }
 
 pub async fn create_my_token(State(st): St, Extension(who): Extension<Principal>, Json(r): Json<TokenReq>) -> ApiResult {
+    // A token cannot mint tokens: a leaked short-lived one would otherwise
+    // turn itself into a permanent one.
+    if who.via_token {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "sign in interactively to create API tokens"));
+    }
     if r.expires_days.is_some_and(|d| d == 0 || d > 3650) {
         return Err(ApiError::bad("expires_days must be 1-3650"));
     }

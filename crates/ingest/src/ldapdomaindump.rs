@@ -102,6 +102,24 @@ fn domain_sid(sid: &str) -> Option<&str> {
         .flatten()
 }
 
+/// A SID outside the `S-1-5-21-…` domain space, prefixed with its domain
+/// (`CORP.LOCAL-S-1-5-32-544`); anything else unchanged.
+fn scoped_sid(oid: &str, domain: Option<&str>) -> String {
+    match domain {
+        Some(d) if oid.starts_with("S-1-") && !oid.starts_with("S-1-5-21-") => format!("{d}-{oid}"),
+        _ => oid.to_string(),
+    }
+}
+
+/// `CN=S-1-5-11,CN=ForeignSecurityPrincipals,DC=…` → `S-1-5-11`.
+fn fsp_sid(dn: &str) -> Option<&str> {
+    let (first, rest) = dn.split_once(',')?;
+    let sid = first.get(..3).filter(|p| p.eq_ignore_ascii_case("CN="))?;
+    let sid = &first[sid.len()..];
+    let container = rest.trim_start().get(..28)?;
+    (sid.starts_with("S-1-") && container.eq_ignore_ascii_case("CN=ForeignSecurityPrincipals")).then_some(sid)
+}
+
 pub fn extract(r: Record, file_kind: Option<NodeKind>, em: &mut Emitter) {
     let raw = r.attributes;
     let a: Attrs = raw
@@ -128,10 +146,13 @@ pub fn extract(r: Record, file_kind: Option<NodeKind>, em: &mut Emitter) {
     else {
         return;
     };
-    let oid = oid.to_string();
+    let domain = domain_from_dn(&dn);
+    // Built-in and well-known SIDs repeat in every domain: prefixed with the
+    // domain name, like the other collectors' data, so that they merge with
+    // it and stay apart across domains.
+    let oid = scoped_sid(oid, domain.as_deref());
 
     let kind = kind_from_classes(&a.object_class.0).or(file_kind);
-    let domain = domain_from_dn(&dn);
     let name = match kind {
         Some(NodeKind::Computer) => a.dns_host.first().map(str::to_string).or_else(|| {
             let sam = a.sam.first()?.trim_end_matches('$');
@@ -191,7 +212,15 @@ pub fn extract(r: Record, file_kind: Option<NodeKind>, em: &mut Emitter) {
     }
     em.scope(me, cat::MEMBERS, !a.member.0.is_empty());
     for m in &a.member.0 {
-        em.dn_edge(me, m, ek::MEMBER_OF, false, Some(NodeKind::Unknown));
+        // A foreign security principal is named by its SID.
+        match fsp_sid(m) {
+            Some(sid) => {
+                if let Some(x) = em.hint(&scoped_sid(sid, domain.as_deref()), None) {
+                    em.edge(x, me, ek::MEMBER_OF);
+                }
+            }
+            None => em.dn_edge(me, m, ek::MEMBER_OF, false, Some(NodeKind::Unknown)),
+        }
     }
     if let (Some(rid), Some(dsid)) = (a.primary_group_id.first_u64(), domain_sid(&oid)) {
         if let Some(g) = em.hint(&format!("{dsid}-{rid}"), Some(NodeKind::Group)) {

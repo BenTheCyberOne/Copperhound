@@ -26,6 +26,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
 const MAX_FAILURES: u32 = 5;
+/// Failed attempts on one account from all addresses together before it is
+/// locked for everyone. Far above [`MAX_FAILURES`], so that one client cannot
+/// lock an account out for the others, while guessing from many addresses
+/// stays bounded.
+const MAX_FAILURES_ALL: u32 = 100;
+/// Password hashes computed at once: each takes about 19 MiB.
+const HASH_SLOTS: usize = 4;
 const LOCKOUT: Duration = Duration::from_secs(5 * 60);
 pub const MIN_PASSWORD_LEN: usize = 12;
 pub const ADMIN_USER: &str = "admin";
@@ -261,7 +268,33 @@ pub fn hash_password(password: &str) -> Result<String> {
 }
 
 fn verify_password(hash: &str, password: &str) -> bool {
+    // Bounded, so a burst of sign-in attempts cannot take memory without limit.
+    static BUSY: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            *BUSY.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            BUSY.1.notify_one();
+        }
+    }
+    let _slot = {
+        let mut n = BUSY.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= HASH_SLOTS {
+            n = BUSY.1.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        Slot
+    };
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+}
+
+/// A user name as written to the audit log: what was typed at sign-in can be
+/// anything, so control characters are dropped and the length is bounded.
+pub fn audit_name(u: &str) -> String {
+    if valid_username(u) {
+        return u.to_string();
+    }
+    u.chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
 /// Equal byte strings, in time independent of where they differ.
@@ -396,23 +429,49 @@ impl Auth {
     // ---------------------------------------------------------- sessions
 
     pub fn login(&self, username: &str, password: &str) -> Result<(String, Principal), LoginError> {
-        self.login_with(username, password, None, |_| true)
+        self.login_with(username, password, None, None, |_| true)
     }
 
     /// Password login; `allowed` is consulted only after the password has
     /// been verified (so it never reveals whether an account exists) and can
     /// refuse the account by policy (single sign-on only).
+    ///
+    /// Failed attempts are counted per account and client address (`ip`), so
+    /// that wrong guesses from one client do not lock the account for its
+    /// owner; a much higher count over all addresses locks it for everyone.
     pub fn login_with(
         &self,
         username: &str,
         password: &str,
         otp: Option<&str>,
+        ip: Option<&str>,
         allowed: impl Fn(&User) -> bool,
     ) -> Result<(String, Principal), LoginError> {
-        let key = username.to_ascii_lowercase();
-        if let Some(secs) = self.locked(&key) {
+        // No account has such a name: refused before any hashing, counting or logging of it.
+        if !valid_username(username) {
+            return Err(LoginError::Invalid);
+        }
+        let name = username.to_ascii_lowercase();
+        let all = format!("{name}\n*");
+        let key = match ip {
+            Some(ip) => format!("{name}\n{ip}"),
+            None => name,
+        };
+        let locked = self.locked(&key, MAX_FAILURES).or_else(|| ip.and_then(|_| self.locked(&all, MAX_FAILURES_ALL)));
+        if let Some(secs) = locked {
             return Err(LoginError::Locked(secs));
         }
+        let fail = || {
+            self.fail(&key);
+            if ip.is_some() {
+                self.fail(&all);
+            }
+        };
+        let clear = || {
+            let mut f = self.failures.lock();
+            f.remove(&key);
+            f.remove(&all);
+        };
         let user = self.users.read().iter().find(|u| u.username.eq_ignore_ascii_case(username)).cloned();
         let ok = match &user {
             Some(u) => u.source == UserSource::Local && verify_password(&u.password_hash, password) && !u.disabled,
@@ -422,12 +481,12 @@ impl Auth {
             }
         };
         if !ok {
-            self.fail(&key);
+            fail();
             return Err(LoginError::Invalid);
         }
         let user = user.expect("checked");
         if !allowed(&user) {
-            self.failures.lock().remove(&key);
+            clear();
             return Err(LoginError::PasswordDisabled);
         }
         if user.mfa_enabled() {
@@ -435,20 +494,20 @@ impl Auth {
                 return Err(LoginError::MfaRequired);
             };
             if !self.check_second_factor(&user.username, code) {
-                self.fail(&key);
+                fail();
                 return Err(LoginError::MfaInvalid);
             }
         }
-        self.failures.lock().remove(&key);
+        clear();
         self.start_session(&user.username).ok_or(LoginError::Invalid)
     }
 
     /// Seconds left while `key` is locked out after repeated failures.
-    fn locked(&self, key: &str) -> Option<u64> {
+    fn locked(&self, key: &str, max: u32) -> Option<u64> {
         let now = Instant::now();
         let f = self.failures.lock();
         let &(n, last) = f.get(key)?;
-        (n >= MAX_FAILURES && now.duration_since(last) < LOCKOUT).then(|| (LOCKOUT - now.duration_since(last)).as_secs().max(1))
+        (n >= max && now.duration_since(last) < LOCKOUT).then(|| (LOCKOUT - now.duration_since(last)).as_secs().max(1))
     }
 
     /// Count a failed attempt for `key`.
@@ -547,7 +606,7 @@ impl Auth {
     /// cannot lock the account out of signing in).
     pub fn mfa_disable(&self, username: &str, code: &str) -> Result<()> {
         let key = format!("mfa-disable:{}", username.to_ascii_lowercase());
-        if let Some(secs) = self.locked(&key) {
+        if let Some(secs) = self.locked(&key, MAX_FAILURES) {
             bail!("too many wrong codes; try again in {secs} s");
         }
         if !self.check_second_factor(username, code) {
@@ -1091,6 +1150,38 @@ mod tests {
         assert!(a.check(&t).is_none());
     }
 
+    /// Wrong guesses from one address lock that address out, not the owner
+    /// signing in from another; many addresses together lock the account.
+    #[test]
+    fn lockout_is_per_client_address() {
+        let a = Auth::with_password("s3cret-password".into());
+        let from = |ip: &str, pw: &str| a.login_with("admin", pw, None, Some(ip), |_| true).map(|_| ());
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(from("10.0.0.1", "wrong").unwrap_err(), LoginError::Invalid);
+        }
+        assert!(matches!(from("10.0.0.1", "s3cret-password").unwrap_err(), LoginError::Locked(_)));
+        assert!(from("10.0.0.2", "s3cret-password").is_ok(), "another client is not locked out");
+        // Guessing from many addresses is bounded for the account as a whole.
+        for i in 0..MAX_FAILURES_ALL {
+            let _ = from(&format!("10.1.{}.{}", i / 250, i % 250), "wrong");
+        }
+        assert!(matches!(from("10.0.0.3", "s3cret-password").unwrap_err(), LoginError::Locked(_)));
+    }
+
+    /// A name no account can have is refused without being hashed or counted.
+    #[test]
+    fn unusable_usernames_are_not_counted() {
+        let a = Auth::with_password("s3cret-password".into());
+        let long = "x".repeat(60_000);
+        for name in [long.as_str(), "", "a b", "admin\n"] {
+            assert_eq!(a.login_with(name, "pw", None, Some("10.0.0.1"), |_| true).unwrap_err(), LoginError::Invalid);
+        }
+        assert!(a.failures.lock().is_empty());
+        assert_eq!(audit_name(&long).len(), 64);
+        assert_eq!(audit_name("ad\nmin\u{1b}[0m"), "admin[0m");
+        assert_eq!(audit_name("alice@corp"), "alice@corp");
+    }
+
     #[test]
     fn mfa_disable_wrong_codes_lock_out() {
         use crate::mfa::{base32_decode, code_at, STEP_SECS};
@@ -1105,7 +1196,7 @@ mod tests {
         assert!(e.to_string().contains("too many"), "{e}");
         assert!(a.mfa_status("admin").unwrap().0, "still enabled");
         // Sign-in has its own counter.
-        assert!(a.login_with("admin", "s3cret-password", Some(&recovery[1]), |_| true).is_ok());
+        assert!(a.login_with("admin", "s3cret-password", Some(&recovery[1]), None, |_| true).is_ok());
     }
 
     #[test]
@@ -1171,7 +1262,7 @@ mod tests {
         assert!(matches!(a.upsert_oidc_user("https://idp", "sub-1", "x", Role::Admin), Err(OidcLinkError::Disabled(_))));
         assert!(a.start_session("alice@corp.example").is_none());
         // Policy refusal only after a correct password.
-        assert_eq!(a.login_with("admin", "wrong", None, |_| false).unwrap_err(), LoginError::Invalid);
-        assert_eq!(a.login_with("admin", "s3cret-password", None, |_| false).unwrap_err(), LoginError::PasswordDisabled);
+        assert_eq!(a.login_with("admin", "wrong", None, None, |_| false).unwrap_err(), LoginError::Invalid);
+        assert_eq!(a.login_with("admin", "s3cret-password", None, None, |_| false).unwrap_err(), LoginError::PasswordDisabled);
     }
 }

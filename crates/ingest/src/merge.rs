@@ -285,13 +285,14 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     }
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
     let base = civil_secs(n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?)?;
-    let mut rest = &s[19..];
+    // The first 19 bytes are ASCII only when the digits parsed; `get` covers the rest.
+    let mut rest = s.get(19..)?;
     if let Some(r) = rest.strip_prefix('.') {
         rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
     }
     let off = match rest {
         "" | "Z" | "z" => 0,
-        r if r.len() == 6 && (r.starts_with('+') || r.starts_with('-')) && &r[3..4] == ":" => {
+        r if r.len() == 6 && r.is_ascii() && (r.starts_with('+') || r.starts_with('-')) && &r[3..4] == ":" => {
             let h = r[1..3].parse::<i64>().ok()?;
             let m = r[4..6].parse::<i64>().ok()?;
             let o = h * 3600 + m * 60;
@@ -618,7 +619,7 @@ pub(crate) fn merge(
                     names[i] = Some(nm.into_string());
                     name_strength[i] = name_strength[i].max(u.strength);
                 }
-                fl[i] = u.flags;
+                fl[i] = u.flags | (fl[i] & u.unknown);
                 if let Some(p) = u.props {
                     match (layers.get_mut(&u.id), props[i].take()) {
                         (Some(l), _) => l.push(p.into_string()),

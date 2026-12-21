@@ -6,6 +6,59 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- SAML: a response nested more than 64 elements deep is refused. A deeply nested response could overflow the
+  stack before its signature was checked and stop the server, without signing in (SAML enabled only).
+- Sign-in: failed attempts are counted per account and client address, so wrong guesses from one client no
+  longer lock the account for everyone; 100 failures over all addresses still lock it. Names no account can have
+  are refused without being hashed, counted or written to the audit log in full, and at most four password
+  hashes are computed at once.
+- An API token can no longer create API tokens (`POST /me/tokens` needs an interactive session): a leaked
+  short-lived token could make itself a permanent one.
+- `GET /findings/accepted` shows an account limited to some environments only the accepted items of those
+  environments.
+- CHQL: patterns nested in one another's property maps more than 8 deep are refused. They took exponential time
+  to parse, which no timeout covered, and could overflow the stack.
+- Web UI: CSV exports prefix text cells that a spreadsheet would run as a formula (`=`, `+`, `-`, `@`) with an
+  apostrophe, and the fix script drops line breaks from object names in its comment lines.
+
+### Added
+
+- Finding `domain-control`: principals outside Tier Zero that hold GenericAll, GenericWrite, WriteDacl,
+  WriteOwner, Owns or AllExtendedRights on the domain object. No finding listed them before.
+- `POST /nodes/{id}/marks` takes `generation`: the mark is refused with 409 when the graph was rebuilt since
+  the node id was read. The web UI sends it.
+- Web UI: an error screen with a reload button instead of a blank page when the page fails.
+
+### Fixed
+
+- SharpHound: a later collection that ran fewer methods (a session loop) no longer clears what an earlier one
+  found. SharpHound writes empty `Aces`, `Members`, `AllowedToAct` and similar lists for methods it did not
+  run; an empty list now replaces older edges only when the file's `meta.methods` says the method ran. Flags
+  such as enabled and unconstrained delegation keep their earlier value when the newer record does not state
+  them.
+- `ClaimSpecialIdentity` used `S-1-64-10` and `S-1-64-14` for NTLM and Schannel Authentication; the SIDs are
+  `S-1-5-64-10` and `S-1-5-64-14`, so rights granted to these identities led nowhere.
+- LDIF: a file starting with a UTF-8 byte order mark (PowerShell `Out-File -Encoding utf8`) lost its first
+  entry, usually the domain itself, and with it trusts, DCSync and certificate authority edges.
+- An LDIF, AD Explorer or ldapdomaindump ingest stopped with an error on a distinguished name with an escaped
+  comma followed by non-ASCII text (`CN=Иванов\, Иван,…`); OpenGraph kinds, logon exports and timestamps with
+  non-ASCII text in certain positions did the same.
+- ldapdomaindump: built-in groups (`S-1-5-32-544`) are stored under their domain like other collectors' data,
+  so two domains' Administrators are no longer one node, and members that are foreign security principals
+  resolve to their SID.
+- CHQL: a lookup by `name` or `objectid` returns every node with that value. Only the first was returned, so
+  `MATCH (g:Group {name:'USERS@CORP.LOCAL'})` found nothing when a container of the same name came first.
+- CHQL: a variable repeated inside one pattern closes a cycle; `MATCH (u)-[:AdminTo]->(c)-[:HasSession]->(u)`
+  returned no rows.
+- Findings no longer stay out of date after two Tier Zero marks in quick succession: only the newest analysis
+  run finishes. The Tier Zero report is not cached when a mark or an ingest came in while it was computed, and
+  a mark clears the cached members of zones.
+- Web UI: marking or expanding a node of a canvas drawn before a re-ingest is refused until the canvas is
+  reloaded; the old node id would name another object.
+- Web UI: an address with a broken escape (`#/findings/100%`) shows "not found" instead of a blank page.
+
 ## [1.0.1] - 2026-12-16
 
 ### Fixed

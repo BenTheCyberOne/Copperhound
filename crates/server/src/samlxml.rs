@@ -44,6 +44,8 @@ pub const BINDING_POST: &str = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
 
 /// Largest SAML message accepted (decoded).
 pub const MAX_XML_BYTES: usize = 1 << 20;
+/// Deepest element nesting accepted (real SAML messages stay under 20).
+pub const MAX_XML_DEPTH: usize = 64;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -52,7 +54,36 @@ pub fn parse(xml: &str) -> Result<Document<'_>> {
         return Err("SAML message too large".into());
     }
     let opts = ParsingOptions { allow_dtd: false, ..ParsingOptions::default() };
-    Document::parse_with_options(xml, opts).map_err(|e| format!("malformed XML: {e}"))
+    let doc = Document::parse_with_options(xml, opts).map_err(|e| format!("malformed XML: {e}"))?;
+    // Canonicalisation recurses per element and runs before any signature is
+    // checked: an unauthenticated sender must not choose the stack depth.
+    {
+        let (mut n, mut depth) = (doc.root(), 1usize);
+        'walk: loop {
+            if let Some(c) = n.first_child() {
+                depth += 1;
+                if depth > MAX_XML_DEPTH {
+                    return Err("SAML message nested too deeply".into());
+                }
+                n = c;
+                continue;
+            }
+            loop {
+                if let Some(s) = n.next_sibling() {
+                    n = s;
+                    break;
+                }
+                match n.parent() {
+                    Some(p) => {
+                        n = p;
+                        depth -= 1;
+                    }
+                    None => break 'walk,
+                }
+            }
+        }
+    }
+    Ok(doc)
 }
 
 fn is(n: &Node, ns: &str, name: &str) -> bool {
@@ -620,6 +651,25 @@ mod tests {
         }
         let incl: Vec<String> = incl.iter().map(|s| s.to_string()).collect();
         exc_c14n(xml, &n, &incl, false, None)
+    }
+
+    #[test]
+    fn deep_nesting_is_refused() {
+        // Small stack, like a server worker: 100,000 levels fit in the size
+        // limit and overflowed the canonicaliser before.
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let n = 100_000;
+                let xml = format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
+                assert!(xml.len() < MAX_XML_BYTES);
+                assert_eq!(parse(&xml).err().as_deref(), Some("SAML message nested too deeply"));
+                let ok = format!("{}{}", "<a>".repeat(MAX_XML_DEPTH - 1), "</a>".repeat(MAX_XML_DEPTH - 1));
+                assert!(parse(&ok).is_ok());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

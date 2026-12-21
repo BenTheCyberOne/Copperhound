@@ -271,8 +271,27 @@ fn item_labels(st: &AppState, want: impl Fn(&str) -> bool) -> HashMap<(String, S
     labels
 }
 
-pub async fn list(State(st): St) -> Json<Value> {
+/// Whether every object an item key names (`oid`, or `src|kind|dst`) is in `g`.
+fn item_in_graph(g: &ch_store::Graph, key: &str) -> bool {
+    let has = |oid: &str| g.lookup(oid).is_some_and(|n| g.oid(n).eq_ignore_ascii_case(oid));
+    let parts: Vec<&str> = key.split('|').collect();
+    match parts.as_slice() {
+        [node] => has(node),
+        [src, _, dst] => has(src) && has(dst),
+        _ => false,
+    }
+}
+
+pub async fn list(State(st): St, Extension(who): Extension<Principal>) -> Json<Value> {
     let now = SystemTime::now();
+    // An account limited to some environments is shown the items of its own
+    // view only: the others name objects it may not see.
+    let view = who.envs.as_ref().map(|_| crate::view::loaded(&st, &who).ok());
+    let hidden = |key: &str| match &view {
+        None => false,
+        Some(None) => true,
+        Some(Some(v)) => !item_in_graph(&v.graph, key),
+    };
     let title = |id: &str| ch_analysis::findings::CATALOG.iter().find(|d| d.id == id).map(|d| d.title);
     let items = all_items(&st);
     let labels = item_labels(&st, |id| items.contains_key(id));
@@ -280,6 +299,9 @@ pub async fn list(State(st): St) -> Json<Value> {
         all(&st).into_iter().map(|(id, a)| json!({"id": id, "title": title(&id), "active": a.active(now), "acceptance": a})).collect();
     for (id, m) in items {
         for (item, a) in m {
+            if hidden(&item) {
+                continue;
+            }
             let label = labels.get(&(id.clone(), item.clone()));
             v.push(json!({"id": id, "title": title(&id), "item": item, "label": label, "active": a.active(now), "acceptance": a}));
         }

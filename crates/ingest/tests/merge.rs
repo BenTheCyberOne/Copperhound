@@ -552,3 +552,41 @@ fn narrow_newer_collection_keeps_per_category_supersession() {
     assert!(!has_edge(g, &sid(1102), &sid(3001), "AdminTo"), "removed in Feb");
     let _ = fs::remove_dir_all(&root);
 }
+
+/// SharpHound writes `"Aces": []` and friends for methods it did not run; a
+/// session loop's `meta.methods` says so, and such a record must not clear
+/// the edges or flags an earlier full collection found.
+#[test]
+fn session_loop_with_empty_lists_keeps_older_edges_and_flags() {
+    let root = tmp("loop-empty");
+    let full = root.join("full");
+    let loop_dir = root.join("loop");
+    fs::create_dir_all(&full).unwrap();
+    fs::create_dir_all(&loop_dir).unwrap();
+    let mut c = computer(3001, json!({"Aces": [ace(1102, "GenericAll")], "AllowedToAct": [member(1103)]}));
+    c["Properties"]["unconstraineddelegation"] = json!(true);
+    write(&full, "20240201000000_computers.json", "computers", json!([c]));
+    let record = json!({"ObjectIdentifier": sid(3001), "Properties": {"name": "C3001.CORP.LOCAL"},
+        "Aces": [], "AllowedToAct": [], "AllowedToDelegate": [], "HasSIDHistory": [],
+        "Sessions": sessions(true, &[1101], 3001)});
+    // Session = 1 << 3.
+    let body = json!({"data": [record.clone()], "meta": {"type": "computers", "count": 1, "version": 6, "methods": 8}});
+    fs::write(loop_dir.join("20240301000000_computers.json"), body.to_string()).unwrap();
+    let b = build(&[full.clone(), loop_dir.clone()], MergePolicy::Newest, 0);
+    let g = &b.graph;
+    let c = id(g, &sid(3001));
+    assert!(has_edge(g, &sid(3001), &sid(1101), "HasSession"));
+    assert!(has_edge(g, &sid(1102), &sid(3001), "GenericAll"), "ACL was not collected by the loop");
+    assert!(has_edge(g, &sid(1103), &sid(3001), "AllowedToAct"));
+    assert!(g.has_flag(c, flags::ENABLED) && g.has_flag(c, flags::UNCONSTRAINED_DELEGATION), "flags the loop did not state");
+
+    // The same record from a run that did collect ACLs and object properties
+    // (Session | ACL | ObjectProps) is authoritative: the edges are gone.
+    let body = json!({"data": [record], "meta": {"type": "computers", "count": 1, "version": 6, "methods": 8 | 64 | 512}});
+    fs::write(loop_dir.join("20240301000000_computers.json"), body.to_string()).unwrap();
+    let b = build(&[full, loop_dir], MergePolicy::Newest, 0);
+    let g = &b.graph;
+    assert!(!has_edge(g, &sid(1102), &sid(3001), "GenericAll"));
+    assert!(!has_edge(g, &sid(1103), &sid(3001), "AllowedToAct"));
+    let _ = fs::remove_dir_all(&root);
+}

@@ -207,6 +207,8 @@ export type Direction = "out" | "in";
 export interface MarksRequest {
   owned?: boolean;
   tier0?: boolean;
+  /** Graph generation the node id belongs to; the server refuses the mark when it is no longer current. */
+  generation?: number;
   /** Why the mark changed (kept in the audit log; required to remove a Tier Zero mark). */
   reason?: string;
   /** Confirms removing the mark from built-in Tier Zero (refused otherwise). */

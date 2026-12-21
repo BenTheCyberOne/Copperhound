@@ -21,7 +21,7 @@ needs no graph database, and stays fast on graphs with millions of objects.
 
 - **Attack paths to Tier Zero**: shortest, least-effort and stealthiest paths, all shortest
   paths, and paths from everything you have marked owned, on a WebGL graph.
-- **Measured findings**: 81 finding types across AD, AD CS (ESC1 to ESC16), Entra ID, hybrid
+- **Measured findings**: 83 finding types across AD, AD CS (ESC1 to ESC16), Entra ID, hybrid
   identity, NTLM relay, SCCM, SQL Server and OT. Each one says how many principals lose their
   path to Tier Zero if you fix it, so you fix the ones that matter first.
 - **Remediation planner**: picks the fixes that cut the most attack paths, step by step, and
@@ -101,7 +101,7 @@ and single sign-on (OpenID Connect, SAML 2.0): [docs/DEPLOYMENT.md](docs/DEPLOYM
 
 Computed in the background after every ingest:
 
-- **Attack-path findings** — 81 finding types across AD, ADCS, Entra ID,
+- **Attack-path findings** — 83 finding types across AD, ADCS, Entra ID,
   hybrid, OT, SCCM and SQL Server (DCSync outside Tier Zero, control of Tier Zero, rights of broad groups,
   delegation to Tier Zero, ESC escalations, NTLM relay, tenant-takeover Graph permissions,
   synced accounts holding Entra Tier Zero roles, …), each with severity,

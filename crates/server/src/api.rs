@@ -395,15 +395,16 @@ pub async fn login(State(st): St, req: Request) -> ApiResult {
     let body = axum::body::to_bytes(req.into_body(), 64 << 10).await.map_err(|_| ApiError::bad("body too large"))?;
     let r: LoginReq = serde_json::from_slice(&body).map_err(|e| ApiError::bad(format!("invalid login request: {e}")))?;
     let st2 = st.clone();
+    let ip2 = ip.clone();
     let (user, pass, otp) = (r.username.clone(), r.password, r.otp);
     // Argon2 is deliberately slow; keep it off the async workers.
     // Single sign-on policy may refuse password sign-in (see sso.rs).
-    let res = tokio::task::spawn_blocking(move || st2.auth.login_with(&user, &pass, otp.as_deref(), |u| st2.sso.password_login_allowed(&st2.auth, u)))
+    let res = tokio::task::spawn_blocking(move || st2.auth.login_with(&user, &pass, otp.as_deref(), ip2.as_deref(), |u| st2.sso.password_login_allowed(&st2.auth, u)))
         .await
         .map_err(|e| ApiError::from(anyhow::anyhow!("login task: {e}")))?;
     let entry = |action: &str, status: u16, role: &str, detail: Option<String>| AuditEntry {
         ts: now_rfc3339(),
-        user: r.username.clone(),
+        user: crate::auth::audit_name(&r.username),
         role: role.into(),
         action: action.into(),
         method: "POST".into(),
@@ -731,6 +732,10 @@ pub async fn node_edges(State(st): St, axum::Extension(who): axum::Extension<cra
 pub struct MarksReq {
     owned: Option<bool>,
     tier0: Option<bool>,
+    /// The graph generation the node id was read from. Node ids are renumbered
+    /// by every ingest: when given and no longer current, the mark is refused
+    /// instead of landing on another object.
+    generation: Option<u64>,
     /// Why the operator changed the mark; kept in the audit log. Required to
     /// remove a Tier Zero mark.
     reason: Option<String>,
@@ -746,6 +751,9 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
     let res = tokio::task::spawn_blocking(move || -> Result<(Json<Value>, String), ApiError> {
         let mut guard = st2.graph.write();
         let loaded = guard.as_mut().ok_or_else(ApiError::no_graph)?;
+        if r.generation.is_some_and(|gen| gen != loaded.generation) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "the data was rebuilt since this object was loaded; reload and try again"));
+        }
         let g = &mut loaded.graph;
         check_id(g, id)?;
         let oid = g.oid(id).to_string();
@@ -810,10 +818,13 @@ pub async fn mark(State(st): St, Path(id): Path<u32>, Json(r): Json<MarksReq>) -
             }
             let now = g.has_flag(id, flags::TIER0);
             loaded.tier0_cache = None;
+            loaded.tier0_epoch += 1;
             detail.push(format!("tier0 {was} -> {now} ({changed} derived)"));
         }
         marks.save(&st2.marks_path())?;
         crate::view::invalidate(&st2);
+        // Zone selectors can test `owned` and `tier0`.
+        st2.zone_cache.lock().clear();
         let mut detail = format!("{name} ({oid}): {}", detail.join(", "));
         if let Some(why) = reason {
             detail.push_str(&format!("; reason: {}", why.chars().take(500).collect::<String>()));
@@ -1107,17 +1118,22 @@ pub async fn tier0(State(st): St, axum::Extension(who): axum::Extension<crate::a
             }
         }
         let t = Instant::now();
-        let c: Tier0Cached = {
+        let (c, out, generation, epoch) = {
             let guard = st2.graph.read_recursive();
-            let g = &guard.as_ref().ok_or_else(ApiError::no_graph)?.graph;
+            let l = guard.as_ref().ok_or_else(ApiError::no_graph)?;
+            let g = &l.graph;
             let f = EdgeFilter::traversable(g).unified_tier0(st2.settings.lock().analysis.unified_tier0);
             let (rep, cuts) = tier0_with_cuts(g, &f, top);
-            (top.max(25), rep, t.elapsed().as_secs_f64() * 1e3, cuts)
+            let c: Tier0Cached = (top.max(25), rep, t.elapsed().as_secs_f64() * 1e3, cuts);
+            let out = tier0_cached_json(g, &c, top);
+            (c, out, l.generation, l.tier0_epoch)
         };
+        // The answer is for the graph it was computed on. It is kept only if
+        // no ingest or mark came in meanwhile: node ids and Tier Zero differ after one.
         let mut guard = st2.graph.write();
-        let l = guard.as_mut().ok_or_else(ApiError::no_graph)?;
-        let out = tier0_cached_json(&l.graph, &c, top);
-        l.tier0_cache = Some(c);
+        if let Some(l) = guard.as_mut().filter(|l| l.generation == generation && l.tier0_epoch == epoch) {
+            l.tier0_cache = Some(c);
+        }
         Ok(Json(out))
     })
     .await

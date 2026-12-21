@@ -108,3 +108,32 @@ fn ldapdomaindump_end_to_end() {
     assert_eq!(p.kinds, vec![ek::MEMBER_OF, ek::MEMBER_OF]); // alice → Helpdesk → DA
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// ldapdomaindump names built-in groups by their bare SID. They are stored
+/// under the domain, as for every other collector, and a foreign security
+/// principal member resolves to its SID.
+#[test]
+fn ldapdomaindump_scopes_builtin_sids_to_the_domain() {
+    let dir = tmp("ldd-builtin");
+    for (file, dc) in [("a_domain_groups.json", "corp"), ("b_domain_groups.json", "other")] {
+        fs::write(
+            dir.join(file),
+            format!(
+                r#"[{{"attributes":{{"objectClass":["group"],"sAMAccountName":["Administrators"],"distinguishedName":["CN=Administrators,CN=Builtin,DC={dc},DC=local"],"objectSid":["S-1-5-32-544"],"member":["CN=S-1-5-11,CN=ForeignSecurityPrincipals,DC={dc},DC=local"]}}}}]"#
+            ),
+        )
+        .unwrap();
+    }
+    let (parts, r) = ingest(std::slice::from_ref(&dir), &IngestOptions::default()).unwrap();
+    assert_eq!(r.parse_errors, 0, "{:?}", r.first_error);
+    let (g, _) = Graph::build(parts).unwrap();
+    assert!(g.lookup("S-1-5-32-544").is_none(), "no domain-less built-in group");
+    for d in ["CORP.LOCAL", "OTHER.LOCAL"] {
+        let admins = g.lookup(&format!("{d}-S-1-5-32-544")).unwrap();
+        let au = g.lookup(&format!("{d}-S-1-5-11")).unwrap();
+        let (dst, kinds) = g.out_edges(au);
+        assert!(dst.iter().zip(kinds).any(|(t, k)| *t == admins && *k == ek::MEMBER_OF), "{d}");
+        assert_eq!(dst.iter().filter(|t| g.oid(**t).ends_with("-S-1-5-32-544")).count(), 1, "{d}: one domain's group only");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

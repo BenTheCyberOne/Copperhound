@@ -456,7 +456,7 @@ the environment unless a title is given.
 | GET | `/nodes` | `ids=1,2,3` | `[Node]` (unknown ids omitted, max 5000) |
 | POST | `/nodes/resolve` | `{"objectids": [...]}` | `[Node]` (unknown omitted, max 5000) |
 | POST | `/subgraph` | `{"ids": [...]}` | GraphResult with those nodes and every edge (any kind) among them (max 5000 ids), plus `generation` |
-| POST | `/nodes/{id}/marks` | `{"owned":true?,"tier0":false?,"reason":"…"?,"confirm_builtin":true?}` | Node (persisted across re-ingest by objectid) |
+| POST | `/nodes/{id}/marks` | `{"owned":true?,"tier0":false?,"reason":"…"?,"confirm_builtin":true?,"generation":7?}` | Node (persisted across re-ingest by objectid). With `generation` (the graph generation the id was read from), 409 when the graph was rebuilt since. |
 
 **NodeDetail** = Node plus
 ```json

@@ -4593,3 +4593,28 @@ input[type="radio"] {
   min-width: 180px;
   max-width: 420px;
 }
+
+/* Shown by the top-level error boundary in place of the whole app. */
+.app-error {
+  max-width: 560px;
+  margin: 15vh auto 0;
+  padding: 24px;
+}
+.app-error h1 {
+  font-size: 20px;
+  margin: 0 0 8px;
+}
+.app-error pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 10px 12px;
+  margin: 12px 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.app-error .row {
+  display: flex;
+  gap: 8px;
+}

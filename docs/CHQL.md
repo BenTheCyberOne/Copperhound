@@ -226,7 +226,7 @@ relationship type / label), a byte `position` into the query text.
 | `WHERE` (`AND OR XOR NOT`, comparisons, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `=~`, `IS [NOT] NULL`) | ✅ string ops case-insensitive |
 | Label predicates `n:User`, multi-label `:A:B`, `:A\|B` | ✅ `Base`/`AZBase`/`Tag_*` mapped |
 | Pattern predicates `(a)-->(b)`, `NOT (a)-[:X]->(b)`, `exists((…))` | ✅ |
-| `WITH` (projection, aggregation, `DISTINCT`, `WHERE`, `ORDER BY`/`SKIP`/`LIMIT`) | ✅ |
+| `WITH` (projection, aggregation, `DISTINCT`, `WHERE`, `ORDER BY`/`SKIP`/`LIMIT`) | ✅ a `WHERE` after `LIMIT` filters the rows it leaves; `WHERE` before `ORDER BY` is accepted too and filters first |
 | `RETURN [DISTINCT]`, `ORDER BY … ASC/DESC`, `SKIP`, `LIMIT`, `RETURN *` | ✅ |
 | `count(*)`, `count(DISTINCT x)`, `collect`, `min`, `max`, `sum`, `avg`, `stdev` | ✅ |
 | `UNWIND` | ✅ |

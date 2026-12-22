@@ -389,7 +389,8 @@ pub struct ChokeEdge {
 /// ones only, for kinds with an enabled state), and how many have a path.
 #[derive(Debug, Clone, Serialize)]
 pub struct KindExposure {
-    pub kind: &'static str,
+    /// Kind name; custom kinds under their own.
+    pub kind: String,
     pub with_path: u64,
     pub total: u64,
     /// Principals of this kind make up [`Tier0Report::exposed_principals`];
@@ -560,34 +561,33 @@ pub fn exposure_analysis(
     let mut choke: Vec<ChokeEdge> = heap.into_iter().map(|r| r.0 .0).collect();
     choke.sort_by(by_rank);
 
-    let mut total = [0u64; NodeKind::COUNT];
-    let mut with = [0u64; NodeKind::COUNT];
+    // By stored kind, so custom kinds keep their own rows.
+    let mut total = [0u64; 256];
+    let mut with = [0u64; 256];
     let mut total_principals = 0u64;
     for (i, &k) in g.kinds().iter().enumerate() {
-        let k = (k as usize).min(NodeKind::COUNT - 1);
+        let (k, principal) = (k as usize, is_principal(NodeKind::from_u8(k)));
         let v = i as u32;
         // Same population as the headline: not a target, not Tier Zero, and
         // not a disabled account.
-        if dist[i] == 0 || g.flags(v) & flags::TIER0 != 0 || (is_principal(NodeKind::ALL[k]) && !is_entry(g, v)) {
+        if dist[i] == 0 || g.flags(v) & flags::TIER0 != 0 || (principal && !is_entry(g, v)) {
             continue;
         }
         total[k] += 1;
         if dist[i] != INF {
             with[k] += 1;
         }
-        if is_principal(NodeKind::ALL[k]) {
+        if principal {
             total_principals += 1;
         }
     }
-    let exposure = NodeKind::ALL
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| total[*i] > 0)
-        .map(|(i, k)| KindExposure {
-            kind: k.as_str(),
-            with_path: with[i],
-            total: total[i],
-            counted: is_principal(*k),
+    let exposure = (0..=u8::MAX)
+        .filter(|&k| total[k as usize] > 0)
+        .map(|k| KindExposure {
+            kind: g.raw_kind_name(k).to_string(),
+            with_path: with[k as usize],
+            total: total[k as usize],
+            counted: is_principal(NodeKind::from_u8(k)),
         })
         .collect();
 
@@ -744,23 +744,21 @@ pub fn reach(g: &Graph, sources: &[u32], f: &EdgeFilter) -> ReachReport {
     let bfs = par_bfs(g, sources, Dir::Forward, &|s, d, k| f.permits(g, s, d, k));
     let (dist, q) = (&bfs.dist, &bfs.order);
     let seeds = bfs.levels.get(1).copied().unwrap_or(0);
-    let mut by = [0u64; NodeKind::COUNT];
+    let mut by = [0u64; 256];
     let mut tier0 = 0;
     for &v in &q[seeds..] {
-        by[(g.kind(v) as usize).min(NodeKind::COUNT - 1)] += 1;
+        by[g.kind_raw(v) as usize] += 1;
         if g.has_flag(v, flags::TIER0) {
             tier0 += 1;
         }
     }
-    let by_kind = NodeKind::ALL
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| by[*i] > 0)
-        .map(|(i, k)| KindExposure {
-            kind: k.as_str(),
-            with_path: by[i],
+    let by_kind = (0..=u8::MAX)
+        .filter(|&k| by[k as usize] > 0)
+        .map(|k| KindExposure {
+            kind: g.raw_kind_name(k).to_string(),
+            with_path: by[k as usize],
             total: 0,
-            counted: is_principal(*k),
+            counted: is_principal(NodeKind::from_u8(k)),
         })
         .collect();
     ReachReport {

@@ -97,7 +97,8 @@ in.
 - The data directory must be shared storage that supports file locks: NFSv4, SMB, Azure Files, EFS, CephFS.
   NFSv3 without a lock daemon does not work.
 - In the Helm chart, `--set ha.enabled=true` runs two replicas on a ReadWriteMany volume, on different nodes
-  where possible.
+  where possible. An upgrade replaces both pods together, so the service is away for one graph load;
+  `helm --wait` does not wait for it (a standby is never Ready).
 - A standby holds no graph in memory; taking over costs one graph load.
 
 ## Data retention

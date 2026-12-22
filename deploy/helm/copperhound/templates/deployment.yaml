@@ -7,10 +7,11 @@ spec:
   replicas: {{ if .Values.ha.enabled }}2{{ else }}1{{ end }}
   strategy:
     {{- if .Values.ha.enabled }}
-    # The new pod waits as standby until an old one releases the lock.
+    # Both pods are replaced together: a standby is never Ready, so keeping one
+    # pod available would leave the old active one running for ever.
     type: RollingUpdate
     rollingUpdate:
-      maxUnavailable: 1
+      maxUnavailable: 2
       maxSurge: 0
     {{- else }}
     # One writer per volume.

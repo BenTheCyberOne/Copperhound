@@ -372,7 +372,7 @@ pub async fn collect(st: &AppState, t: &Target) -> anyhow::Result<(u64, String)>
         n += dump_nc(&mut ldap, &dse.schema_nc, f, &["lDAPDisplayName", "schemaIDGUID", "objectClass"], &mut out, &Extras::new()).await.unwrap_or(0);
     }
     let _ = ldap.unbind().await;
-    let name = format!("ldap-{}.ldif.gz", if slug(&t.name).is_empty() { t.id.clone() } else { slug(&t.name) });
+    let name = file_name(t);
     let dir = st.uploads_dir();
     let tmp = dir.join(format!(".{name}.part"));
     {
@@ -493,6 +493,12 @@ fn day() -> u32 {
     24
 }
 
+/// The upload this target writes, replaced on each run.
+fn file_name(t: &Target) -> String {
+    let s = slug(&t.name);
+    format!("ldap-{}.ldif.gz", if s.is_empty() { &t.id } else { &s })
+}
+
 fn validate(t: &Target) -> Result<(), ApiError> {
     if t.name.trim().is_empty() || t.name.len() > 64 {
         return Err(ApiError::bad("name must be 1-64 characters"));
@@ -544,6 +550,8 @@ pub async fn upsert(State(st): St, Extension(who): Extension<Principal>, Json(r)
             ..base.clone()
         };
         validate(&t)?;
+        let others: Vec<String> = s.targets.iter().filter(|o| o.id != t.id).map(file_name).collect();
+        crate::collectors::claim_file(&st, existing.map(|_| file_name(&base)), &file_name(&t), &others)?;
         match existing {
             Some(i) => s.targets[i] = t.clone(),
             None => s.targets.push(t.clone()),

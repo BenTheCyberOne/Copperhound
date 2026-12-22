@@ -35,6 +35,16 @@ fn kind_predicates_on_custom_kinds() {
     ] {
         common::check(&g, q);
     }
+    // Per-kind tables name custom kinds instead of counting them as a built-in one.
+    let all: Vec<u32> = (0..g.node_count() as u32).collect();
+    let rep = ch_engine::tier0_analysis(&g, &ch_engine::EdgeFilter::traversable(&g), 5);
+    let mut rows: Vec<(&str, u64)> = rep.exposure.iter().map(|k| (k.kind.as_str(), k.total)).collect();
+    rows.sort_unstable();
+    let count_kind = |k: &str| all.iter().filter(|&&n| g.kind_name(n) == k).count() as u64;
+    for k in ["GHRepo", "OTDevice", "PLC"] {
+        assert!(rows.contains(&(k, count_kind(k))), "{k}: {rows:?}");
+    }
+    assert!(!rows.iter().any(|r| r.0.starts_with("AZ")), "{rows:?}");
     let _ = fs::remove_dir_all(&d);
 }
 

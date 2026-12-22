@@ -1832,6 +1832,8 @@ pub(crate) struct ProjPlan {
     skip: usize,
     limit: Option<usize>,
     filter: Option<CExpr>,
+    /// Apply `filter` after SKIP / LIMIT.
+    filter_last: bool,
     is_return: bool,
 }
 
@@ -1929,6 +1931,7 @@ pub(crate) fn plan_projection(g: &Graph, p: &Projection, scope: &mut Vec<String>
         skip: p.skip.unwrap_or(0),
         limit: if is_return { limit_override.or(p.limit) } else { p.limit },
         filter,
+        filter_last: p.filter_last,
         is_return,
     })
 }
@@ -2021,7 +2024,7 @@ impl<'p> ProjStage<'p> {
 
     /// Bounded top-k size for ORDER BY … LIMIT (+1 to detect truncation).
     fn keep(&self) -> Option<usize> {
-        self.p.limit.map(|l| self.p.skip + l + 1)
+        self.p.limit.map(|l| self.p.skip.saturating_add(l).saturating_add(1))
     }
 
     fn sort_keys(&self, cx: &Ctx, out: &[Val], input: &[Val], aggs: &[Val]) -> Vec<Val> {
@@ -2072,13 +2075,12 @@ impl<'p> ProjStage<'p> {
         if self.sorting() {
             let keys = self.sort_keys(cx, &out, input, aggs);
             self.buf.push((keys, out));
-            let lim = match self.keep() {
-                Some(k) => (2 * k).max(4096),
-                None => MAX_BUFFER_ROWS,
-            };
-            if self.buf.len() >= lim {
-                if self.keep().is_none() {
-                    return Err(QueryError::new(format!("ORDER BY over more than {MAX_BUFFER_ROWS} rows; add LIMIT")));
+            // Kept rows at most fill half the buffer, or sorting it again
+            // would free too little.
+            let lim = self.keep().map_or(usize::MAX, |k| k.saturating_mul(2).max(4096));
+            if self.buf.len() >= lim.min(MAX_BUFFER_ROWS) {
+                if lim > MAX_BUFFER_ROWS {
+                    return Err(QueryError::new(format!("ORDER BY over more than {MAX_BUFFER_ROWS} rows; add a smaller LIMIT")));
                 }
                 self.compact();
             }
@@ -2103,6 +2105,9 @@ impl<'p> ProjStage<'p> {
                 break;
             }
             self.sent += 1;
+            if self.p.filter_last && !self.passes(cx, &r) {
+                continue;
+            }
             fwd.push(r);
         }
         let more = self.next.push(cx, fwd)?;
@@ -2151,7 +2156,7 @@ impl Stage for ProjStage<'_> {
                 return Ok(false);
             }
             let out = self.eval_items(cx, &r);
-            if !self.passes(cx, &out) {
+            if !self.p.filter_last && !self.passes(cx, &out) {
                 continue;
             }
             if !self.accept(cx, out, &r, &[])? {
@@ -2190,7 +2195,7 @@ impl Stage for ProjStage<'_> {
                         .map(|(e, k)| if *k { keys.next().unwrap_or_default() } else { e.eval(&mut env) })
                         .collect()
                 };
-                if !self.passes(cx, &out) {
+                if !self.p.filter_last && !self.passes(cx, &out) {
                     continue;
                 }
                 if !self.accept(cx, out, &rep, &aggv)? {
@@ -2214,7 +2219,7 @@ impl Stage for ProjStage<'_> {
         if self.p.aggregate || self.sorting() || self.p.distinct || self.p.filter.is_some() {
             return None;
         }
-        self.p.limit.map(|l| (self.p.skip + l + 1).saturating_sub(self.seen))
+        self.keep().map(|k| k.saturating_sub(self.seen))
     }
 }
 

@@ -897,14 +897,14 @@ fn ingest(inputs: &[PathBuf], out: &Path, opts: &ch_ingest::IngestOptions) -> Re
 
 fn stats(graph: &Path) -> Result<()> {
     let g = open(graph)?;
-    let mut kinds = [0u64; NodeKind::COUNT];
+    let mut kinds = [0u64; 256];
     for &k in g.kinds() {
-        kinds[(k as usize).min(NodeKind::COUNT - 1)] += 1;
+        kinds[k as usize] += 1;
     }
     println!("nodes {}", num(g.node_count() as u64));
-    for (i, k) in NodeKind::ALL.iter().enumerate() {
-        if kinds[i] > 0 {
-            println!("  {:<16} {:>14}", k.as_str(), num(kinds[i]));
+    for k in 0..=u8::MAX {
+        if kinds[k as usize] > 0 {
+            println!("  {:<16} {:>14}", g.raw_kind_name(k), num(kinds[k as usize]));
         }
     }
     let mut ek = vec![0u64; g.edge_kind_count()];

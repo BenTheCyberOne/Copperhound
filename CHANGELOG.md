@@ -6,6 +6,36 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- CHQL: in `WITH … ORDER BY … LIMIT n WHERE cond` the condition filters the rows `LIMIT` leaves, as in Cypher.
+  It was applied first, so "the enabled ones among the 10 oldest" gave the 10 oldest enabled ones.
+- Remediation plans list only the edges that need removing. A step also listed edges into objects that reach
+  the target only through the step's own object, and skipped the object when one of those could not be removed.
+- A zone selector may run for 60 seconds. It ran without a limit, holding up every zone list, report and plan.
+  Zones say why their selector failed (`error`).
+- Two LDAP or Entra collection targets can no longer have names that write the same file ("Corp DC" and
+  "corp-dc"), and renaming a target renames its file; the old one used to stay and be ingested for ever.
+- Helm: with `ha.enabled`, an upgrade replaces both pods together. The rollout never finished before, because
+  a standby is never Ready.
+
+### Fixed
+
+- DCSync and SyncLAPSPassword were missed when the two rights came together inside a membership cycle (two
+  groups that are members of each other, each holding one right).
+- AzureHound: Key Vault access policies grant `AZGetKeys`, `AZGetSecrets` and `AZGetCertificates` whatever the
+  case of the permission names, and for `all`.
+- Exposure and reach tables, and `copperhound stats`, list custom OpenGraph kinds under their own names. They
+  were counted as `AZOAuth2PermissionGrant`.
+- CHQL: `ORDER BY` with a very large `LIMIT` no longer buffers more than 5 million rows.
+- BloodHound-compatible uploads get file names of their own: names started again after a server restart and
+  overwrote earlier uploads, and two files sent to one job at the same time could overwrite each other.
+- Web UI: large fix lists are saved (up to 8 MiB, was 1 MiB). When saving fails the page says so, and the
+  browser's list is no longer replaced by the server's older one at the next sign-in.
+- Web UI: "Re-layout" no longer stays on "Laying out…" when a node is moved while the layout runs.
+- Web UI: when a changed filter or environment cannot be loaded, the error is shown instead of the previous
+  results, and a failed refresh says so.
+
 ## [1.0.2] - 2026-12-21
 
 ### Security

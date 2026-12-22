@@ -14,7 +14,9 @@ export interface AnalysisState<T> {
 
 /**
  * Loads `fetcher()` and, while the server answers 202 computing, retries every 2 s
- * and exposes the progress. Re-runs whenever `key` changes.
+ * and exposes the progress. Re-runs whenever `key` changes. The previous key's data
+ * stays while the new request is on its way (paging does not flicker) and goes
+ * when that fails or is still being computed: it would pass for the answer.
  */
 export function useAnalysis<T>(fetcher: () => Promise<T>, key: string, enabled = true): AnalysisState<T> {
   const [data, setData] = useState<T | null>(null);
@@ -24,6 +26,8 @@ export function useAnalysis<T>(fetcher: () => Promise<T>, key: string, enabled =
   const [nonce, setNonce] = useState(0);
   const fetchRef = useRef(fetcher);
   fetchRef.current = fetcher;
+  /** The key `data` was loaded for. */
+  const dataKey = useRef<string | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
@@ -35,6 +39,7 @@ export function useAnalysis<T>(fetcher: () => Promise<T>, key: string, enabled =
         .current()
         .then((d) => {
           if (!live) return;
+          dataKey.current = key;
           setData(d);
           setError(null);
           setProgress(null);
@@ -42,7 +47,9 @@ export function useAnalysis<T>(fetcher: () => Promise<T>, key: string, enabled =
         })
         .catch((e: unknown) => {
           if (!live) return;
+          if (dataKey.current !== key) setData(null);
           if (e instanceof ComputingError) {
+            setError(null);
             setProgress(e.progress);
             timer = window.setTimeout(attempt, RETRY_MS);
             return;

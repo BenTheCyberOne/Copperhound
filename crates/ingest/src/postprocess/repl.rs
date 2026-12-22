@@ -113,6 +113,73 @@ pub fn dcsync_without(g: &Graph, s: u32, d: u32, skip: (u32, u32, u16)) -> bool 
     complete(eff.get(&s).copied().unwrap_or(0) | universal, DCSYNC_PAIR)
 }
 
+/// Groups of `w` (principals whose rights complete a pair) in a membership
+/// cycle that nothing in `found` covers: the pair completes inside the cycle,
+/// so every member has a completing parent (another member) and none of them
+/// is a first one. Returns the members of each topmost such cycle.
+fn uncovered_cycles(g: &Graph, w: &AHashSet<u32>, found: &[u32]) -> Vec<u32> {
+    let members = |x: u32| {
+        let (ms, ks) = g.in_edges(x);
+        ms.iter().zip(ks).filter(|(m, k)| **k == ek::MEMBER_OF && w.contains(m)).map(|(&m, _)| m)
+    };
+    let parents = |x: u32| {
+        let (ps, ks) = g.out_edges(x);
+        ps.iter().zip(ks).filter(|(p, k)| **k == ek::MEMBER_OF && w.contains(p)).map(|(&p, _)| p)
+    };
+    let mut covered: AHashSet<u32> = found.iter().copied().collect();
+    let cover = |covered: &mut AHashSet<u32>, mut stack: Vec<u32>| {
+        while let Some(x) = stack.pop() {
+            stack.extend(members(x).filter(|&m| covered.insert(m)));
+        }
+    };
+    cover(&mut covered, found.to_vec());
+    let mut rest: Vec<u32> = w.iter().copied().filter(|x| !covered.contains(x)).collect();
+    if rest.is_empty() {
+        return rest;
+    }
+    // Depth-first from groups to members: of the principals left, the one
+    // finished last always sits in a topmost cycle (as in Kosaraju's SCCs).
+    rest.sort_unstable();
+    let mut finished = Vec::with_capacity(rest.len());
+    let mut seen: AHashSet<u32> = AHashSet::new();
+    for &r in &rest {
+        if !seen.insert(r) {
+            continue;
+        }
+        let mut stack = vec![(r, members(r).collect::<Vec<u32>>())];
+        while let Some((x, todo)) = stack.last_mut() {
+            match todo.pop() {
+                Some(m) => {
+                    if seen.insert(m) {
+                        stack.push((m, members(m).collect()));
+                    }
+                }
+                None => {
+                    finished.push(*x);
+                    stack.pop();
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for &r in finished.iter().rev() {
+        if covered.contains(&r) {
+            continue;
+        }
+        // Nothing above the cycle is left, so everything above `r` is in it.
+        let mut cycle: AHashSet<u32> = AHashSet::from_iter([r]);
+        let mut stack = vec![r];
+        while let Some(x) = stack.pop() {
+            stack.extend(parents(x).filter(|&p| cycle.insert(p)));
+        }
+        let cycle: Vec<u32> = cycle.into_iter().collect();
+        covered.extend(&cycle);
+        cover(&mut covered, cycle.clone());
+        out.extend(cycle);
+    }
+    out
+}
+
 /// Syncers of one domain: `(DCSync sources, SyncLAPSPassword sources)`.
 fn syncers(g: &Graph, d: u32) -> (Vec<u32>, Vec<u32>) {
     let (own, eff, universal) = rights(g, d, None);
@@ -122,6 +189,7 @@ fn syncers(g: &Graph, d: u32) -> (Vec<u32>, Vec<u32>) {
 
     let mut dcsync = Vec::new();
     let mut laps = Vec::new();
+    let (mut all_dc, mut all_laps) = (AHashSet::new(), AHashSet::new());
     for (&x, &b) in &eff {
         let b = b | universal;
         let o = own.get(&x).copied().unwrap_or(0);
@@ -130,6 +198,7 @@ fn syncers(g: &Graph, d: u32) -> (Vec<u32>, Vec<u32>) {
         if !wants_dc && !wants_laps {
             continue;
         }
+        if wants_dc { &mut all_dc } else { &mut all_laps }.insert(x);
         // Does a direct parent group already complete the pair?
         let (mut parent_dc, mut parent_laps) = (false, false);
         let (ps, ks) = g.out_edges(x);
@@ -147,6 +216,13 @@ fn syncers(g: &Graph, d: u32) -> (Vec<u32>, Vec<u32>) {
         if wants_laps && first(LAPS_PAIR, parent_laps) {
             laps.push(x);
         }
+    }
+    // When everyone completes the pair, the holders above cover it already.
+    if !complete(universal, DCSYNC_PAIR) {
+        dcsync.extend(uncovered_cycles(g, &all_dc, &dcsync));
+    }
+    if !complete(universal, LAPS_PAIR) {
+        laps.extend(uncovered_cycles(g, &all_laps, &laps));
     }
     (dcsync, laps)
 }
@@ -317,6 +393,32 @@ mod tests {
             ],
         );
         assert_eq!(pairs(&pass(&g), "DCSync"), vec![(3, 0)]);
+    }
+
+    #[test]
+    fn pair_completed_inside_a_cycle() {
+        // 1 (GetChanges) and 2 (GetChangesAll) are members of each other, 3 a
+        // user in 1. 4 and 5 are a second cycle under 1: covered by it.
+        // 6 and 7 are a cycle under 8, which holds both rights itself.
+        let g = graph(
+            &[("1", G, ""), ("2", G, ""), ("3", U, ""), ("4", G, ""), ("5", G, ""), ("6", G, ""), ("7", G, ""), ("8", G, "")],
+            &[
+                (1, 0, "GetChanges"),
+                (2, 0, "GetChangesAll"),
+                (1, 2, "MemberOf"),
+                (2, 1, "MemberOf"),
+                (3, 1, "MemberOf"),
+                (4, 1, "MemberOf"),
+                (4, 5, "MemberOf"),
+                (5, 4, "MemberOf"),
+                (8, 0, "GetChanges"),
+                (8, 0, "GetChangesAll"),
+                (6, 8, "MemberOf"),
+                (6, 7, "MemberOf"),
+                (7, 6, "MemberOf"),
+            ],
+        );
+        assert_eq!(pairs(&pass(&g), "DCSync"), vec![(1, 0), (2, 0), (8, 0)]);
     }
 
     #[test]

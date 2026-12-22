@@ -5,7 +5,7 @@
 // items were added.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, api } from "../api/client";
+import { ApiError, api, errorMessage } from "../api/client";
 import type { Node, SimulateRequest } from "../api/types";
 import { readLocal, writeLocal } from "../hooks/localStore";
 import { useCatalog } from "./CatalogContext";
@@ -63,8 +63,16 @@ function sanitize(input: unknown): FixList {
 
 const edgeKey = (e: FixEdge) => `${e.src.objectid}|${e.kind}|${e.dst.objectid}`;
 
+/** Set while the browser holds a list the server did not take: it wins at the next sign-in. */
+const unsavedKey = (key: string) => `${key}.unsaved`;
+
+/** Only what a list needs of a node: results carry more (properties, reasons). */
+const slim = ({ id, objectid, name, kind, tier0, owned, enabled }: Node): Node => ({ id, objectid, name, kind, tier0, owned, enabled });
+
 interface FixListState {
   list: FixList;
+  /** Why the last save to the server failed; the browser keeps the list. */
+  saveError: string | null;
   size: number;
   addEdges: (edges: FixEdge[]) => number;
   removeEdge: (e: FixEdge) => void;
@@ -91,6 +99,28 @@ export function FixListProvider({ username, children }: { username: string; chil
   const changedEarly = useRef(false);
   /** The next list came from the server: nothing to save. */
   const fromServer = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  /** A change not saved to the server yet. */
+  const unsaved = useRef<FixList | null>(null);
+  const put = useCallback(
+    (l: FixList, keepalive: boolean) =>
+      api.saveFixList(l as unknown as Record<string, unknown>, keepalive).then(
+        () => {
+          // A newer change is still to be saved: its own save clears the mark.
+          if (!unsaved.current) writeLocal(unsavedKey(KEY), false);
+          setSaveError(null);
+        },
+        (e: unknown) => {
+          unsaved.current ??= l;
+          // Only a browser copy that is this list may win later (storage can be full).
+          const local = load(KEY);
+          writeLocal(unsavedKey(KEY), local.edges.length === l.edges.length && local.nodes.length === l.nodes.length);
+          setSaveError(errorMessage(e));
+        },
+      ),
+    [KEY],
+  );
 
   // Load the account's list after sign-in (this provider is mounted per user).
   useEffect(() => {
@@ -109,14 +139,16 @@ export function FixListProvider({ username, children }: { username: string; chil
           }
           const local = load(KEY);
           const localSize = local.edges.length + local.kinds.length + local.nodes.length;
-          if (stored && !changedEarly.current) {
+          const localWins = changedEarly.current || readLocal<boolean>(unsavedKey(KEY), false) === true;
+          if (stored && !localWins) {
             fromServer.current = true;
             const next = sanitize(stored);
             writeLocal(KEY, next);
             setList(next);
-          } else if ((stored === null && localSize > 0) || changedEarly.current) {
-            // First sign-in with a server that stores lists: move the browser's list up.
-            void api.saveFixList(local as unknown as Record<string, unknown>).catch(() => undefined);
+          } else if ((stored === null && localSize > 0) || localWins) {
+            // First sign-in with a server that stores lists, or a list the
+            // server did not take last time: move the browser's list up.
+            void put(local, false);
           }
         },
         (e: unknown) => {
@@ -137,19 +169,14 @@ export function FixListProvider({ username, children }: { username: string; chil
       live = false;
       window.clearTimeout(timer);
     };
-  }, [KEY]);
+  }, [KEY, put]);
 
-  /** A change not saved to the server yet. */
-  const unsaved = useRef<FixList | null>(null);
   const save = useCallback((keepalive: boolean) => {
     const l = unsaved.current;
     if (!l || where.current !== "server") return Promise.resolve();
     unsaved.current = null;
-    return api.saveFixList(l as unknown as Record<string, unknown>, keepalive).then(
-      () => undefined,
-      () => undefined,
-    );
-  }, []);
+    return put(l, keepalive);
+  }, [put]);
 
   // Save every change to the server, debounced.
   useEffect(() => {
@@ -197,7 +224,7 @@ export function FixListProvider({ username, children }: { username: string; chil
         if (have.has(edgeKey(e))) continue;
         have.add(edgeKey(e));
         // Only what the list needs (finding items also carry keys and acceptances).
-        fresh.push({ src: e.src, dst: e.dst, kind: e.kind });
+        fresh.push({ src: slim(e.src), dst: slim(e.dst), kind: e.kind });
       }
       if (fresh.length > 0) {
         update((l) => ({ ...l, edges: [...l.edges, ...fresh], generation: l.generation ?? generation }));
@@ -241,13 +268,14 @@ export function FixListProvider({ username, children }: { username: string; chil
   const value = useMemo<FixListState>(
     () => ({
       list,
+      saveError,
       size: list.edges.length + list.kinds.length + list.nodes.length,
       addEdges,
       removeEdge: (e) => update((l) => ({ ...l, edges: l.edges.filter((x) => edgeKey(x) !== edgeKey(e)) })),
       setKinds: (kinds) => update((l) => ({ ...l, kinds })),
       addNode: (n) =>
         update((l) =>
-          l.nodes.some((x) => x.objectid === n.objectid) ? l : { ...l, nodes: [...l.nodes, n], generation: l.generation ?? generation },
+          l.nodes.some((x) => x.objectid === n.objectid) ? l : { ...l, nodes: [...l.nodes, slim(n)], generation: l.generation ?? generation },
         ),
       removeNode: (n) => update((l) => ({ ...l, nodes: l.nodes.filter((x) => x.objectid !== n.objectid) })),
       setZone: (zone) => update((l) => ({ ...l, zone })),
@@ -255,7 +283,7 @@ export function FixListProvider({ username, children }: { username: string; chil
       replace: (next) => update(() => next),
       prepare,
     }),
-    [list, addEdges, update, generation, prepare],
+    [list, saveError, addEdges, update, generation, prepare],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

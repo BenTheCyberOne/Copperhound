@@ -1269,6 +1269,14 @@ async fn bloodhound_compatible_upload_api() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, _) = call(&app, replay).await;
     assert_eq!(s, StatusCode::OK, "BloodHound signatures cover the hour only; repeats are accepted like BloodHound does");
+    // Two uploads to one job at the same time get a file each.
+    let up = || signed("POST", &format!("/api/v2/file-upload/{job}"), file.clone(), "application/json", &key);
+    let ((s1, a), (s2, b)) = tokio::join!(call(&app, up()), call(&app, up()));
+    assert_eq!((s1, s2), (StatusCode::OK, StatusCode::OK), "{a} {b}");
+    assert_ne!(a["data"]["file"], b["data"]["file"]);
+    for v in [&a, &b] {
+        assert_eq!(std::fs::read(data.join("uploads").join(v["data"]["file"].as_str().unwrap())).unwrap(), file);
+    }
     // Wrong key.
     let (s, _) = call(&app, signed("POST", &format!("/api/v2/file-upload/{job}"), file.clone(), "application/json", "nope")).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -1328,6 +1336,20 @@ async fn ldap_collector_targets() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["password_set"], true);
     assert_eq!(v["name"], "corp dc");
+    // The collected file follows a rename, and no other target may write it.
+    let up = data.join("uploads");
+    std::fs::create_dir_all(&up).unwrap();
+    std::fs::write(up.join("ldap-corp-dc.ldif.gz"), b"collected").unwrap();
+    let other = |name: &str| put(json!({"name": name, "url":"ldaps://dc02.corp.local","bind_dn":"svc@corp.local","password":"x"}));
+    let (s, v) = call(&app, other("Corp-DC")).await;
+    assert!(s == StatusCode::BAD_REQUEST && v["error"].as_str().unwrap().contains("ldap-corp-dc.ldif.gz"), "{s} {v}");
+    let rename = |name: &str| put(json!({"id": id, "name": name, "url":"ldaps://dc01.corp.local","bind_dn":"svc@corp.local","interval_hours":24}));
+    let (s, v) = call(&app, rename("Corp main")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!up.join("ldap-corp-dc.ldif.gz").exists());
+    assert_eq!(std::fs::read(up.join("ldap-corp-main.ldif.gz")).unwrap(), b"collected");
+    let (s, v) = call(&app, rename("corp dc")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
     // Pointing the target elsewhere (or weakening TLS) does not carry the stored password along.
     let (s, v) = call(&app, put(json!({"id": id, "name":"corp dc","url":"ldaps://attacker.example","bind_dn":"svc@corp.local","interval_hours":24}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "password must be entered again for another server: {v}");
@@ -2319,6 +2341,14 @@ async fn persona_fixes_api() {
     assert_eq!(s, StatusCode::OK);
     let (_, v) = call(&app, get("/api/v1/me/fixlist", t)).await;
     assert_eq!(v, list);
+    // A few thousand edges fit (over axum's default 2 MiB body limit); 8 MiB is the end.
+    let pad = |n: usize| json!({"edges": [], "pad": "x".repeat(n)});
+    let (s, v) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), pad(5 << 20))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), pad(8 << 20))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), list.clone())).await;
+    assert_eq!(s, StatusCode::OK);
     let (s, _) = call(&app, json_req("PUT", "/api/v1/me/fixlist", Some(t), json!([1, 2]))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     // A deleted account's list goes with it: a new account of the same name starts empty.

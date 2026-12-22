@@ -35,6 +35,27 @@ fn graph() -> Graph {
     g
 }
 
+/// `WITH … LIMIT n WHERE cond` filters the rows LIMIT leaves; a WHERE before
+/// ORDER BY / LIMIT filters first.
+#[test]
+fn where_after_limit_filters_last() {
+    let g = graph();
+    let names = |q: &str| rows(&g, q).into_iter().map(|r| r[0].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // By name: ALICE, G1, G2, S-1-5-21-1-1000, USERS (group), USERS (container), WS1.
+    assert_eq!(names("MATCH (n) WITH n.name AS x ORDER BY x LIMIT 3 WHERE x STARTS WITH 'G' RETURN x"), ["G1@CORP", "G2@CORP"]);
+    assert_eq!(names("MATCH (n) WITH n.name AS x ORDER BY x SKIP 2 LIMIT 2 WHERE x STARTS WITH 'G' RETURN x"), ["G2@CORP"]);
+    assert!(names("MATCH (n) WITH n.name AS x ORDER BY x LIMIT 1 WHERE x STARTS WITH 'G' RETURN x").is_empty());
+    assert_eq!(names("MATCH (n) WITH n.name AS x WHERE x STARTS WITH 'G' ORDER BY x LIMIT 1 RETURN x"), ["G1@CORP"]);
+    // Aggregated and distinct rows.
+    assert_eq!(
+        rows(&g, "MATCH (n) WITH n.name AS x, count(n) AS c ORDER BY c DESC, x LIMIT 2 WHERE c = 1 RETURN x, c"),
+        [[json!("ALICE@CORP"), json!(1)]]
+    );
+    assert_eq!(names("MATCH (n) WITH DISTINCT n.name AS x ORDER BY x LIMIT 5 WHERE x STARTS WITH 'U' RETURN x"), ["USERS@CORP"]);
+    // A huge LIMIT is no overflow.
+    assert_eq!(rows(&g, "MATCH (n) WITH n ORDER BY n.name SKIP 1 LIMIT 9223372036854775807 RETURN count(*)"), [[json!(6)]]);
+}
+
 fn rows(g: &Graph, q: &str) -> Vec<Vec<Value>> {
     run(g, q, 100).unwrap_or_else(|e| panic!("{q}: {e}")).rows
 }

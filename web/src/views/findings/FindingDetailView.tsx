@@ -144,7 +144,6 @@ export function FindingDetailView({ id }: { id: string }) {
       ) : (
         <StatusView state={state} what="this finding" />
       )}
-      {state.error && state.data && <p className="error">{state.error}</p>}
       {f && (
         <>
           <header className="view-head">

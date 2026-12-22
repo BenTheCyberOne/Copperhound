@@ -1,6 +1,6 @@
 //! Each user's fix list (the what-if list of edges, edge kinds and nodes to
 //! remove), kept on the server so it follows the user across browsers and
-//! sessions. The server stores the web client's JSON as is (up to 1 MiB) in
+//! sessions. The server stores the web client's JSON as is (up to 8 MiB) in
 //! `<data>/fixlists/<hex of the user name>.json`.
 
 use crate::api::{ApiError, St};
@@ -9,7 +9,8 @@ use axum::extract::State;
 use axum::{Extension, Json};
 use serde_json::Value;
 
-const MAX_BYTES: usize = 1 << 20;
+/// Room for a finding's 20,000 edges.
+pub const MAX_BYTES: usize = 8 << 20;
 
 fn path(st: &crate::state::AppState, user: &str) -> std::path::PathBuf {
     let name: String = user.bytes().map(|b| format!("{b:02x}")).collect();
@@ -35,7 +36,7 @@ pub async fn put(State(st): St, Extension(who): Extension<Principal>, Json(v): J
     }
     let bytes = serde_json::to_vec(&v).map_err(|e| ApiError::bad(e.to_string()))?;
     if bytes.len() > MAX_BYTES {
-        return Err(ApiError::bad("the fix list is too large (1 MiB at most)"));
+        return Err(ApiError::bad("the fix list is too large (8 MiB at most)"));
     }
     let p = path(&st, &who.username);
     std::fs::create_dir_all(p.parent().expect("has parent")).map_err(|e| ApiError::from(anyhow::anyhow!(e)))?;

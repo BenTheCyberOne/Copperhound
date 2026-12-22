@@ -84,7 +84,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/me/mfa/disable", post(users::mfa_disable))
         .route("/me/tokens", get(users::list_my_tokens).post(users::create_my_token))
         .route("/me/tokens/{id}", delete(users::delete_my_token))
-        .route("/me/fixlist", get(fixlist::get).put(fixlist::put))
+        .route("/me/fixlist", get(fixlist::get).put(fixlist::put).layer(DefaultBodyLimit::max(fixlist::MAX_BYTES + 4096)))
         .route("/users", get(users::list_users).post(users::create_user))
         .route("/users/{name}", axum::routing::put(users::update_user).delete(users::delete_user))
         .route("/users/{name}/tokens/{id}", delete(users::revoke_user_token))

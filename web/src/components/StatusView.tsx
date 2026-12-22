@@ -5,7 +5,8 @@ import { GetStarted } from "./GetStarted";
 
 /**
  * Shared loading / computing / error presentation for analysis-backed views.
- * Returns null once data is available so callers can render their content.
+ * Returns null once data is available so callers can render their content; when
+ * refreshing that data failed, a line that says so.
  */
 export function StatusView<T>({ state, what }: { state: AnalysisState<T>; what: string }) {
   const { health } = useCatalog();
@@ -39,6 +40,16 @@ export function StatusView<T>({ state, what }: { state: AnalysisState<T>; what: 
       <div className="status-view" role="status">
         <span className="spinner" aria-hidden="true" /> <span className="muted">Loading {what}…</span>
       </div>
+    );
+  }
+  if (state.error) {
+    return (
+      <p className="error" role="alert">
+        Could not refresh {what}: {state.error}{" "}
+        <button type="button" className="small" onClick={state.reload}>
+          Retry
+        </button>
+      </p>
     );
   }
   return null;

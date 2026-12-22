@@ -252,7 +252,7 @@ pub async fn collect_file(t: &Target) -> anyhow::Result<(Value, u64, u64)> {
 
 pub async fn collect(st: &AppState, t: &Target) -> anyhow::Result<(u64, u64, String)> {
     let (body, np, ng) = collect_file(t).await?;
-    let name = format!("entra-{}.json", if slug(&t.name).is_empty() { t.id.clone() } else { slug(&t.name) });
+    let name = file_name(t);
     let dir = st.uploads_dir();
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!(".{name}.part"));
@@ -367,6 +367,12 @@ fn endpoint_ok(u: &str) -> bool {
     }
 }
 
+/// The upload this target writes, replaced on each run.
+fn file_name(t: &Target) -> String {
+    let s = slug(&t.name);
+    format!("entra-{}.json", if s.is_empty() { &t.id } else { &s })
+}
+
 fn validate(t: &Target) -> Result<(), ApiError> {
     if t.name.trim().is_empty() || t.name.len() > 64 {
         return Err(ApiError::bad("name must be 1-64 characters"));
@@ -412,6 +418,8 @@ pub async fn upsert(State(st): St, Extension(who): Extension<Principal>, Json(r)
             if same { base.client_secret.clone() } else { String::new() }
         });
         validate(&t)?;
+        let others: Vec<String> = s.targets.iter().filter(|o| o.id != t.id).map(file_name).collect();
+        crate::collectors::claim_file(&st, existing.map(|_| file_name(&base)), &file_name(&t), &others)?;
         match existing {
             Some(i) => s.targets[i] = t.clone(),
             None => s.targets.push(t.clone()),

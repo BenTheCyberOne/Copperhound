@@ -917,7 +917,8 @@ edited or deleted. A custom zone's members are the node results of its CHQL **se
   same `levers` as the [remediation plan](#remediation-planner), without computing the plan
 - `POST /zones/membership` `{"ids": [1, 2]}` → `{"1": ["tier0", "z-ab12"]}` (max 20000 ids; nodes in no zone omitted)
 
-`Zone = {"id","name","description","selector","color","builtin": bool,"member_count": n,"weight": n,"objects": [objectid]}`. `color` is a CSS
+`Zone = {"id","name","description","selector","color","builtin": bool,"member_count": n,"weight": n,"objects": [objectid],"error": null}`. `error` says why the
+selector failed (it may run for 60 s; a failure is remembered for 5 minutes or until the zone is edited). `color` is a CSS
 hex string (default chosen by server).
 
 Zones are also targets for [`/path`](#shortest-paths) (`to_zone`), [`/simulate`](#what-if-simulation) and the
@@ -1415,7 +1416,7 @@ Clients that speak Streamable HTTP can use `https://copperhound.example.com/api/
   [`bhesignature`](#8-bloodhound-compatible-api-apiv2) signing)
 - `DELETE /me/tokens/{id}` → `{"deleted": "<id>"}`
 - `GET /me/fixlist` → the caller's fix list (the web client's what-if list of edges, edge kinds and nodes), or
-  `null`; `PUT /me/fixlist` with a JSON object (≤ 1 MiB) replaces it → `{"saved": true}`. Stored per user in
+  `null`; `PUT /me/fixlist` with a JSON object (≤ 8 MiB) replaces it → `{"saved": true}`. Stored per user in
   `<data>/fixlists/`; not audited.
 
 `Token = {"id","name","prefix","created_at","expires_at","last_used"}`. For using tokens see

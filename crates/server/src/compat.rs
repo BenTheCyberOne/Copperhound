@@ -44,6 +44,16 @@ fn jobs() -> &'static Mutex<(u64, Vec<UploadJob>)> {
     J.get_or_init(|| Mutex::new((0, Vec::new())))
 }
 
+/// A name no other upload has: job ids restart with the server, and a job's
+/// files can arrive at the same time.
+fn file_name(job: u64, ext: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static START: OnceLock<u128> = OnceLock::new();
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let start = START.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
+    format!("bh-upload-{start}-{job}-{:03}.{ext}", SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
 fn job_json(j: &UploadJob) -> Value {
     json!({
         "id": j.id, "user_email_address": j.user, "status": if j.ended.is_some() { 2 } else { 0 },
@@ -142,8 +152,7 @@ pub async fn upload_file(State(st): St, Extension(who): Extension<Principal>, Pa
     } else {
         return Err(ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "send application/json or application/zip"));
     };
-    let n = jobs().lock().1.iter().find(|x| x.id == id).map_or(0, |x| x.files.len());
-    let name = format!("bh-upload-{id}-{:03}.{ext}", n + 1);
+    let name = file_name(id, ext);
     let dir = st.uploads_dir();
     let tmp = dir.join(format!(".{name}.part"));
     let mut f = tokio::fs::File::create(&tmp).await.map_err(|e| ApiError::from(anyhow::anyhow!(e)))?;

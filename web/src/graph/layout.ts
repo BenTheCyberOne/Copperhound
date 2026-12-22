@@ -7,7 +7,7 @@ import type { NodeId } from "../api/types";
 import type { Fa2Settings, LayoutMode } from "../settings/settings";
 import { nodeKey, type CanvasGraph } from "./store";
 
-let running: { layout: FA2Layout; timer: number } | null = null;
+let running: { layout: FA2Layout; timer: number; onDone: (finished: boolean) => void } | null = null;
 
 /** Width / height of the canvas (set by the canvas), so layered layouts can match its shape. */
 let viewAspect = 1.6;
@@ -18,11 +18,14 @@ export function setViewAspect(aspect: number): void {
 /** Room (graph units) a label needs to the right of the last layer. */
 const LABEL_ROOM = 200;
 
-export function stopForceLayout(): void {
+/** Ends a running worker layout; its `onDone` hears whether it ran to its end. */
+export function stopForceLayout(finished = false): void {
   if (!running) return;
-  window.clearTimeout(running.timer);
-  running.layout.kill();
+  const { layout, timer, onDone } = running;
   running = null;
+  window.clearTimeout(timer);
+  layout.kill();
+  onDone(finished);
 }
 
 /** Up to this many nodes ForceAtlas2 runs synchronously for a fixed number of iterations. */
@@ -34,9 +37,9 @@ const SYNC_MAX_NODES = 1000;
  * positions are seeded by node id). Big graphs run in a worker for a time
  * budget from settings, scaled up with the graph.
  */
-function runForceLayout(graph: CanvasGraph, fa2: Fa2Settings, onDone: () => void): void {
+function runForceLayout(graph: CanvasGraph, fa2: Fa2Settings, onDone: (finished: boolean) => void): void {
   if (graph.order < 2) {
-    onDone();
+    onDone(true);
     return;
   }
   const settings = {
@@ -53,17 +56,14 @@ function runForceLayout(graph: CanvasGraph, fa2: Fa2Settings, onDone: () => void
     const wanted = Math.round(fa2.durationMs / 10);
     const iterations = Math.max(50, Math.min(wanted, Math.floor(400_000 / graph.order)));
     forceAtlas2.assign(graph, { iterations, settings });
-    onDone();
+    onDone(true);
     return;
   }
   const layout = new FA2Layout(graph, { settings });
   layout.start();
   const ms = Math.min(30000, fa2.durationMs + graph.order * 2);
-  const timer = window.setTimeout(() => {
-    stopForceLayout();
-    onDone();
-  }, ms);
-  running = { layout, timer };
+  const timer = window.setTimeout(() => stopForceLayout(true), ms);
+  running = { layout, timer, onDone };
 }
 
 export interface LayoutRequest {
@@ -74,7 +74,8 @@ export interface LayoutRequest {
   paths?: NodeId[][];
   /** Layered only: place the block below the rest of the drawing. */
   besideExisting?: boolean;
-  onDone: () => void;
+  /** Called once; `finished` is false when the layout was stopped early (a node was grabbed, another result came in). */
+  onDone: (finished: boolean) => void;
 }
 
 /** Applies a layout. Synchronous layouts call onDone immediately. */
@@ -97,7 +98,7 @@ export function runLayout(graph: CanvasGraph, req: LayoutRequest): void {
       gridLayout(graph);
       break;
   }
-  req.onDone();
+  req.onDone(true);
 }
 
 /** Nodes sorted by kind then name, so circular/grid layouts group kinds together. */

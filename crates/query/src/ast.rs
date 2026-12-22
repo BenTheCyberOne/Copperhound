@@ -279,6 +279,8 @@ pub struct Projection {
     pub limit: Option<usize>,
     /// `WITH … WHERE`.
     pub filter: Option<Expr>,
+    /// The `WHERE` follows SKIP / LIMIT: it filters the rows they leave.
+    pub filter_last: bool,
 }
 
 #[derive(Debug, Clone)]

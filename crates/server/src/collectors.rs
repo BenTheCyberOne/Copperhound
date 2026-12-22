@@ -116,6 +116,28 @@ fn default_interval() -> u32 {
     24
 }
 
+/// Called when a collection target is saved: `new` is the upload it writes,
+/// `old` the one it wrote before, `others` those of the other targets.
+/// Refuses a name another target already uses (each run would overwrite the
+/// other's data), and moves the file along when the target is renamed, so
+/// the old copy is not ingested for ever.
+pub(crate) fn claim_file(st: &crate::state::AppState, old: Option<String>, new: &str, others: &[String]) -> Result<(), ApiError> {
+    if old.as_deref() == Some(new) {
+        return Ok(());
+    }
+    if others.iter().any(|o| o == new) {
+        return Err(ApiError::bad(format!("another target already writes {new}; choose a name that differs in letters or digits")));
+    }
+    if let Some(old) = old.filter(|o| !others.contains(o)) {
+        let dir = st.uploads_dir();
+        match std::fs::rename(dir.join(&old), dir.join(new)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!("renaming {old} to {new}: {e}"),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn slug(s: &str) -> String {
     let s: String = s.trim().to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-").chars().take(40).collect()

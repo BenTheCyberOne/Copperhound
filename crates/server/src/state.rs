@@ -206,8 +206,9 @@ pub struct AppState {
     pub graph_write: Mutex<()>,
 }
 
-/// Zone members keyed by (graph generation, zone id).
-pub type ZoneCache = AHashMap<(u64, String), Arc<Vec<u32>>>;
+/// Zone members keyed by (graph generation, zone id), or why and when the
+/// zone's selector failed (tried again after a while).
+pub type ZoneCache = AHashMap<(u64, String), Result<Arc<Vec<u32>>, (String, std::time::Instant)>>;
 
 pub enum Analysis {
     Idle,

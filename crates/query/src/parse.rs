@@ -463,6 +463,7 @@ impl<'s> Parser<'s> {
                 let mut p = self.projection()?;
                 if self.eat_kw("WHERE") {
                     p.filter = Some(self.expr()?);
+                    p.filter_last = p.skip.is_some() || p.limit.is_some();
                     // Cypher puts WHERE before ORDER BY/SKIP/LIMIT is not valid,
                     // but accept a trailing ORDER BY/SKIP/LIMIT after WHERE too.
                     if p.order.is_empty() && p.skip.is_none() && p.limit.is_none() {

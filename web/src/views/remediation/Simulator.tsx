@@ -189,6 +189,11 @@ export function Simulator() {
           </button>
         </div>
       </div>
+      {fix.saveError && (
+        <p className="error" role="alert">
+          The fix list could not be saved on the server ({fix.saveError}). This browser keeps it; the next change tries again.
+        </p>
+      )}
       {cleared && (
         <p className="notice row gap" role="status">
           <span>Fix list cleared.</span>

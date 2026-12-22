@@ -156,8 +156,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       runLayout(store.graph, {
         mode: settings.layout,
         fa2: settings.fa2,
-        onDone: () => {
-          store.requestFit();
+        onDone: (finished) => {
+          if (finished) store.requestFit();
           onDone?.();
         },
       });
@@ -186,7 +186,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           nodeIds: result.nodes.map((n) => n.id),
           paths: result.paths ?? [],
           besideExisting: !replace,
-          onDone: () => store.requestFit(),
+          onDone: (finished) => finished && store.requestFit(),
         });
       } else if (outcome.added.length > 0 && settings.autoLayout) {
         const layered = settings.layout.startsWith("hierarchical");
@@ -196,7 +196,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           fa2: settings.fa2,
           nodeIds: layered ? result.nodes.map((n) => n.id) : undefined,
           besideExisting: layered && !replace,
-          onDone: () => store.requestFit(),
+          onDone: (finished) => finished && store.requestFit(),
         });
       } else if (outcome.added.length > 0 || replace) {
         // No layout ran: still frame what was added (e.g. one searched object).

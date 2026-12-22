@@ -507,7 +507,7 @@ pub fn extract(rec: Record, em: &mut Emitter) {
                     .get("permissions")
                     .and_then(|p| p.get(cat))
                     .and_then(Value::as_array)
-                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("Get")));
+                    .is_some_and(|a| a.iter().filter_map(Value::as_str).any(|x| x.eq_ignore_ascii_case("get") || x.eq_ignore_ascii_case("all")));
                 if has_get {
                     em.edge(obj, kv, k(edge));
                 }

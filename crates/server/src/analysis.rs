@@ -458,45 +458,71 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
 
 const PALETTE: &[&str] = &["#e5484d", "#f76b15", "#ffc53d", "#30a46c", "#12a594", "#0090ff", "#6e56cf", "#d6409f"];
 
+/// Time a zone's selector may run: it holds the graph, and every zone list,
+/// report and plan waits for it.
+const ZONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// A selector that failed is not tried again for this long.
+const ZONE_RETRY: std::time::Duration = std::time::Duration::from_secs(300);
+
 pub(crate) fn zone_members(st: &AppState, l: &crate::state::Loaded, zone: &str) -> Result<Arc<Vec<u32>>, ApiError> {
     let (g, generation) = (&l.graph, l.cache_key());
     if zone == TIER0_ZONE {
         return Ok(Arc::new(g.nodes_with_flag(flags::TIER0)));
     }
-    if let Some(m) = st.zone_cache.lock().get(&(generation, zone.to_string())) {
-        return Ok(m.clone());
+    let failed = |e: &str| ApiError::new(StatusCode::BAD_REQUEST, e.to_string());
+    match st.zone_cache.lock().get(&(generation, zone.to_string())) {
+        Some(Ok(m)) => return Ok(m.clone()),
+        Some(Err((e, at))) if at.elapsed() < ZONE_RETRY => return Err(failed(e)),
+        _ => {}
     }
     // Objects revoked in zone review stay out of the zone.
     let revoked = crate::zonereview::revoked(st, zone);
-    let mut nodes = zone_selector_matches(st, g, zone)?;
-    if !revoked.is_empty() {
-        nodes.retain(|&n| !revoked.contains(&g.oid(n).to_ascii_uppercase()));
+    let (def, res) = zone_selector_run(st, g, zone)?;
+    let res = res.map(|mut nodes| {
+        if !revoked.is_empty() {
+            nodes.retain(|&n| !revoked.contains(&g.oid(n).to_ascii_uppercase()));
+        }
+        Arc::new(nodes)
+    });
+    // Edited while the selector ran: this result is not the zone's any more.
+    let current = st.zones.lock().iter().any(|z| z.id == zone && z.selector == def.selector && z.objects == def.objects);
+    if !current {
+        return res.map_err(|e| failed(&e));
     }
-    let m = Arc::new(nodes);
     let mut cache = st.zone_cache.lock();
     cache.retain(|(key, _), _| crate::state::key_generation(*key) == crate::state::key_generation(generation));
     if cache.len() > 512 {
         cache.clear();
     }
-    cache.insert((generation, zone.to_string()), m.clone());
-    Ok(m)
+    cache.insert((generation, zone.to_string()), res.clone().map_err(|e| (e, Instant::now())));
+    res.map_err(|e| failed(&e))
 }
 
 /// Everything a custom zone's selector matches plus the objects added by
 /// hand that are in the graph, sorted, before zone review.
 pub(crate) fn zone_selector_matches(st: &AppState, g: &Graph, zone: &str) -> Result<Vec<u32>, ApiError> {
+    zone_selector_run(st, g, zone)?.1.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+}
+
+/// The zone as it was read, and what its selector matched or why it failed.
+#[allow(clippy::type_complexity)]
+fn zone_selector_run(st: &AppState, g: &Graph, zone: &str) -> Result<(ZoneDef, Result<Vec<u32>, String>), ApiError> {
     let def = st.zones.lock().iter().find(|z| z.id == zone).cloned().ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("no zone '{zone}'")))?;
-    let mut nodes = if def.selector.trim().is_empty() {
-        Vec::new()
-    } else {
-        ch_query::run_capped(g, &def.selector, usize::MAX, 50_000_000, &ch_query::Cancel::never())
-            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("zone selector: {e}")))?
-            .nodes
+    let mut nodes = match run_selector(g, &def.selector, ZONE_TIMEOUT) {
+        Ok(n) => n,
+        Err(e) => return Ok((def, Err(e))),
     };
     nodes.extend(def.objects.iter().filter_map(|o| node_by_oid(g, o)));
     nodes.sort_unstable();
     nodes.dedup();
-    Ok(nodes)
+    Ok((def, Ok(nodes)))
+}
+
+fn run_selector(g: &Graph, selector: &str, timeout: std::time::Duration) -> Result<Vec<u32>, String> {
+    if selector.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    ch_query::run_capped(g, selector, usize::MAX, 50_000_000, &ch_query::Cancel::new(Some(timeout))).map(|r| r.nodes).map_err(|e| format!("zone selector: {e}"))
 }
 
 /// The node with exactly this object id (case-insensitive), not a name match.
@@ -569,7 +595,9 @@ fn zone_json(st: &AppState, z: Option<&ZoneDef>) -> Value {
 /// view, objects added by hand that are not part of it are left out.
 fn zone_json_in(st: &AppState, l: Option<&crate::state::Loaded>, z: Option<&ZoneDef>) -> Value {
     let id = z.map(|z| z.id.as_str()).unwrap_or(TIER0_ZONE);
-    let count = l.and_then(|l| zone_members(st, l, id).ok().map(|m| m.len()));
+    let members = l.map(|l| zone_members(st, l, id));
+    let error = members.as_ref().and_then(|m| m.as_ref().err()).map(|e| e.message().to_string());
+    let count = members.and_then(|m| m.ok()).map(|m| m.len());
     let visible = |o: &String| l.is_none_or(|l| l.scope == 0 || node_by_oid(&l.graph, o).is_some());
     let objects: Vec<&String> = z.map(|z| z.objects.iter().filter(|o| visible(o)).collect()).unwrap_or_default();
     let weight = zone_weight(st, id);
@@ -578,7 +606,7 @@ fn zone_json_in(st: &AppState, l: Option<&crate::state::Loaded>, z: Option<&Zone
                        "selector": "MATCH (t {tier0:true}) RETURN t", "color": "#e5484d", "builtin": true, "member_count": count.unwrap_or(0),
                        "weight": weight, "objects": []}),
         Some(z) => json!({"id": z.id, "name": z.name, "description": z.description, "selector": z.selector, "color": z.color,
-                          "builtin": false, "member_count": count.unwrap_or(0), "weight": weight, "objects": objects}),
+                          "builtin": false, "member_count": count.unwrap_or(0), "weight": weight, "objects": objects, "error": error}),
     }
 }
 
@@ -1495,4 +1523,42 @@ pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q
         }
     }
     (StatusCode::OK, headers, text).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zone_selectors_are_bounded_and_failures_remembered() {
+        let data = std::env::temp_dir().join(format!("ch-zone-timeout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let up = data.join("in");
+        std::fs::create_dir_all(&up).unwrap();
+        ch_synth::generate(&ch_synth::SynthConfig { users: 300, computers: 60, groups: 50, seed: 3 }, &up).unwrap();
+        let g = ch_ingest::build_graph(std::slice::from_ref(&up), &ch_ingest::IngestOptions::default()).unwrap().graph;
+
+        let slow = "MATCH (a), (b), (c) WHERE a.name = b.name + c.name RETURN a";
+        let t = Instant::now();
+        let e = run_selector(&g, slow, std::time::Duration::from_millis(50)).unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+        assert!(!run_selector(&g, "MATCH (u:User) RETURN u", ZONE_TIMEOUT).unwrap().is_empty());
+        assert!(run_selector(&g, " ", ZONE_TIMEOUT).unwrap().is_empty());
+
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        let zone = |selector: &str| ZoneDef { id: "z-1".into(), name: "Z".into(), description: String::new(), selector: selector.into(), color: String::new(), objects: vec![] };
+        st.zones.lock().push(zone("MATCH (u:User RETURN u"));
+        let l = crate::state::Loaded::new(g, data.join("g-1"), 1);
+        assert!(zone_members(&st, &l, "z-1").is_err());
+        assert!(matches!(st.zone_cache.lock().values().next(), Some(Err(_))), "failure cached");
+        // Shown in the zone list; still served from the cache although the
+        // selector would work now, until an edit clears it.
+        assert!(zone_json_in(&st, Some(&l), Some(&zone("")))["error"].as_str().unwrap().contains("zone selector"));
+        st.zones.lock()[0] = zone("MATCH (u:User) RETURN u");
+        assert!(zone_members(&st, &l, "z-1").is_err());
+        st.zone_cache.lock().clear();
+        assert!(zone_members(&st, &l, "z-1").is_ok_and(|m| !m.is_empty()));
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

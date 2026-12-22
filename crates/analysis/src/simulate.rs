@@ -471,6 +471,25 @@ impl Planner {
         l != UNDEF && self.pre[l as usize] != UNDEF
     }
 
+    /// Whether every path from `v` into the zone goes through `d`, or `v` is
+    /// `d`, in the last [`Self::dominate`] run (both reachable).
+    fn dominated_by(&self, v: u32, d: u32) -> bool {
+        if v == d {
+            return true;
+        }
+        let pre = |x: u32| self.pre[self.local[x as usize] as usize];
+        let (mut c, d) = (pre(v), pre(d));
+        // A leaf dominates nothing, and nothing attacks a leaf.
+        if c == LEAF_REACHED || d == LEAF_REACHED {
+            return false;
+        }
+        // Preorder numbers decrease towards the root.
+        while c > d {
+            c = self.idom[c as usize];
+        }
+        c == d
+    }
+
     /// `v` is a zone member (after membership expansion).
     fn is_target(&self, v: u32) -> bool {
         let l = self.local[v as usize];
@@ -805,14 +824,15 @@ pub fn plan_weighted_in(g: &Graph, f: &EdgeFilter, zones: &[WeightedZone<'_>], o
         }
         ranked.sort_unstable_by(order);
         // Severing `d` deletes it from every zone it is not a member of, so its
-        // fix is every onward edge into a node reachable in such a zone.
+        // fix is every onward edge into a node that reaches such a zone without
+        // `d` (an edge into a node that needs `d` itself leads nowhere then).
         let live: Vec<&Planner> = planners.iter().flatten().collect();
         let pick = pick_candidate(opts, ranked.into_iter(), |d| {
             let own: Vec<&&Planner> = live.iter().filter(|p| p.reachable(d) && !p.is_target(d)).collect();
             let (ds, ks) = g.out_edges(d);
             ds.iter()
                 .zip(ks)
-                .filter(|(&v, &k)| f.permits(g, d, v, k) && own.iter().any(|p| p.reachable(v)))
+                .filter(|(&v, &k)| f.permits(g, d, v, k) && own.iter().any(|p| p.reachable(v) && !p.dominated_by(v, d)))
                 .map(|(&v, &k)| (d, v, k))
                 .collect()
         });
@@ -871,7 +891,12 @@ pub fn plan_in(g: &Graph, f: &EdgeFilter, targets: &[u32], opts: &PlanOptions, c
         let candidates = dom.ranked.iter().copied().filter(|&(d, _)| !g.has_flag(d, ch_model::flags::TIER0));
         let pick = pick_candidate(opts, candidates, |d| {
             let (ds, ks) = g.out_edges(d);
-            ds.iter().zip(ks).filter(|(&v, &k)| f.permits(g, d, v, k) && pl.reachable(v)).map(|(&v, &k)| (d, v, k)).collect()
+            // Edges into nodes that only get to the zone through `d` can stay.
+            ds.iter()
+                .zip(ks)
+                .filter(|(&v, &k)| f.permits(g, d, v, k) && pl.reachable(v) && !pl.dominated_by(v, d))
+                .map(|(&v, &k)| (d, v, k))
+                .collect()
         });
         let Some((node, cut, onward, needs_window)) = pick else { break };
         planner.kill(node);
@@ -902,6 +927,18 @@ mod tests {
         /// `(node, principals it alone cuts off)`, best first.
         ranked: Vec<(u32, u64)>,
         reachable: Vec<bool>,
+        idom: Vec<u32>,
+    }
+
+    impl RefDom {
+        /// Every path from `v` to a target goes through `d` (or `v` is `d`).
+        fn dominated_by(&self, mut v: u32, d: u32) -> bool {
+            let root = self.idom.len() as u32 - 1;
+            while v != d && v != root {
+                v = self.idom[v as usize];
+            }
+            v == d
+        }
     }
 
     /// Build the dominator tree of the reverse attack graph (virtual root → targets
@@ -1027,7 +1064,7 @@ mod tests {
             .collect();
         ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let reachable = (0..n).map(|i| po[i] != UNDEF).collect();
-        Some(RefDom { exposed, ranked, reachable })
+        Some(RefDom { exposed, ranked, reachable, idom })
     }
 
     /// Remediation plan: each step severs the single choke object that cuts the
@@ -1060,7 +1097,7 @@ mod tests {
                     let onward: Vec<EdgeKey> = ds
                         .iter()
                         .zip(ks)
-                        .filter(|(&v, &k)| dom.reachable[v as usize] && allow(d, v, k))
+                        .filter(|(&v, &k)| dom.reachable[v as usize] && allow(d, v, k) && !dom.dominated_by(v, d))
                         .map(|(&v, &k)| (d, v, k))
                         .collect();
                     let worst = onward.iter().map(|e| cost(e.0).max(cost(e.1))).max().unwrap_or(0);
@@ -1243,6 +1280,38 @@ mod tests {
         assert!(window > 100, "window steps exercised: {window}");
     }
 
+    /// Edges into nodes that only reach the zone through the choke object are
+    /// left alone, and a kind that cannot be removed only counts among the
+    /// edges a step does list.
+    #[test]
+    fn steps_list_only_edges_that_need_removing() {
+        // 1 user -GenericAll-> 0 (Tier Zero); 1 -AdminTo-> 2 -HasSession-> 1.
+        let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+        let ga = ch_model::ek_of("GenericAll");
+        let g = Graph::build(GraphParts {
+            sessions: Vec::new(),
+            kinds: vec![ch_model::NodeKind::Group as u8, ch_model::NodeKind::User as u8, ch_model::NodeKind::Computer as u8],
+            flags: vec![flags::TIER0, flags::ENABLED, flags::ENABLED],
+            names: vec![None; 3],
+            oids: (0..3).map(|i| format!("S-{i}")).collect(),
+            props: vec![None; 3],
+            edge_chunks: vec![vec![Edge::new(1, 0, ga), Edge::new(1, 2, ek::ADMIN_TO), Edge::new(2, 1, ek::HAS_SESSION)]],
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        })
+        .unwrap()
+        .0;
+        for fixed_kinds in [vec![], vec![ek::ADMIN_TO]] {
+            let opts = PlanOptions { steps: 3, fixed_kinds, ..Default::default() };
+            let p = plan(&g, &[0], &opts, &Cancel::never());
+            assert_eq!(p.steps.len(), 1);
+            assert_eq!((p.steps[0].node, &p.steps[0].edges[..], p.steps[0].exposed_after), (1, &[(1, 0, ga)][..], 0));
+            let w = plan_weighted(&g, &[WeightedZone { weight: 1, targets: &[0] }], &opts, &Cancel::never());
+            assert_eq!(w.steps[0].edges, p.steps[0].edges);
+        }
+    }
+
     /// Big enough for the parallel BFS / CSR paths and multi-chunk builds.
     #[test]
     fn matches_reference_on_larger_graphs() {
@@ -1295,7 +1364,7 @@ mod tests {
                     let onward: Vec<EdgeKey> = ds
                         .iter()
                         .zip(ks)
-                        .filter(|(&v, &k)| allow(d, v, k) && own.iter().any(|&z| doms[z].as_ref().unwrap().reachable[v as usize]))
+                        .filter(|(&v, &k)| allow(d, v, k) && own.iter().any(|&z| doms[z].as_ref().is_some_and(|x| x.reachable[v as usize] && !x.dominated_by(v, d))))
                         .map(|(&v, &k)| (d, v, k))
                         .collect();
                     let worst = onward.iter().map(|e| cost(e.0).max(cost(e.1))).max().unwrap_or(0);

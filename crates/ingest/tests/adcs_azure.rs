@@ -142,7 +142,13 @@ fn azurehound_and_hybrid() {
         {"kind": "AZVM", "data": {"id": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm1", "name": "vm1",
                                   "resourceGroupId": "/subscriptions/s1/resourceGroups/rg1", "tenantId": t, "identity": {"principalId": "sp-1"}}},
         {"kind": "AZVMAdminLogin", "data": {"virtualMachineId": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm1",
-            "adminLogins": [{"adminLogin": {"properties": {"principalId": "u-2", "scope": "/subscriptions/s1/resourceGroups/rg1"}}}]}}
+            "adminLogins": [{"adminLogin": {"properties": {"principalId": "u-2", "scope": "/subscriptions/s1/resourceGroups/rg1"}}}]}},
+        {"kind": "AZKeyVault", "data": {"id": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.KeyVault/vaults/kv1", "name": "kv1",
+                                        "resourceGroup": "/subscriptions/s1/resourceGroups/rg1", "tenantId": t}},
+        {"kind": "AZKeyVaultAccessPolicy", "data": {"keyVaultId": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.KeyVault/vaults/kv1", "objectId": "u-2",
+            "permissions": {"keys": ["List", "Get"], "secrets": ["get", "list"], "certificates": ["all"]}}},
+        {"kind": "AZKeyVaultAccessPolicy", "data": {"keyVaultId": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.KeyVault/vaults/kv1", "objectId": "sp-1",
+            "permissions": {"keys": ["GetRotationPolicy"], "secrets": ["list"], "certificates": []}}}
     ]);
     fs::write(d.join("20261105_azurehound.json"), json!({"data": items, "meta": {"type": "azure", "version": 5, "count": 14}}).to_string()).unwrap();
 
@@ -168,6 +174,12 @@ fn azurehound_and_hybrid() {
     assert!(edge_names(g, sp, role).contains(&"AZMGGrantRole".to_string()));
     assert!(edge_names(g, vm, sp).contains(&"AZManagedIdentity".to_string()));
     assert!(edge_names(g, u2, vm).contains(&"AZVMAdminLogin".to_string()), "RG-scope admin login should reach the VM");
+    // Access policies: permission names in any case, and "all".
+    let kv = id("/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.KeyVault/vaults/kv1");
+    for e in ["AZGetKeys", "AZGetSecrets", "AZGetCertificates"] {
+        assert!(edge_names(g, u2, kv).contains(&e.to_string()), "{e}: {:?}", edge_names(g, u2, kv));
+        assert!(!edge_names(g, sp, kv).contains(&e.to_string()), "{e}");
+    }
 
     // Entra principals count toward Tier Zero exposure.
     let rep = ch_engine::tier0_analysis(g, &EdgeFilter::traversable(g), 5);

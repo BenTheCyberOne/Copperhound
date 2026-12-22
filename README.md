@@ -315,6 +315,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details and the road
 
 Each version, in short; the details are in [CHANGELOG.md](CHANGELOG.md).
 
+- **1.0.2** (2026-12-21): security fixes for SAML, sign-in and API tokens; fixes
+  for SharpHound merges, CHQL lookups and cycles, and out-of-date findings.
 - **1.0.1** (2026-12-16): release binaries include the web UI; the README
   explains how to download a binary or pull the image.
 - **1.0.0** (2026-12-16): first stable release.

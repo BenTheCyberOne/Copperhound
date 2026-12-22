@@ -6,6 +6,8 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-21
+
 ### Security
 
 - SAML: a response nested more than 64 elements deep is refused. A deeply nested response could overflow the

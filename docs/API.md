@@ -1509,7 +1509,7 @@ draft, skipping pre-releases unless `prereleases` is on. Any GitHub-compatible r
 GitHub sets `repo`, one on Gitea or Forgejo also sets `api_url` to `https://<host>/api/v1`. The request sends
 only a fixed `User-Agent: CopperHound-update-check`: no version, token or instance id. `HTTPS_PROXY` is honoured.
 
-- `GET /updates` (any role) → `{"enabled": false, "current": "1.0.1"}` while off; when on
+- `GET /updates` (any role) → `{"enabled": false, "current": "1.0.2"}` while off; when on
   `{"enabled": true, "current", "repo", "checking", "checked_at", "latest", "newer": bool, "url", "published_at", "error"}`
   (`latest` is the release tag, `url` its page; `null` until the first check). Nothing is fetched.
 - `POST /updates/check` (admin) → the same, after checking now (waits for a check already running).

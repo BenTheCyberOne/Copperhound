@@ -433,7 +433,7 @@ fn main() -> Result<()> {
                 (Vec::new(), None)
             } else {
                 let zs = zone_args(&g, tier0.clone(), tier0_weight, &zones)?;
-                ch_analysis::report::zone_sections(&g, &zs, (plan_steps > 0).then_some(&opts), &never)
+                ch_analysis::report::zone_sections(&g, &ch_engine::EdgeFilter::traversable(&g), &zs, (plan_steps > 0).then_some(&opts), &never)
             };
             let generated = ch_server::rfc3339::format_rfc3339_seconds(std::time::SystemTime::now()).to_string();
             let snap = graph.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
@@ -450,6 +450,7 @@ fn main() -> Result<()> {
                 accepted: &[],
                 zones: &zone_reports,
                 cross_zone_plan: cross.as_ref(),
+                filter: None,
             };
             let bytes = match (ext.as_str(), executive) {
                 ("md" | "markdown", true) => ch_analysis::report::render_executive(&input, "md"),

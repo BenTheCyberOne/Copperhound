@@ -10,8 +10,14 @@ use serde::Serialize;
 
 /// Exposure toward `targets` with traversable edges, minus `removal`.
 pub fn exposure_with(g: &Graph, targets: &[u32], removal: &Removal, top_k: usize) -> Tier0Report {
-    let f = EdgeFilter::traversable(g);
-    exposure_analysis(g, targets, |s, d, k| f.allows(k) && !removal.blocks(s, d, k), top_k, |_, _, _| true)
+    exposure_in(g, &EdgeFilter::traversable(g), targets, removal, top_k)
+}
+
+/// [`exposure_with`] over the edges `f` permits. The functions of this module
+/// ending in `_in` take the filter the caller's other figures use (the server
+/// can keep AD and Entra apart), so that every number counts the same paths.
+pub fn exposure_in(g: &Graph, f: &EdgeFilter, targets: &[u32], removal: &Removal, top_k: usize) -> Tier0Report {
+    exposure_analysis(g, targets, |s, d, k| f.permits(g, s, d, k) && !removal.blocks(s, d, k), top_k, |_, _, _| true)
 }
 
 /// A kind of access and how much exposure would go if no principal outside
@@ -37,11 +43,15 @@ const NOT_LEVERS: &[&str] = &[
 /// principals off `targets`, largest first; kinds that cut nobody are left
 /// out.
 pub fn kind_levers(g: &Graph, targets: &[u32], top: usize) -> Vec<Lever> {
-    let base = exposure_with(g, targets, &Removal::default(), 0).exposed_principals;
+    kind_levers_in(g, &EdgeFilter::traversable(g), targets, top)
+}
+
+/// [`kind_levers`] over the edges `f` permits.
+pub fn kind_levers_in(g: &Graph, f: &EdgeFilter, targets: &[u32], top: usize) -> Vec<Lever> {
+    let base = exposure_in(g, f, targets, &Removal::default(), 0).exposed_principals;
     if base == 0 || top == 0 {
         return Vec::new();
     }
-    let f = EdgeFilter::traversable(g);
     let mut counts = vec![0u64; g.edge_kind_count()];
     for &k in g.all_edge_kinds() {
         counts[k as usize] += 1;
@@ -53,7 +63,7 @@ pub fn kind_levers(g: &Graph, targets: &[u32], top: usize) -> Vec<Lever> {
         .par_iter()
         .filter_map(|&k| {
             let removal = Removal { kinds: [k].into_iter().collect(), ..Default::default() };
-            let after = exposure_with(g, targets, &removal, 0).exposed_principals;
+            let after = exposure_in(g, f, targets, &removal, 0).exposed_principals;
             let cut = base.saturating_sub(after);
             (cut > 0).then(|| Lever {
                 kind: g.edge_kind_name(k).to_string(),
@@ -77,12 +87,17 @@ pub struct SimResult {
 }
 
 pub fn simulate(g: &Graph, targets: &[u32], added_targets: &[u32], removal: &Removal) -> SimResult {
-    let before = exposure_with(g, targets, &Removal::default(), 0);
+    simulate_in(g, &EdgeFilter::traversable(g), targets, added_targets, removal)
+}
+
+/// [`simulate`] over the edges `f` permits.
+pub fn simulate_in(g: &Graph, f: &EdgeFilter, targets: &[u32], added_targets: &[u32], removal: &Removal) -> SimResult {
+    let before = exposure_in(g, f, targets, &Removal::default(), 0);
     let mut t2: Vec<u32> = targets.to_vec();
     t2.extend_from_slice(added_targets);
     t2.sort_unstable();
     t2.dedup();
-    let after = exposure_with(g, &t2, removal, 0);
+    let after = exposure_in(g, f, &t2, removal, 0);
     let reduction = before.exposed_principals.saturating_sub(after.exposed_principals);
     let reduction_percent = if before.exposed_principals == 0 {
         0.0
@@ -349,8 +364,8 @@ impl Planner {
         }
         // An attack edge u → v in the reverse graph: zone nodes are only entered
         // from the root, and self-loops never matter for dominance.
-        let attack = |u: u32, v: u32, k: u16| u != v && f.allows(k) && !is_target[u as usize];
-        let bfs = par_bfs(g, zone, Dir::Reverse, &|_, _, k| f.allows(k));
+        let attack = |u: u32, v: u32, k: u16| u != v && f.permits(g, u, v, k) && !is_target[u as usize];
+        let bfs = par_bfs(g, zone, Dir::Reverse, &|s, d, k| f.permits(g, s, d, k));
         let order = &bfs.order;
         let m = order.len() + 1;
         // Provisional local ids in BFS order. Every attacker of a reachable node
@@ -720,7 +735,11 @@ pub struct WeightedPlan {
 /// both. Candidate rules and ties are as in [`plan`]; with one zone of weight
 /// 1 the plan is the same as [`plan`]'s.
 pub fn plan_weighted(g: &Graph, zones: &[WeightedZone<'_>], opts: &PlanOptions, cancel: &Cancel) -> WeightedPlan {
-    let f = EdgeFilter::traversable(g);
+    plan_weighted_in(g, &EdgeFilter::traversable(g), zones, opts, cancel)
+}
+
+/// [`plan_weighted`] over the edges `f` permits.
+pub fn plan_weighted_in(g: &Graph, f: &EdgeFilter, zones: &[WeightedZone<'_>], opts: &PlanOptions, cancel: &Cancel) -> WeightedPlan {
     let mut steps = Vec::new();
     let mut truncated = false;
     let mut planners: Vec<Option<Planner>> = Vec::with_capacity(zones.len());
@@ -731,7 +750,7 @@ pub fn plan_weighted(g: &Graph, zones: &[WeightedZone<'_>], opts: &PlanOptions, 
                 continue;
             }
             let zone = if opts.protect_target_membership { expand_membership(g, z.targets) } else { z.targets.to_vec() };
-            match Planner::new(g, &zone, &f, cancel) {
+            match Planner::new(g, &zone, f, cancel) {
                 Some(p) => planners.push(Some(p)),
                 None => {
                     return WeightedPlan { baseline: 0, zone_baselines: vec![0; zones.len()], steps, truncated: true };
@@ -793,7 +812,7 @@ pub fn plan_weighted(g: &Graph, zones: &[WeightedZone<'_>], opts: &PlanOptions, 
             let (ds, ks) = g.out_edges(d);
             ds.iter()
                 .zip(ks)
-                .filter(|(&v, &k)| f.allows(k) && own.iter().any(|p| p.reachable(v)))
+                .filter(|(&v, &k)| f.permits(g, d, v, k) && own.iter().any(|p| p.reachable(v)))
                 .map(|(&v, &k)| (d, v, k))
                 .collect()
         });
@@ -832,11 +851,15 @@ pub fn plan_weighted(g: &Graph, zones: &[WeightedZone<'_>], opts: &PlanOptions, 
 /// go to the lower node id. With `live_first`, qualifying objects that need no
 /// maintenance window win over those that do.
 pub fn plan(g: &Graph, targets: &[u32], opts: &PlanOptions, cancel: &Cancel) -> Plan {
-    let f = EdgeFilter::traversable(g);
+    plan_in(g, &EdgeFilter::traversable(g), targets, opts, cancel)
+}
+
+/// [`plan`] over the edges `f` permits.
+pub fn plan_in(g: &Graph, f: &EdgeFilter, targets: &[u32], opts: &PlanOptions, cancel: &Cancel) -> Plan {
     let zone = if opts.protect_target_membership { expand_membership(g, targets) } else { targets.to_vec() };
     let mut steps = Vec::new();
     let mut baseline = None;
-    let mut planner = if opts.steps > 0 { Planner::new(g, &zone, &f, cancel) } else { None };
+    let mut planner = if opts.steps > 0 { Planner::new(g, &zone, f, cancel) } else { None };
     let mut truncated = opts.steps > 0 && planner.is_none();
     while let Some(planner) = planner.as_mut().filter(|_| steps.len() < opts.steps) {
         let Some(dom) = planner.dominate(cancel) else {
@@ -848,7 +871,7 @@ pub fn plan(g: &Graph, targets: &[u32], opts: &PlanOptions, cancel: &Cancel) -> 
         let candidates = dom.ranked.iter().copied().filter(|&(d, _)| !g.has_flag(d, ch_model::flags::TIER0));
         let pick = pick_candidate(opts, candidates, |d| {
             let (ds, ks) = g.out_edges(d);
-            ds.iter().zip(ks).filter(|(&v, &k)| f.allows(k) && pl.reachable(v)).map(|(&v, &k)| (d, v, k)).collect()
+            ds.iter().zip(ks).filter(|(&v, &k)| f.permits(g, d, v, k) && pl.reachable(v)).map(|(&v, &k)| (d, v, k)).collect()
         });
         let Some((node, cut, onward, needs_window)) = pick else { break };
         planner.kill(node);

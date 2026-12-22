@@ -9,9 +9,10 @@ use axum::Extension;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ch_analysis::findings::{baseline, evaluate_one, sort_results, FindingResult, Items, CATALOG};
+use ch_analysis::findings::{baseline_in, evaluate_one_in, sort_results, FindingResult, Items, CATALOG};
 use ch_analysis::posture::{snapshot_items, Snapshot, SnapshotItems};
-use ch_analysis::simulate::{exposure_with, fix_costs, plan, plan_weighted, simulate, PlanOptions, WeightedZone};
+use ch_analysis::simulate::{exposure_in, fix_costs, plan_in, plan_weighted_in, simulate_in, PlanOptions, WeightedZone};
+use ch_engine::EdgeFilter;
 use ch_analysis::Removal;
 use ch_model::flags;
 use ch_store::Graph;
@@ -28,6 +29,13 @@ pub const TIER0_ZONE: &str = "tier0";
 
 /// Compute findings for the current graph; with `record_posture`, append a
 /// posture snapshot (once per snapshot id) and store finding items for diffs.
+/// The edges attack-path figures follow: traversable kinds, with AD and Entra
+/// kept apart when the unified Tier Zero setting is off. Exposure, findings,
+/// what-if and the plans all use it, so their numbers agree.
+pub fn attack_filter(st: &AppState, g: &Graph) -> EdgeFilter {
+    EdgeFilter::traversable(g).unified_tier0(st.settings.lock().analysis.unified_tier0)
+}
+
 pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
     let Some(generation) = st.graph.read_recursive().as_ref().map(|l| l.generation) else { return };
     // Runs are numbered: marks changed since an earlier run started make its
@@ -51,9 +59,10 @@ pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
             let guard = st.graph.read_recursive();
             let Some(l) = guard.as_ref().filter(|l| l.generation == generation) else { return };
             let tier0 = l.graph.nodes_with_flag(flags::TIER0);
-            let base = baseline(&l.graph, &tier0);
+            let base = baseline_in(&l.graph, &attack_filter(&st, &l.graph), &tier0);
             (l.snapshot_id(), tier0, base)
         };
+        let unified = st.settings.lock().analysis.unified_tier0;
         let cancel = ch_query::Cancel::never();
         let mut findings = Vec::new();
         for (i, def) in CATALOG.iter().enumerate() {
@@ -70,7 +79,8 @@ pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
             }
             let guard = st.graph.read_recursive();
             let Some(l) = guard.as_ref().filter(|l| l.generation == generation) else { return };
-            findings.extend(evaluate_one(&l.graph, def, &tier0, base, &cancel));
+            let f = EdgeFilter::traversable(&l.graph).unified_tier0(unified);
+            findings.extend(evaluate_one_in(&l.graph, &f, def, &tier0, base, &cancel));
         }
         sort_results(&mut findings);
         let mut new_snapshot = false;
@@ -123,7 +133,7 @@ fn record(st: &AppState, g: &Graph, snapshot_id: &str, tier0: &[u32], findings: 
     if history.iter().any(|s| s.snapshot_id == snapshot_id) {
         return Ok(false);
     }
-    let rep = exposure_with(g, tier0, &Removal::default(), 0);
+    let rep = exposure_in(g, &attack_filter(st, g), tier0, &Removal::default(), 0);
     history.push(Snapshot {
         snapshot_id: snapshot_id.to_string(),
         created_at: now_rfc3339(),
@@ -193,7 +203,7 @@ pub fn current_analysis(st: &AppState) -> Option<Arc<AnalysisResult>> {
 }
 
 /// Findings for an environment view, computed in the background on first use.
-fn start_view_analysis(v: &Arc<crate::view::View>) {
+fn start_view_analysis(v: &Arc<crate::view::View>, unified: bool) {
     {
         let mut a = v.analysis.write();
         if !matches!(*a, Analysis::Idle) {
@@ -206,14 +216,15 @@ fn start_view_analysis(v: &Arc<crate::view::View>) {
         let t = Instant::now();
         let g = &v.loaded.graph;
         let tier0 = g.nodes_with_flag(flags::TIER0);
-        let base = baseline(g, &tier0);
+        let f = EdgeFilter::traversable(g).unified_tier0(unified);
+        let base = baseline_in(g, &f, &tier0);
         let cancel = ch_query::Cancel::never();
         let mut findings = Vec::new();
         for (i, def) in CATALOG.iter().enumerate() {
             if let Analysis::Computing { progress, .. } = &mut *v.analysis.write() {
                 *progress = (100 * i / CATALOG.len()) as u8;
             }
-            findings.extend(evaluate_one(g, def, &tier0, base, &cancel));
+            findings.extend(evaluate_one_in(g, &f, def, &tier0, base, &cancel));
         }
         sort_results(&mut findings);
         let r = AnalysisResult { generation: v.loaded.generation, snapshot_id: v.loaded.snapshot_id(), computed_ms: t.elapsed().as_secs_f64() * 1e3, findings };
@@ -235,7 +246,7 @@ pub(crate) fn ready(st: &AppState, who: &Principal) -> Result<Arc<AnalysisResult
             Analysis::Idle => None,
         };
         if state.is_none() {
-            start_view_analysis(&v);
+            start_view_analysis(&v, st.settings.lock().analysis.unified_tier0);
         }
         return Err((StatusCode::ACCEPTED, Json(json!({"status": "computing", "progress": state.unwrap_or(0)}))).into_response());
     }
@@ -823,15 +834,16 @@ pub async fn zone_members_api(State(st): St, Extension(who): Extension<Principal
 
 pub async fn zone_exposure(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>, Query(q): Query<PageQ>) -> Result<Json<Value>, ApiError> {
     let top = q.top.unwrap_or(25).min(1000);
+    let unified = st.settings.lock().analysis.unified_tier0;
     with_zone(st, who, id, move |g, m| {
         let t = Instant::now();
-        let rep = exposure_with(g, m, &Removal::default(), top);
+        let f = EdgeFilter::traversable(g).unified_tier0(unified);
+        let rep = exposure_in(g, &f, m, &Removal::default(), top);
         // Flow counts shortest paths through an edge; most of those principals
         // have other routes. `cut` is what removing the edge alone changes:
         // the principals that lose every path into the zone. Same edge rule
-        // as `exposure_with`: traversable kinds.
-        let f = ch_engine::EdgeFilter::traversable(g);
-        let cuts = crate::api::choke_cuts(g, m, &rep, top.min(crate::api::CHOKE_CUT_MAX), |_, _, k| f.allows(k));
+        // as the exposure above.
+        let cuts = crate::api::choke_cuts(g, m, &rep, top.min(crate::api::CHOKE_CUT_MAX), |s, d, k| f.permits(g, s, d, k));
         let mut out = crate::api::tier0_json(g, &rep, top, 0.0);
         crate::api::add_cuts(&mut out, &cuts);
         out["elapsed_ms"] = json!(t.elapsed().as_secs_f64() * 1e3);
@@ -920,6 +932,7 @@ fn summary(r: &ch_engine::Tier0Report) -> Value {
 
 pub async fn simulate_api(State(st): St, Extension(who): Extension<Principal>, Json(r): Json<SimReq>) -> Result<Json<Value>, ApiError> {
     let zone = r.zone.clone().unwrap_or_else(|| TIER0_ZONE.into());
+    let unified = st.settings.lock().analysis.unified_tier0;
     with_zone(st, who, zone, move |g, members| {
         let t = Instant::now();
         let kind = |k: &str| g.edge_kind_id(k).ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("unknown edge kind '{k}'")));
@@ -932,7 +945,7 @@ pub async fn simulate_api(State(st): St, Extension(who): Extension<Principal>, J
         }
         removal.nodes.extend(r.remove_nodes.iter().copied());
         let add: Vec<u32> = r.add_targets.iter().copied().filter(|&i| (i as usize) < g.node_count()).collect();
-        let s = simulate(g, members, &add, &removal);
+        let s = simulate_in(g, &EdgeFilter::traversable(g).unified_tier0(unified), members, &add, &removal);
         Ok(Json(json!({
             "before": summary(&s.before), "after": summary(&s.after),
             "reduction": s.reduction, "reduction_percent": s.reduction_percent,
@@ -1002,9 +1015,10 @@ fn levers_json(levers: &[ch_analysis::simulate::Lever]) -> Value {
 /// cuts the most exposure into the zone (the remediation plan's `levers`,
 /// without the plan).
 pub async fn zone_levers(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let unified = st.settings.lock().analysis.unified_tier0;
     with_zone(st, who, id, move |g, members| {
         let t = Instant::now();
-        let levers = ch_analysis::simulate::kind_levers(g, members, 5);
+        let levers = ch_analysis::simulate::kind_levers_in(g, &EdgeFilter::traversable(g).unified_tier0(unified), members, 5);
         Ok(Json(json!({"levers": levers_json(&levers), "elapsed_ms": t.elapsed().as_secs_f64() * 1e3})))
     })
     .await
@@ -1015,11 +1029,13 @@ pub async fn plan_api(State(st): St, Extension(who): Extension<Principal>, Json(
         return plan_weighted_api(st, who, r).await;
     }
     let zone = r.zone.clone().unwrap_or_else(|| TIER0_ZONE.into());
+    let unified = st.settings.lock().analysis.unified_tier0;
     with_zone(st, who, zone, move |g, members| {
         let t = Instant::now();
         let opts = r.options(g)?;
-        let p = plan(g, members, &opts, &r.cancel());
-        let levers = ch_analysis::simulate::kind_levers(g, members, 5);
+        let f = EdgeFilter::traversable(g).unified_tier0(unified);
+        let p = plan_in(g, &f, members, &opts, &r.cancel());
+        let levers = ch_analysis::simulate::kind_levers_in(g, &f, members, 5);
         Ok(Json(json!({
             "baseline": p.baseline,
             "truncated": p.truncated,
@@ -1067,7 +1083,7 @@ async fn plan_weighted_api(st: Arc<AppState>, who: Principal, r: PlanReq) -> Res
         }
         let wz: Vec<WeightedZone> = used.iter().zip(&members).map(|(&i, m)| WeightedZone { weight: weights[i], targets: m }).collect();
         let opts = r.options(g)?;
-        let p = plan_weighted(g, &wz, &opts, &r.cancel());
+        let p = plan_weighted_in(g, &attack_filter(&st, g), &wz, &opts, &r.cancel());
         Ok(Json(json!({
             "weighted": true,
             "baseline": p.baseline,
@@ -1349,10 +1365,11 @@ pub fn render_report_in(
     let posture: Vec<Snapshot> = if with_posture { load_json(&st.posture_path()) } else { Vec::new() };
     let g = &l.graph;
     let tier0 = g.nodes_with_flag(flags::TIER0);
-    let rep = exposure_with(g, &tier0, &Removal::default(), 10);
+    let filter = attack_filter(st, g);
+    let rep = exposure_in(g, &filter, &tier0, &Removal::default(), 10);
     let steps = plan_steps.min(50);
     let opts = PlanOptions { steps, protect_target_membership: true, node_cost: if ext != "csv" { fix_costs(g) } else { None }, ..Default::default() };
-    let p = (steps > 0 && ext != "csv").then(|| plan(g, &tier0, &opts, &ch_query::Cancel::new(Some(std::time::Duration::from_secs(120)))));
+    let p = (steps > 0 && ext != "csv").then(|| plan_in(g, &filter, &tier0, &opts, &ch_query::Cancel::new(Some(std::time::Duration::from_secs(120)))));
     // Zones (Tier Zero first) and the cross-zone plan; zones whose selector
     // fails are left out.
     let (zones, cross) = if ext == "csv" {
@@ -1369,7 +1386,7 @@ pub fn render_report_in(
             (Vec::new(), None)
         } else {
             let cancel = ch_query::Cancel::new(Some(std::time::Duration::from_secs(120)));
-            ch_analysis::report::zone_sections(g, &zs, (steps > 0).then_some(&opts), &cancel)
+            ch_analysis::report::zone_sections(g, &filter, &zs, (steps > 0).then_some(&opts), &cancel)
         }
     };
     let snap = l.snapshot_id();
@@ -1407,6 +1424,7 @@ pub fn render_report_in(
         items_per_finding: items.min(10_000),
         zones: &zones,
         cross_zone_plan: cross.as_ref(),
+        filter: Some(&filter),
     };
     let out = match (kind, ext) {
         (ReportKind::Executive, e) => ch_analysis::report::render_executive(&input, e),

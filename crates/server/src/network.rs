@@ -13,10 +13,8 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use ch_analysis::network::{build_model, Conduits};
-use ch_analysis::simulate::exposure_with;
 use ch_analysis::Removal;
 use ch_engine::net::{net_exposure, NetModel};
-use ch_engine::EdgeFilter;
 use ch_store::Graph;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -92,9 +90,9 @@ pub async fn network_exposure(State(st): St, axum::Extension(who): axum::Extensi
         let m = model(&st, g)?;
         let members = crate::analysis::zone_members(&st, &l, &zone)?;
         let t = Instant::now();
-        let identity = exposure_with(g, &members, &Removal::default(), 0);
-        let f = EdgeFilter::traversable(g);
-        let net = net_exposure(g, &members, |_, _, k| f.allows(k), &m);
+        let f = crate::analysis::attack_filter(&st, g);
+        let identity = ch_analysis::simulate::exposure_in(g, &f, &members, &Removal::default(), 0);
+        let net = net_exposure(g, &members, |s, d, k| f.permits(g, s, d, k), &m);
         Ok(Json(json!({
             "zone": zone,
             "identity_exposed": identity.exposed_principals,

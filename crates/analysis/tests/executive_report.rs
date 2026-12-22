@@ -119,6 +119,7 @@ fn change_since_previous_snapshot() {
         accepted: &accepted,
         zones: &[],
         cross_zone_plan: None,
+        filter: None,
     };
     let d = executive_doc(&input);
     assert_eq!(headings(&d), ["Since the last assessment", "Biggest risks", "What to fix first"]);
@@ -198,6 +199,7 @@ fn first_assessment_has_no_history() {
         accepted: &[],
         zones: &[],
         cross_zone_plan: None,
+        filter: None,
     };
     let d = executive_doc(&input);
     assert_eq!(headings(&d), ["Biggest risks", "What to fix first"]);

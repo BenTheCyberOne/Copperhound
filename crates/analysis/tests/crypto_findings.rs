@@ -89,6 +89,7 @@ fn pqc_readiness() {
         accepted: &[],
         zones: &[],
         cross_zone_plan: None,
+        filter: None,
     };
     let html = render_html(&input);
     assert!(html.contains("Post-quantum readiness</h2>") && html.contains("3 CA certificates: 3 quantum-vulnerable, 0 post-quantum."), "html");

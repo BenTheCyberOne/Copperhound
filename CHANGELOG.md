@@ -55,6 +55,10 @@ Notable changes to CopperHound. The format follows
 - Findings no longer stay out of date after two Tier Zero marks in quick succession: only the newest analysis
   run finishes. The Tier Zero report is not cached when a mark or an ingest came in while it was computed, and
   a mark clears the cached members of zones.
+- With the unified Tier Zero setting off, what-if, the remediation plans, zone exposure and levers, finding
+  impact, the posture history, alerts, network exposure and the reports follow the same paths as the Tier Zero
+  page. They counted AD-to-Entra paths the page left out, so their numbers disagreed with it. Changing the
+  setting recomputes the findings. Nothing changes with the setting on (the default).
 - Web UI: marking or expanding a node of a canvas drawn before a re-ingest is refused until the canvas is
   reloaded; the old node id would name another object.
 - Web UI: an address with a broken escape (`#/findings/100%`) shows "not found" instead of a blank page.

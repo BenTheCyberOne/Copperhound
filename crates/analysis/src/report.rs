@@ -4,7 +4,7 @@
 
 use crate::findings::{FindingResult, Items, Severity};
 use crate::posture::Snapshot;
-use crate::simulate::{exposure_with, plan_weighted, Plan, PlanOptions, WeightedPlan, WeightedZone};
+use crate::simulate::{exposure_in, plan_weighted_in, Plan, PlanOptions, WeightedPlan, WeightedZone};
 use crate::{edge_label, EdgeKey};
 use ch_engine::Tier0Report;
 use ch_store::Graph;
@@ -28,6 +28,9 @@ pub struct ReportInput<'a> {
     pub zones: &'a [ZoneReport],
     /// Remediation plan across every zone by weight.
     pub cross_zone_plan: Option<&'a CrossZonePlan>,
+    /// Edges the figures above were computed over, for the ones the report
+    /// computes itself; `None` is every traversable edge.
+    pub filter: Option<&'a ch_engine::EdgeFilter>,
 }
 
 /// One zone in the report.
@@ -48,9 +51,10 @@ pub struct CrossZonePlan {
 
 /// The zone section and cross-zone plan for `zones` (`(name, weight, members)`,
 /// Tier Zero first). The plan is computed when `plan` is given and two or more
-/// zones have a weight above 0.
+/// zones have a weight above 0. Both follow the edges `f` permits.
 pub fn zone_sections(
     g: &Graph,
+    f: &ch_engine::EdgeFilter,
     zones: &[(String, u32, Vec<u32>)],
     plan: Option<&PlanOptions>,
     cancel: &ch_query::Cancel,
@@ -61,13 +65,13 @@ pub fn zone_sections(
             name: name.clone(),
             weight: *weight,
             members: m.len() as u64,
-            exposure: exposure_with(g, m, &crate::Removal::default(), 0),
+            exposure: exposure_in(g, f, m, &crate::Removal::default(), 0),
         })
         .collect();
     let used: Vec<&(String, u32, Vec<u32>)> = zones.iter().filter(|z| z.1 > 0).collect();
     let cross = plan.filter(|o| o.steps > 0 && used.len() >= 2).map(|o| {
         let wz: Vec<WeightedZone> = used.iter().map(|z| WeightedZone { weight: z.1, targets: &z.2 }).collect();
-        CrossZonePlan { zones: used.iter().map(|z| (z.0.clone(), z.1)).collect(), plan: plan_weighted(g, &wz, o, cancel) }
+        CrossZonePlan { zones: used.iter().map(|z| (z.0.clone(), z.1)).collect(), plan: plan_weighted_in(g, f, &wz, o, cancel) }
     });
     (reports, cross)
 }
@@ -281,7 +285,15 @@ code{font:12px ui-monospace,Consolas,monospace}
 /// Identity risk section blocks for `r` (`None` when nothing scores).
 fn identities(r: &ReportInput) -> Option<Vec<Block>> {
     let accepted: Vec<&str> = r.accepted.iter().map(|a| a.id.as_str()).collect();
-    crate::identity::section(r.graph, r.findings, &accepted)
+    let all;
+    let f = match r.filter {
+        Some(f) => f,
+        None => {
+            all = ch_engine::EdgeFilter::traversable(r.graph);
+            &all
+        }
+    };
+    crate::identity::section(r.graph, f, r.findings, &accepted)
 }
 
 /// Hygiene and framework section blocks for `r`.
@@ -1364,7 +1376,10 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
     // When single fixes cut little, which practice matters most.
     if by_cut.first().is_none_or(|f| f.exposure.as_ref().is_some_and(|e| e.percent_of_exposed < 25.0)) && r.tier0.exposed_principals > 0 {
         let targets = r.graph.nodes_with_flag(ch_model::flags::TIER0);
-        let levers = crate::simulate::kind_levers(r.graph, &targets, 3);
+        let levers = match r.filter {
+            Some(f) => crate::simulate::kind_levers_in(r.graph, f, &targets, 3),
+            None => crate::simulate::kind_levers(r.graph, &targets, 3),
+        };
         if !levers.is_empty() {
             b.push(Block::Para(vec![
                 Span::bold("Biggest levers. "),

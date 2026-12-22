@@ -271,6 +271,14 @@ async fn end_to_end_api() {
     assert_eq!(v["settings"]["analysis"]["unified_tier0"], false);
     let (_, v) = call(&app, get("/api/v1/tier0?top=5", t)).await;
     assert!(v["exposed_principals"].as_u64().unwrap() < unified, "synced cloud users lose their AD paths");
+    // What-if, the plan and the zone view count the same paths as the Tier Zero page.
+    let split = v["exposed_principals"].as_u64().unwrap();
+    let (s, v) = call(&app, json_req("POST", "/api/v1/simulate", Some(t), json!({}))).await;
+    assert_eq!((s, v["before"]["exposed_principals"].as_u64()), (StatusCode::OK, Some(split)), "{v}");
+    let (s, v) = call(&app, json_req("POST", "/api/v1/remediation-plan", Some(t), json!({"steps": 2, "protect_target_membership": false}))).await;
+    assert_eq!((s, v["baseline"].as_u64()), (StatusCode::OK, Some(split)), "{v}");
+    let (s, v) = call(&app, get("/api/v1/zones/tier0/exposure", t)).await;
+    assert_eq!((s, v["exposed_principals"].as_u64()), (StatusCode::OK, Some(split)), "{v}");
     let (s, _) = call(&app, json_req("PUT", "/api/v1/settings", Some(t), json!({}))).await;
     assert_eq!(s, StatusCode::OK);
     let (_, v) = call(&app, get("/api/v1/tier0?top=5", t)).await;

@@ -105,6 +105,7 @@ fn analysis(g: &Graph) -> String {
         accepted: &[],
         zones: &[],
         cross_zone_plan: None,
+        filter: None,
     };
     out += &report::render_markdown(&input);
     out += &report::render_csv(&input);

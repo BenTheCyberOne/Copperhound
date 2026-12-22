@@ -42,7 +42,7 @@ fn custom_kind_and_names_are_escaped() {
     let zone_name = "<b onmouseover=x>Zone | x</b>";
     let zs = vec![("Tier Zero".to_string(), 1, tier0.clone()), (zone_name.to_string(), 2, tier0.clone())];
     let opts = PlanOptions { steps: 3, protect_target_membership: true, ..Default::default() };
-    let (zones, cross) = zone_sections(&g, &zs, Some(&opts), &ch_query::Cancel::never());
+    let (zones, cross) = zone_sections(&g, &ch_engine::EdgeFilter::traversable(&g), &zs, Some(&opts), &ch_query::Cancel::never());
     let cross = cross.expect("two weighted zones give a cross-zone plan");
     assert_eq!(cross.plan.steps[0].node, p.steps[0].node);
     assert_eq!(cross.plan.steps[0].score, 3 * p.steps[0].principals_cut);
@@ -59,6 +59,7 @@ fn custom_kind_and_names_are_escaped() {
         accepted: &[],
         zones: &zones,
         cross_zone_plan: Some(&cross),
+        filter: None,
     };
     let html = render_html(&input);
     assert!(!html.contains("<img"), "raw kind name in HTML");

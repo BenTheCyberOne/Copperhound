@@ -235,16 +235,23 @@ fn hashes(g: &Graph, nodes: impl Iterator<Item = u32>) -> Vec<u64> {
 /// Compute the view of the current graph: exposed set and top choke points.
 /// Returns the view, the exposed principals and the exposed watched nodes
 /// (of any kind, e.g. groups).
-fn current_view(g: &Graph, snapshot_id: &str, tier0: &[u32], findings: &[FindingResult], top: usize, watch: &ahash::AHashSet<u32>) -> (PostureView, Vec<u32>, Vec<u32>) {
-    let f = EdgeFilter::traversable(g);
-    let bfs = par_bfs(g, tier0, Dir::Reverse, &|_, _, k| f.allows(k));
+fn current_view(
+    g: &Graph,
+    f: &EdgeFilter,
+    snapshot_id: &str,
+    tier0: &[u32],
+    findings: &[FindingResult],
+    top: usize,
+    watch: &ahash::AHashSet<u32>,
+) -> (PostureView, Vec<u32>, Vec<u32>) {
+    let bfs = par_bfs(g, tier0, Dir::Reverse, &|s, d, k| f.permits(g, s, d, k));
     let t0 = bfs.levels.get(1).copied().unwrap_or(bfs.order.len());
     let exposed_nodes: Vec<u32> = bfs.order[t0..].iter().copied().filter(|&n| ch_engine::is_entry(g, n)).collect();
     let watched_exposed: Vec<u32> = if watch.is_empty() { Vec::new() } else { bfs.order[t0..].iter().copied().filter(|n| watch.contains(n)).collect() };
     let mut exposed: Vec<u64> = exposed_nodes.iter().map(|&n| fnv1a(g.oid(n))).collect();
     exposed.sort_unstable();
     exposed.dedup();
-    let rep = ch_analysis::simulate::exposure_with(g, tier0, &ch_analysis::Removal::default(), top.max(1));
+    let rep = ch_analysis::simulate::exposure_in(g, f, tier0, &ch_analysis::Removal::default(), top.max(1));
     let choke = rep
         .choke_points
         .iter()
@@ -366,7 +373,7 @@ pub fn after_snapshot(st: &Arc<AppState>, g: &Graph, snapshot_id: &str, tier0: &
     let accepted = crate::risk::active(st);
     let open: Vec<FindingResult> = findings.iter().filter(|f| !accepted.contains_key(f.def.id)).cloned().collect();
     let watch: ahash::AHashSet<u32> = rules.watch.iter().filter_map(|w| g.lookup(w)).collect();
-    let (after, exposed_nodes, watched_exposed) = current_view(g, snapshot_id, tier0, &open, rules.choke_points_top.max(10), &watch);
+    let (after, exposed_nodes, watched_exposed) = current_view(g, &crate::analysis::attack_filter(st, g), snapshot_id, tier0, &open, rules.choke_points_top.max(10), &watch);
     if let Err(e) = store_json(&state_path, &after) {
         tracing::warn!("saving alert state: {e:#}");
     }
@@ -394,7 +401,7 @@ pub fn after_snapshot(st: &Arc<AppState>, g: &Graph, snapshot_id: &str, tier0: &
     if ev.triggers.is_empty() {
         return;
     }
-    let f = EdgeFilter::traversable(g);
+    let f = crate::analysis::attack_filter(st, g);
     let show_sample = ev.new_tier0_principals > 0 && ev.triggers.iter().any(|t| t.rule == "new_tier0_principals");
     let mut new_paths: Vec<NewPath> = watched_new.iter().take(SAMPLE).map(|&n| path_to_tier0(g, n, tier0, &f, true)).collect();
     if show_sample {
@@ -653,7 +660,7 @@ mod tests {
         let tier0 = [4u32];
         // Watch carol (user), helpdesk (group) and bob.
         let watch: ahash::AHashSet<u32> = [5u32, 1, 3].into_iter().collect();
-        let (view, exposed, watched_exposed) = current_view(&g, "s2", &tier0, &[], 5, &watch);
+        let (view, exposed, watched_exposed) = current_view(&g, &EdgeFilter::traversable(&g), "s2", &tier0, &[], 5, &watch);
         let mut e = exposed.clone();
         e.sort_unstable();
         assert_eq!(e, vec![0, 2, 3, 5], "principals (users, computers) that reach DA");

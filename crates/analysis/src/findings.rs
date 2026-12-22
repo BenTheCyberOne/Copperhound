@@ -2,7 +2,7 @@
 //! severity, remediation guidance, MITRE ATT&CK techniques and a measured
 //! exposure impact ("fixing this removes N principals' paths to Tier Zero").
 
-use crate::simulate::exposure_with;
+use crate::simulate::exposure_in;
 use crate::{edge_key, edge_label, EdgeKey, Removal};
 use ch_query::{run_capped, Cancel};
 
@@ -568,13 +568,31 @@ impl FindingResult {
 
 /// Exposed principals toward `tier0` with nothing removed.
 pub fn baseline(g: &Graph, tier0: &[u32]) -> u64 {
-    exposure_with(g, tier0, &Removal::default(), 0).exposed_principals
+    baseline_in(g, &ch_engine::EdgeFilter::traversable(g), tier0)
+}
+
+/// [`baseline`] over the edges `f` permits (see [`crate::simulate::exposure_in`]).
+pub fn baseline_in(g: &Graph, f: &ch_engine::EdgeFilter, tier0: &[u32]) -> u64 {
+    exposure_in(g, f, tier0, &Removal::default(), 0).exposed_principals
 }
 
 /// Evaluate one finding; `None` when it has no items (or the query failed).
 /// `tier0` and `baseline` are the default target; findings with their own
 /// [`Target`] measure against it.
 pub fn evaluate_one(g: &Graph, def: &'static FindingDef, tier0: &[u32], baseline: u64, cancel: &Cancel) -> Option<FindingResult> {
+    evaluate_one_in(g, &ch_engine::EdgeFilter::traversable(g), def, tier0, baseline, cancel)
+}
+
+/// [`evaluate_one`] with the impact measured over the edges `f` permits;
+/// `baseline` is [`baseline_in`] for the same filter.
+pub fn evaluate_one_in(
+    g: &Graph,
+    f: &ch_engine::EdgeFilter,
+    def: &'static FindingDef,
+    tier0: &[u32],
+    baseline: u64,
+    cancel: &Cancel,
+) -> Option<FindingResult> {
     let res = run_capped(g, def.query, FINDING_ITEM_CAP, FINDING_ITEM_CAP, cancel).ok()?;
     // One item per edge / node, however many matches reach it.
     let items = match def.kind {
@@ -592,7 +610,7 @@ pub fn evaluate_one(g: &Graph, def: &'static FindingDef, tier0: &[u32], baseline
             nodes.sort_unstable();
             nodes.dedup();
             own_target = nodes;
-            let base = if own_target.is_empty() { 0 } else { self::baseline(g, &own_target) };
+            let base = if own_target.is_empty() { 0 } else { baseline_in(g, f, &own_target) };
             (&own_target, base, t.label)
         }
     };
@@ -602,9 +620,9 @@ pub fn evaluate_one(g: &Graph, def: &'static FindingDef, tier0: &[u32], baseline
         None => None,
     };
     let measure = |es: Vec<EdgeKey>| {
-        let through = principals_through(g, targets, &es);
+        let through = principals_through_in(g, f, targets, &es);
         let removal = Removal { edges: es.into_iter().collect(), ..Default::default() };
-        let after = exposure_with(g, targets, &removal, 0).exposed_principals;
+        let after = exposure_in(g, f, targets, &removal, 0).exposed_principals;
         let cut = baseline.saturating_sub(after);
         Exposure { principals_cut: cut, principals_through: through, percent_of_exposed: 100.0 * cut as f64 / baseline as f64, target: label }
     };
@@ -620,14 +638,18 @@ pub fn evaluate_one(g: &Graph, def: &'static FindingDef, tier0: &[u32], baseline
 /// `targets` that uses at least one of `edges`: they reach an edge's source,
 /// and its destination is a target or reaches one.
 pub fn principals_through(g: &Graph, targets: &[u32], edges: &[EdgeKey]) -> u64 {
-    use ch_engine::{par_bfs, Dir, EdgeFilter, INF};
+    principals_through_in(g, &ch_engine::EdgeFilter::traversable(g), targets, edges)
+}
+
+/// [`principals_through`] over the edges `f` permits.
+pub fn principals_through_in(g: &Graph, f: &ch_engine::EdgeFilter, targets: &[u32], edges: &[EdgeKey]) -> u64 {
+    use ch_engine::{par_bfs, Dir, INF};
     if targets.is_empty() || edges.is_empty() {
         return 0;
     }
-    let f = EdgeFilter::traversable(g);
-    let allow = |_: u32, _: u32, k: u16| f.allows(k);
+    let allow = |s: u32, d: u32, k: u16| f.permits(g, s, d, k);
     let to_target = par_bfs(g, targets, Dir::Reverse, &allow).dist;
-    let mut sources: Vec<u32> = edges.iter().filter(|&&(_, d, k)| f.allows(k) && to_target[d as usize] != INF).map(|&(s, _, _)| s).collect();
+    let mut sources: Vec<u32> = edges.iter().filter(|&&(s, d, k)| f.permits(g, s, d, k) && to_target[d as usize] != INF).map(|&(s, _, _)| s).collect();
     sources.sort_unstable();
     sources.dedup();
     if sources.is_empty() {
@@ -640,7 +662,7 @@ pub fn principals_through(g: &Graph, targets: &[u32], edges: &[EdgeKey]) -> u64 
     // Walk back from the sources without passing through the targets or Tier
     // Zero: a path that already got there does not need these edges.
     let stop = |v: u32| is_target[v as usize] || g.has_flag(v, ch_model::flags::TIER0);
-    let reach = par_bfs(g, &sources, Dir::Reverse, &|s: u32, _: u32, k: u16| f.allows(k) && !stop(s));
+    let reach = par_bfs(g, &sources, Dir::Reverse, &|s: u32, d: u32, k: u16| f.permits(g, s, d, k) && !stop(s));
     reach
         .order
         .iter()
@@ -666,14 +688,25 @@ pub fn sort_results(out: &mut [FindingResult]) {
 
 /// Run every finding. `progress(done, total)` is called after each one.
 pub fn evaluate(g: &Graph, tier0: &[u32], cancel: &Cancel, progress: &dyn Fn(usize, usize)) -> Vec<FindingResult> {
-    let base = baseline(g, tier0);
+    evaluate_in(g, &ch_engine::EdgeFilter::traversable(g), tier0, cancel, progress)
+}
+
+/// [`evaluate`] with impacts measured over the edges `f` permits.
+pub fn evaluate_in(
+    g: &Graph,
+    f: &ch_engine::EdgeFilter,
+    tier0: &[u32],
+    cancel: &Cancel,
+    progress: &dyn Fn(usize, usize),
+) -> Vec<FindingResult> {
+    let base = baseline_in(g, f, tier0);
     let mut out = Vec::new();
     for (i, def) in CATALOG.iter().enumerate() {
         progress(i, CATALOG.len());
         if cancel.hit() {
             break;
         }
-        out.extend(evaluate_one(g, def, tier0, base, cancel));
+        out.extend(evaluate_one_in(g, f, def, tier0, base, cancel));
     }
     progress(CATALOG.len(), CATALOG.len());
     sort_results(&mut out);

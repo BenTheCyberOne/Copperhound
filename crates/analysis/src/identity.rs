@@ -238,9 +238,9 @@ pub const REPORT_TOP: usize = 10;
 
 /// Report section: identities per band and the riskiest ones. `None` when no
 /// identity scores above 0.
-pub fn section(g: &Graph, findings: &[FindingResult], accepted: &[&str]) -> Option<Vec<crate::doc::Block>> {
+pub fn section(g: &Graph, f: &EdgeFilter, findings: &[FindingResult], accepted: &[&str]) -> Option<Vec<crate::doc::Block>> {
     use crate::doc::{Block, Cell, Col, Kpi, Span, Table, Tone};
-    let s = score_all(g, &EdgeFilter::traversable(g), findings, &|id| accepted.contains(&id));
+    let s = score_all(g, f, findings, &|id| accepted.contains(&id));
     if s.is_empty() {
         return None;
     }

@@ -347,6 +347,8 @@ pub async fn put_settings(State(st): St, Json(new): Json<Settings>) -> Result<Js
             l.tier0_epoch += 1;
         }
         crate::view::invalidate(&st);
+        // Findings measure their impact over the same edges.
+        crate::analysis::start_analysis(&st, false);
     }
     Ok(get_settings(State(st)).await)
 }

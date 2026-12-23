@@ -257,7 +257,13 @@ pub async fn collect(st: &AppState, t: &Target) -> anyhow::Result<(u64, u64, Str
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!(".{name}.part"));
     std::fs::write(&tmp, serde_json::to_vec(&body)?)?;
-    std::fs::rename(&tmp, dir.join(&name))?;
+    // Under the name the target has now: it may have been renamed meanwhile.
+    let name = {
+        let _g = LOCK.lock();
+        let name = load(st).targets.iter().find(|x| x.id == t.id).map_or(name, file_name);
+        std::fs::rename(&tmp, dir.join(&name))?;
+        name
+    };
     Ok((np, ng, name))
 }
 

@@ -68,7 +68,13 @@ pub struct Schedule {
     pub next_run: Option<String>,
     #[serde(default)]
     pub running: bool,
+    /// Since when a due run has been waiting for the analysis (Unix seconds).
+    #[serde(skip)]
+    pub waiting_since: Option<i64>,
 }
+
+/// How long a due report waits for a running analysis before it is skipped.
+const WAIT_FOR_ANALYSIS: i64 = 3600;
 
 // ----------------------------------------------------------------- time
 
@@ -190,8 +196,16 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
     let idx = history.iter().rposition(|s| s.snapshot_id == res.snapshot_id);
     let cur = idx.map(|i| &history[i]);
     let prev = idx.and_then(|i| i.checked_sub(1)).map(|i| &history[i]);
+    // Accepted risks are left out on both sides, as in the attached report.
+    let accepted = crate::risk::active(st);
+    let is_accepted = |id: &str| accepted.contains_key(id);
+    let open: Vec<&ch_analysis::findings::FindingResult> = res.findings.iter().filter(|f| !is_accepted(f.def.id)).collect();
+    let grade_of = |s: &Snapshot| {
+        let c = ch_analysis::report::open_counts(s, &is_accepted);
+        ch_analysis::report::grade(s.exposure_percent, c[0], c[1]).0
+    };
     let mut by_sev = [0usize; 4];
-    for f in &res.findings {
+    for f in &open {
         by_sev[f.def.severity as usize] += 1;
     }
     let exposure = cur.map(|c| c.exposure_percent).unwrap_or(0.0);
@@ -204,7 +218,7 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
             c.exposure_percent, c.exposed_principals, c.total_principals
         );
         if let Some(p) = prev {
-            l.push_str(&format!(" Previous snapshot: grade {}, {:.1}% ({:+.1} points).", snapshot_grade(p), p.exposure_percent, c.exposure_percent - p.exposure_percent));
+            l.push_str(&format!(" Previous snapshot: grade {}, {:.1}% ({:+.1} points).", grade_of(p), p.exposure_percent, c.exposure_percent - p.exposure_percent));
         }
         lines.push(l);
         facts.push(("Exposure".into(), format!("{:.1}%", c.exposure_percent)));
@@ -213,15 +227,14 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
         lines.push(format!("Grade {grade}."));
     }
     lines.push(format!("Open findings: {} critical, {} high, {} medium, {} low.", by_sev[0], by_sev[1], by_sev[2], by_sev[3]));
-    let top: Vec<Value> = res
-        .findings
+    let top: Vec<Value> = open
         .iter()
         .take(5)
         .map(|f| json!({"id": f.def.id, "title": f.def.title, "severity": f.def.severity, "count": f.items.len()}))
         .collect();
     if !top.is_empty() {
         lines.push("Top findings:".into());
-        for f in &res.findings[..top.len()] {
+        for f in &open[..top.len()] {
             let sev = serde_json::to_value(f.def.severity).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
             lines.push(format!("• [{sev}] {} — {} item(s)", f.def.title, f.items.len()));
         }
@@ -231,14 +244,14 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
         let mut new_ids = Vec::new();
         let mut resolved_ids = Vec::new();
         let mut changed = 0i64;
-        for (id, &n) in &c.finding_counts {
+        for (id, &n) in c.finding_counts.iter().filter(|(id, _)| !is_accepted(id)) {
             let before = p.finding_counts.get(id).copied().unwrap_or(0);
             changed += n as i64 - before as i64;
             if before == 0 && n > 0 {
                 new_ids.push(id.clone());
             }
         }
-        for (id, &n) in &p.finding_counts {
+        for (id, &n) in p.finding_counts.iter().filter(|(id, _)| !is_accepted(id)) {
             if n > 0 && c.finding_counts.get(id).copied().unwrap_or(0) == 0 {
                 resolved_ids.push(id.clone());
                 changed -= n as i64;
@@ -252,7 +265,7 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
         ));
         delta = json!({
             "previous_snapshot_id": p.snapshot_id,
-            "previous_grade": snapshot_grade(p).to_string(),
+            "previous_grade": grade_of(p).to_string(),
             "previous_exposure_percent": p.exposure_percent,
             "exposure_points": c.exposure_percent - p.exposure_percent,
             "new_findings": new_ids,
@@ -294,6 +307,14 @@ pub async fn run_schedule(st: Arc<AppState>, id: String, scheduled: bool) {
         if s.running {
             return;
         }
+        // The analysis is still running: the next check tries again.
+        if scheduled && crate::analysis::current_analysis(&st).is_none() && st.graph.read_recursive().is_some() {
+            let since = *s.waiting_since.get_or_insert_with(unix_now);
+            if unix_now() - since < WAIT_FOR_ANALYSIS {
+                return;
+            }
+        }
+        s.waiting_since = None;
         s.running = true;
         s.clone()
     };
@@ -440,6 +461,7 @@ pub async fn create(State(st): St, Json(r): Json<ScheduleIn>) -> Result<Json<Sch
         plan_steps: r.plan_steps.unwrap_or(10),
         channels: r.channels,
         created_at: now_rfc3339(),
+        waiting_since: None,
         last_run: None,
         last_status: None,
         last_error: None,
@@ -458,6 +480,8 @@ pub async fn update(State(st): St, Path(id): Path<String>, Json(r): Json<Schedul
     let mut list = st.notify.schedules.lock();
     let s = list.iter_mut().find(|s| s.id == id).ok_or_else(|| ApiError::not_found(format!("no schedule '{id}'")))?;
     let last = s.last_run.as_deref().and_then(parse_ts);
+    // The new run time has not started to wait.
+    s.waiting_since = None;
     s.next_run = Some(fmt_ts(next_run(&when, unix_now(), last).map_err(ApiError::bad)?));
     s.name = r.name.trim().into();
     s.enabled = r.enabled.unwrap_or(true);
@@ -512,6 +536,43 @@ mod tests {
         let list: Vec<Schedule> = serde_json::from_str(old).unwrap();
         assert_eq!((list[0].format.as_str(), list[0].report.as_str()), ("html", "full"));
         assert!(matches!(crate::analysis::ReportKind::parse(Some(&list[0].report), &list[0].format), Ok(crate::analysis::ReportKind::Full)));
+    }
+
+    /// A report due while the analysis runs waits for it, for a while.
+    #[tokio::test]
+    async fn a_due_report_waits_for_the_analysis() {
+        let data = std::env::temp_dir().join(format!("ch-sched-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let up = data.join("in");
+        std::fs::create_dir_all(&up).unwrap();
+        ch_synth::generate(&ch_synth::SynthConfig { users: 50, computers: 10, groups: 10, seed: 3 }, &up).unwrap();
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        let due = "2026-11-09T07:00:00Z";
+        let s: Schedule = serde_json::from_value(json!({"id": "s-1", "name": "Weekly", "enabled": true, "when": {"kind": "weekly", "weekday": "mon", "at": "07:00"},
+            "format": "html", "title": "", "plan_steps": 3, "channels": [], "created_at": due, "next_run": due})).unwrap();
+        st.notify.schedules.lock().push(s);
+        let now = || st.notify.schedules.lock()[0].clone();
+        *st.graph.write() = Some(crate::state::Loaded::new(ch_ingest::build_graph(std::slice::from_ref(&up), &Default::default()).unwrap().graph, data.join("g-1"), 1));
+        run_schedule(st.clone(), "s-1".into(), true).await;
+        assert_eq!((now().next_run.as_deref(), now().last_status.clone(), now().running), (Some(due), None, false), "still due");
+        // An edit moves the run: the wait starts over.
+        assert!(now().waiting_since.is_some());
+        let edit = serde_json::from_value(json!({"name": "Weekly", "when": {"kind": "weekly", "weekday": "tue", "at": "07:00"}, "channels": ["c-1"]})).unwrap();
+        st.notify.channels.lock().push(serde_json::from_value(json!({"id": "c-1", "name": "off", "type": "webhook", "enabled": false})).unwrap());
+        let _ = update(State(st.clone()), Path("s-1".into()), Json(edit)).await.map_err(|_| "update").unwrap();
+        assert_eq!(now().waiting_since, None);
+        st.notify.schedules.lock()[0].next_run = Some(due.into());
+        // Not for ever.
+        st.notify.schedules.lock()[0].waiting_since = Some(unix_now() - WAIT_FOR_ANALYSIS - 1);
+        run_schedule(st.clone(), "s-1".into(), true).await;
+        assert_eq!(now().last_status.as_deref(), Some("skipped"));
+        assert_ne!(now().next_run.as_deref(), Some(due));
+        // Without a graph there is nothing to wait for.
+        st.notify.schedules.lock()[0].next_run = Some(due.into());
+        *st.graph.write() = None;
+        run_schedule(st.clone(), "s-1".into(), true).await;
+        assert_ne!(now().next_run.as_deref(), Some(due));
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     fn ts(s: &str) -> i64 {

@@ -126,7 +126,9 @@ pub fn remove(st: &AppState, id: &str) -> bool {
 /// Delete renamed graph directories left over from earlier removals.
 pub fn sweep(st: &AppState) {
     for e in std::fs::read_dir(st.graphs_dir()).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with(TRASH) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // Being deleted, or never finished: `meta.json` is written last.
+        if name.starts_with(TRASH) || (valid_id(&name) && !e.path().join("meta.json").exists()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }

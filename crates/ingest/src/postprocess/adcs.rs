@@ -60,6 +60,7 @@ struct Ctx<'g> {
     special: AHashSet<u32>,
     k: AHashMap<&'static str, u16>,
     forests: Forests,
+    everyone: std::sync::OnceLock<Vec<(u32, u32)>>,
 }
 
 impl<'g> Ctx<'g> {
@@ -172,7 +173,20 @@ impl<'g> Ctx<'g> {
             || self.special.iter().any(|&s| self.targets(s, mo).iter().any(|g| set.contains(g)))
     }
 
-    fn victims(&self, te: &[u32], ce: &[u32]) -> Vec<u32> {
+    /// Enabled users and computers of the forests of `ds`.
+    fn everyone(&self, ds: &[u32]) -> Vec<u32> {
+        let all = self.everyone.get_or_init(|| {
+            (0..self.g.node_count() as u32)
+                .filter(|&i| matches!(self.g.kind(i), NodeKind::User | NodeKind::Computer) && self.g.has_flag(i, flags::ENABLED))
+                .filter_map(|i| Some((i, super::ad::domain_of(self.g, i)?)))
+                .collect()
+        });
+        let forest: AHashSet<u32> = ds.iter().flat_map(|&d| self.forests.forest(d)).collect();
+        all.iter().filter(|(_, d)| forest.contains(d)).map(|&(i, _)| i).collect()
+    }
+
+    /// Accounts that may enroll in a template of a CA of the domains `ds`.
+    fn victims(&self, te: &[u32], ce: &[u32], ds: &[u32]) -> Vec<u32> {
         let (st, sc) = (self.special_direct(te), self.special_direct(ce));
         let t = self.expand_no_groups(te);
         let c = self.expand_no_groups(ce);
@@ -185,6 +199,9 @@ impl<'g> Ctx<'g> {
             }
             if sc {
                 v.extend(t.iter().copied());
+            }
+            if st && sc {
+                v.extend(self.everyone(ds));
             }
             v
         };
@@ -241,11 +258,13 @@ pub(crate) fn upn_mapping_dc(g: &Graph, forests: &Forests, d: u32) -> Option<u32
     })
 }
 
-/// A DC of `d`'s forest without full strong certificate binding enforcement (ESC9).
+/// A DC of `d`'s forest without full strong certificate binding enforcement
+/// (ESC9): the registry value is 0 or 1. Without the value (-1) a DC enforces
+/// since the February 2025 updates (KB5014754), so that does not count.
 pub(crate) fn weak_binding_dc(g: &Graph, forests: &Forests, d: u32) -> Option<u32> {
     dcs_of(g, forests, d).into_iter().find(|&dc| {
         let p = props_of(g, dc);
-        n(&p, "strongcertificatebindingenforcementraw").is_some_and(|v| v == 0.0 || v == 1.0 || v == -1.0)
+        n(&p, "strongcertificatebindingenforcementraw").is_some_and(|v| v == 0.0 || v == 1.0)
     })
 }
 
@@ -327,7 +346,7 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec
         "ExecuteDCOM",
     ];
     let k: AHashMap<&'static str, u16> = names.iter().map(|&nm| (nm, ek_of(nm))).collect();
-    let cx = Ctx { g, m: Members::new(g), props, special, k, forests: Forests::new(g) };
+    let cx = Ctx { g, m: Members::new(g), props, special, k, forests: Forests::new(g), everyone: Default::default() };
     let relay_kinds = ["CoerceAndRelayNTLMToADCS", "CoerceAndRelayNTLMToADCSRPC"];
     let any_relay_ca = ecas.iter().any(|&e| {
         let p = cx.p(e);
@@ -644,16 +663,19 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec
                 let mut r: Vec<(u32, u8)> = Vec::new();
                 let mut add = |variant: u8, sets: Vec<Vec<u32>>| r.extend(cx.cross_product(&sets).into_iter().map(|p| (p, variant)));
                 add(0, vec![ce.clone(), cx.sources(t, &controllers)]);
-                if auth == Some(true) && sig == Some(true) {
-                    add(1, vec![ce.clone(), cx.sources(t, &generic_writers), cx.sources(t, &enroll_or_aer)]);
-                }
                 let eoa = cx.sources(t, &enroll_or_aer);
-                add(2, vec![ce.clone(), eoa.clone(), cx.sources(t, &name_flag), cx.sources(t, &enr_flag)]);
-                if ess == Some(true) {
-                    add(3, vec![ce.clone(), eoa.clone(), cx.sources(t, &enr_flag)]);
-                }
-                if rma == Some(false) {
-                    add(4, vec![ce.clone(), eoa.clone(), cx.sources(t, &name_flag)]);
+                // GenericWrite can change every setting of the template.
+                add(1, vec![ce.clone(), cx.sources(t, &generic_writers), eoa.clone()]);
+                // The flag rights cannot make it allow authentication or drop
+                // a required signature.
+                if auth == Some(true) && sig == Some(true) {
+                    add(2, vec![ce.clone(), eoa.clone(), cx.sources(t, &name_flag), cx.sources(t, &enr_flag)]);
+                    if ess == Some(true) {
+                        add(3, vec![ce.clone(), eoa.clone(), cx.sources(t, &enr_flag)]);
+                    }
+                    if rma == Some(false) {
+                        add(4, vec![ce.clone(), eoa.clone(), cx.sources(t, &name_flag)]);
+                    }
                 }
                 for (p, variant) in r {
                     for &d in ds {
@@ -689,7 +711,7 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec
                     if !ok || !(esc9 || esc10) {
                         continue;
                     }
-                    let mut victims = cx.victims(&te, &ce);
+                    let mut victims = cx.victims(&te, &ce, ds);
                     if variant_a {
                         victims = cx.dns_filter(victims, t);
                     } else {
@@ -729,7 +751,7 @@ fn run(g: &Graph, want: Option<(u32, u32, u16)>, esc15: bool) -> (Vec<Edge>, Vec
             // ESC8 / ESC11: coerce a computer that can enroll and relay its NTLM to the CA.
             if let Some(nt) = nt.as_ref().filter(|_| relay.contains(&true)) {
                 if rma == Some(false) && auth == Some(true) && sig == Some(true) {
-                    for v in cx.victims(&te, &ce) {
+                    for v in cx.victims(&te, &ce, ds) {
                         if g.kind(v) != NodeKind::Computer || nt.victim(v).is_none() {
                             continue;
                         }

@@ -194,6 +194,11 @@ export function Simulator() {
           The fix list could not be saved on the server ({fix.saveError}). This browser keeps it; the next change tries again.
         </p>
       )}
+      {fix.merged && (
+        <p className="muted small-text" role="status">
+          The list had changed in this browser and in another one, so both are shown together. Items removed in one of them may be back.
+        </p>
+      )}
       {cleared && (
         <p className="notice row gap" role="status">
           <span>Fix list cleared.</span>

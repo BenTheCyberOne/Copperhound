@@ -495,10 +495,14 @@ impl Graph {
             .try_for_each(|(name, data)| write_pod(dir, name, data))?;
         // Property columns (built now if nothing has filtered yet).
         self.columns().write(dir)?;
-        let f = File::create(dir.join("meta.json"))?;
         let mut meta = self.meta.clone();
         meta.format_version = FORMAT_VERSION;
-        serde_json::to_writer_pretty(BufWriter::new(f), &meta)?;
+        let tmp = dir.join("meta.json.tmp");
+        let mut f = File::create(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(&meta)?)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, dir.join("meta.json"))?;
         Ok(())
     }
 

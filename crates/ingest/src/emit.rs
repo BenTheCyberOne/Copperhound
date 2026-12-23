@@ -526,8 +526,14 @@ impl<'a> Emitter<'a> {
             .filter(|n| !n.is_empty())
             .map(|n| upper(n).into_owned().into_boxed_str());
         let props = props.filter(|_| self.shared.keep_props);
+        // A record of a built-in kind (or none) adds to an object another
+        // collector describes: flags it does not set are not its to clear.
+        // Tier Zero and owned are: only such records give them.
+        let marks = ch_model::flags::TIER0 | ch_model::flags::OWNED;
+        let onoff = ch_model::flags::ENABLED | ch_model::flags::DISABLED;
+        let unknown = if kind >= ch_model::CUSTOM_KIND_BASE { 0 } else { !(flags | marks | if flags & onoff != 0 { onoff } else { 0 }) };
         self.out.objects += 1;
-        self.out.updates.push(NodeUpdate { id, kind, strength: 3, flags, name, props, merge: true, unknown: 0 });
+        self.out.updates.push(NodeUpdate { id, kind, strength: 3, flags, name, props, merge: true, unknown });
         Some(id)
     }
 

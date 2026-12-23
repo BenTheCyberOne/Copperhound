@@ -145,7 +145,10 @@ https://<your CopperHound host>/api/v1/auth/oidc/callback
 ```
 
 Behind a reverse proxy set `COPPERHOUND_PUBLIC_URL=https://copperhound.corp.example`
-(or `COPPERHOUND_OIDC_REDIRECT_URL`) so the redirect URI is exact.
+(or `COPPERHOUND_OIDC_REDIRECT_URL`) so the redirect URI is exact. Also set
+`COPPERHOUND_TRUSTED_PROXIES` to the proxy's address or range (e.g. `10.0.0.5,10.1.0.0/16`).
+Sign-in lockouts and the audit log go by client address; without it every client looks
+like the proxy, and anyone's wrong guesses can lock out an account for all.
 
 **Entra ID** — App registrations → New registration, platform *Web*, redirect URI as
 above; Certificates & secrets → new client secret. For roles, either add *App roles*

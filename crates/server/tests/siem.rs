@@ -654,7 +654,7 @@ async fn posture_and_finding_events_after_ingest() {
     hist.push(next);
     std::fs::write(st.posture_path(), serde_json::to_string(&hist).unwrap()).unwrap();
     let before = all_events(&app, a).await.last().unwrap().seq;
-    siem::after_snapshot(&st, "s2", &[]);
+    siem::after_snapshot(&st, "s2", &[], &Default::default());
     let new: Vec<Event> = all_events(&app, a).await.into_iter().filter(|e| e.seq > before).collect();
     assert_eq!(new.len(), 2, "{new:#?}");
     assert_eq!((new[0].kind.as_str(), new[0].data["previous_snapshot_id"].as_str()), ("posture", Some(first.as_str())));

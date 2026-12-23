@@ -182,10 +182,12 @@ fn bearer(req: &Request) -> Option<&str> {
         .map(str::trim)
 }
 
+/// The client's address: the peer's, or behind a trusted proxy the one it
+/// forwarded (see [`crate::proxy`]).
 pub(crate) fn client_ip(req: &Request) -> Option<String> {
     req.extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|c| c.0.ip().to_string())
+        .map(|c| crate::proxy::trusted().client(c.0.ip(), req.headers()).to_string())
 }
 
 /// Routes the upload-only role may use (besides its own account under `/me`
@@ -394,12 +396,16 @@ pub async fn login(State(st): St, req: Request) -> ApiResult {
     let ip = client_ip(&req);
     let body = axum::body::to_bytes(req.into_body(), 64 << 10).await.map_err(|_| ApiError::bad("body too large"))?;
     let r: LoginReq = serde_json::from_slice(&body).map_err(|e| ApiError::bad(format!("invalid login request: {e}")))?;
+    let slot = crate::auth::login_slot()?;
     let st2 = st.clone();
     let ip2 = ip.clone();
     let (user, pass, otp) = (r.username.clone(), r.password, r.otp);
     // Argon2 is deliberately slow; keep it off the async workers.
     // Single sign-on policy may refuse password sign-in (see sso.rs).
-    let res = tokio::task::spawn_blocking(move || st2.auth.login_with(&user, &pass, otp.as_deref(), ip2.as_deref(), |u| st2.sso.password_login_allowed(&st2.auth, u)))
+    let res = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        st2.auth.login_with(&user, &pass, otp.as_deref(), ip2.as_deref(), |u| st2.sso.password_login_allowed(&st2.auth, u))
+    })
         .await
         .map_err(|e| ApiError::from(anyhow::anyhow!("login task: {e}")))?;
     let entry = |action: &str, status: u16, role: &str, detail: Option<String>| AuditEntry {
@@ -1272,11 +1278,15 @@ pub struct ResolveReq {
     objectids: Vec<String>,
 }
 
-/// Bulk objectid → Node (unknown ids omitted; max 5000).
+/// Bulk objectid → Node (unknown ids omitted; more than 5000 are refused, so
+/// that a caller cannot take the ones left out for objects that are gone).
 pub async fn resolve_nodes(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Json(r): Json<ResolveReq>) -> ApiResult {
+    if r.objectids.len() > 5000 {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "at most 5000 objectids per request"));
+    }
     with_graph(st, who, move |g| {
         Ok(Json(Value::Array(
-            r.objectids.iter().take(5000).filter_map(|o| g.lookup(o)).map(|id| node_json(g, id)).collect(),
+            r.objectids.iter().filter_map(|o| g.lookup(o)).map(|id| node_json(g, id)).collect(),
         )))
     })
     .await
@@ -1476,7 +1486,9 @@ pub fn upload_content_ok(name: &str, path: &std::path::Path) -> bool {
     !name.to_ascii_lowercase().ends_with(".txt") || ch_ingest::passwords::sniff_file(path)
 }
 
-/// Keep only a safe base file name with an accepted extension.
+/// Keep only a safe base file name with an accepted extension. Names that
+/// lose non-ASCII characters get a short hash of the original, so two of them
+/// (two cities in Cyrillic, say) do not become the same file.
 pub fn sanitize_upload_name(name: &str) -> Option<String> {
     let base = name.rsplit(['/', '\\']).next()?.trim();
     let clean: String = base
@@ -1485,7 +1497,33 @@ pub fn sanitize_upload_name(name: &str) -> Option<String> {
         .collect();
     let lower = clean.to_ascii_lowercase();
     let ok = UPLOAD_EXTENSIONS.iter().any(|x| lower.ends_with(x)) && !clean.starts_with('.') && clean.len() <= 200;
-    ok.then_some(clean)
+    if !ok {
+        return None;
+    }
+    Some(if base.is_ascii() { clean } else { with_hash(&clean, base) })
+}
+
+/// `name` with a short hash of `of` before its extension.
+fn with_hash(name: &str, of: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let ext = UPLOAD_EXTENSIONS.iter().filter(|x| lower.ends_with(*x)).map(|x| x.len()).max().unwrap_or(0);
+    let (stem, ext) = name.split_at(name.len() - ext);
+    format!("{}-{}{ext}", &stem[..stem.len().min(180)], &crate::auth::sha256_hex(of)[..8])
+}
+
+/// [`sanitize_upload_name`] for one file of an upload whose other files are
+/// already stored as `taken`: a different file never replaces one of them.
+pub(crate) fn free_upload_name(raw: &str, taken: &[String]) -> Option<String> {
+    let name = sanitize_upload_name(raw)?;
+    let is_taken = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    if !is_taken(&name) {
+        return Some(name);
+    }
+    let hashed = with_hash(&name, raw);
+    if !is_taken(&hashed) {
+        return Some(hashed);
+    }
+    (2..).map(|i| with_hash(&name, &format!("{raw} {i}"))).find(|n| !is_taken(n))
 }
 
 pub async fn upload(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, mut mp: Multipart) -> Result<Response, ApiError> {
@@ -1494,7 +1532,7 @@ pub async fn upload(State(st): St, axum::Extension(who): axum::Extension<crate::
     let mut saved = Vec::new();
     while let Some(mut field) = mp.next_field().await.map_err(|e| ApiError::bad(e.to_string()))? {
         let Some(raw) = field.file_name().map(str::to_string) else { continue };
-        let name = sanitize_upload_name(&raw)
+        let name = free_upload_name(&raw, &saved)
             .ok_or_else(|| {
                 ApiError::bad(format!("'{raw}': accepted files are {}", UPLOAD_EXTENSIONS.join(", ")))
             })?;
@@ -1655,12 +1693,18 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
             .unwrap_or(0);
         let dir: PathBuf = st.graphs_dir().join(format!("g-{stamp:015}"));
         let writing = st.graph_write.lock();
-        built.graph.write(&dir)?;
-        let nodes = built.graph.node_count();
-        let edges = built.graph.edge_count();
+        let (nodes, edges) = (built.graph.node_count(), built.graph.edge_count());
+        let written = built.graph.write(&dir);
         drop(built.graph);
         progress("loading", 96);
-        let g = Graph::open(&dir)?;
+        let g = match written.and_then(|_| Graph::open(&dir)) {
+            Ok(g) => g,
+            Err(e) => {
+                // Half a graph helps nobody and can fill the disk.
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
         st.install(g, dir);
         drop(writing);
         crate::state::warm_columns(&st);
@@ -1737,5 +1781,31 @@ mod format_tests {
         assert_eq!(super::thousands(999), "999");
         assert_eq!(super::thousands(1000), "1,000");
         assert_eq!(super::thousands(1_988_978), "1,988,978");
+    }
+}
+
+#[cfg(test)]
+mod upload_name_tests {
+    use super::*;
+
+    /// Two different files never become the same upload.
+    #[test]
+    fn upload_names_stay_apart() {
+        let n = |s: &str| sanitize_upload_name(s).unwrap();
+        assert_eq!(n("20260101000000_BloodHound.zip"), "20260101000000_BloodHound.zip");
+        assert_eq!(n("C:\\x\\my dump (1).zip"), "my_dump__1_.zip");
+        let (a, b) = (n("Москва.zip"), n("Казань.zip"));
+        assert!(a != b && a == n("Москва.zip") && a.is_ascii() && a.ends_with(".zip"), "{a} {b}");
+        assert!(n("Ærø.ldif.gz").ends_with(".ldif.gz"));
+        assert!(sanitize_upload_name("Москва.exe").is_none());
+        assert_eq!(sanitize_upload_name(&a).as_deref(), Some(a.as_str()), "a stored name is its own");
+        // Within one upload.
+        let mut taken = Vec::new();
+        for raw in ["a b.zip", "a_b.zip", "A_B.zip", "a b.zip", "Москва.zip", "Москва.zip"] {
+            let f = free_upload_name(raw, &taken).unwrap();
+            assert!(f.ends_with(".zip") && !taken.iter().any(|t: &String| t.eq_ignore_ascii_case(&f)), "{f} {taken:?}");
+            taken.push(f);
+        }
+        assert_eq!(taken[0], "a_b.zip");
     }
 }

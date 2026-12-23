@@ -75,10 +75,15 @@ async fn ready(app: &axum::Router, t: &str, uri: &str) -> Value {
 fn other_domain(up: &std::path::Path, synth_user: &str) {
     let wrap = |ty: &str, data: Value| json!({"data": data, "meta": {"type": ty, "count": 1, "version": 6}}).to_string();
     let s = |rid: u32| format!("{OTHER}-{rid}");
+    let synth = synth_user.rsplit_once('-').unwrap().0;
     std::fs::write(up.join("other_domains.json"), wrap("domains", json!([{"ObjectIdentifier": OTHER, "Properties": {"name": "OTHER.LOCAL", "domainsid": OTHER}}]))).unwrap();
     std::fs::write(
         up.join("other_users.json"),
-        wrap("users", json!([{"ObjectIdentifier": s(1105), "Properties": {"name": "EVE@OTHER.LOCAL", "enabled": true, "domainsid": OTHER}}])),
+        // One account without pre-authentication in each domain: a finding with items on both sides.
+        wrap("users", json!([
+            {"ObjectIdentifier": s(1105), "Properties": {"name": "EVE@OTHER.LOCAL", "enabled": true, "domainsid": OTHER, "dontreqpreauth": true}},
+            {"ObjectIdentifier": format!("{synth}-990105"), "Properties": {"name": "ROAST@SYNTH.LOCAL", "enabled": true, "domainsid": synth, "dontreqpreauth": true}},
+        ])),
     )
     .unwrap();
     // OTHER's Domain Admins holds eve and a user of the synthetic domain.
@@ -184,6 +189,55 @@ async fn environment_scoped_accounts() {
     assert!(accepted(&lc).is_empty(), "{lc}");
     let (s, _) = call(&app, "DELETE", &format!("/api/v1/findings/{fid}/acceptance"), a, Value::Null).await;
     assert_eq!(s, StatusCode::OK);
+    // A finding with every item accepted, those of the other domain last: the
+    // limited account sees its own items' acceptance only.
+    let shared = f["findings"].as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let mut checked = 0;
+    for id in shared {
+        let keys = |d: &Value| d["items"].as_array().unwrap().iter().map(|i| i["key"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let uri = format!("/api/v1/findings/{id}?limit=5000");
+        let mine = keys(&call(&app, "GET", &uri, v, Value::Null).await.1);
+        let theirs: Vec<String> = keys(&call(&app, "GET", &uri, a, Value::Null).await.1).into_iter().filter(|k| !mine.contains(k)).collect();
+        if mine.is_empty() || theirs.is_empty() || mine.len() > 500 || theirs.len() > 500 {
+            continue;
+        }
+        let put = |items: Vec<String>, why: &'static str| call(&app, "PUT", Box::leak(format!("/api/v1/findings/{id}/acceptance").into_boxed_str()), a, json!({"reason": why, "items": items}));
+        assert_eq!(put(mine.clone(), "ours").await.0, StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(put(theirs, "secret payroll server").await.0, StatusCode::OK);
+        let row = |l: &Value| l["findings"].as_array().unwrap().iter().find(|x| x["id"] == id.as_str()).unwrap().clone();
+        let r = row(&ready(&app, v, "/api/v1/findings").await);
+        assert_eq!(r["accepted_items"], json!(mine.len()), "{r}");
+        assert!(r.to_string().contains("latest: ours"), "{r}");
+        assert!(row(&ready(&app, a, "/api/v1/findings").await).to_string().contains("latest: secret payroll"), "the admin sees all");
+        for uri in ["/api/v1/findings", &uri, "/api/v1/report?format=html", "/api/v1/report?format=md"] {
+            let (s, text) = raw(&app, "GET", uri, v, Value::Null).await;
+            assert!(s == StatusCode::OK && !text.contains("secret payroll"), "{uri}");
+        }
+        assert_eq!(call(&app, "DELETE", &format!("/api/v1/findings/{id}/acceptance"), a, Value::Null).await.0, StatusCode::OK);
+        checked += 1;
+        break;
+    }
+    assert_eq!(checked, 1, "no finding with items on both sides");
+    // Data that stopped coming in from another domain is not theirs to see.
+    let posture = data.join("posture.json");
+    let kept = std::fs::read(&posture).unwrap();
+    let mut history: Value = serde_json::from_slice(&kept).unwrap();
+    let last = history.as_array().unwrap().last().unwrap().clone();
+    let with = |id: &str, n: u64| {
+        let mut s = last.clone();
+        s["snapshot_id"] = json!(id);
+        s["kinds"] = json!({"User|OTHER.LOCAL": n, "User|SYNTH.LOCAL": n, "User": 2 * n});
+        s
+    };
+    history = json!([with("g-000000000000001", 40_000), with("g-000000000000002", 100)]);
+    std::fs::write(&posture, history.to_string()).unwrap();
+    let (_, q) = call(&app, "GET", "/api/v1/quality", a, Value::Null).await;
+    assert!(q["data_drops"].to_string().contains("OTHER.LOCAL"), "{}", q["data_drops"]);
+    let (_, q) = call(&app, "GET", "/api/v1/quality", v, Value::Null).await;
+    let drops = q["data_drops"].as_array().unwrap();
+    assert!(drops.iter().all(|d| d["domain"] == "SYNTH.LOCAL") && drops.len() == 1, "{drops:?}");
+    std::fs::write(&posture, kept).unwrap();
     for item in f["findings"].as_array().unwrap() {
         let id = item["id"].as_str().unwrap();
         let (_, d) = call(&app, "GET", &format!("/api/v1/findings/{id}?limit=5000"), v, Value::Null).await;

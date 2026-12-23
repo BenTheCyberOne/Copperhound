@@ -203,7 +203,7 @@ function flagTags(n: Node) {
 
 /** #/filter: build a property filter visually and page through the matching objects. */
 export function FilterView() {
-  const { loadResult, select, store, notify, track } = useApp();
+  const { loadResult, openNode, notify, track } = useApp();
   const { generation } = useCatalog();
   const listId = useId();
   const [state, setState] = useState<BuilderState>(initialState);
@@ -213,12 +213,14 @@ export function FilterView() {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState<FilterResponse | null>(null);
   const [ranFilter, setRanFilter] = useState<Filter | null>(null);
+  /** Graph generation the shown result's node ids belong to. */
+  const [resultGen, setResultGen] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   /** Problems in the conditions are shown once the user edits them or tries to run. */
   const [touched, setTouched] = useState(false);
 
-  useEffect(() => writeLocal(STORE_KEY, state), [state]);
+  useEffect(() => void writeLocal(STORE_KEY, state), [state]);
 
   // Property key suggestions; the columns build in the background after a graph load.
   useEffect(() => {
@@ -250,12 +252,21 @@ export function FilterView() {
     }
   }, [state, columns]);
 
+  // The old ids would open other objects.
+  useEffect(() => {
+    if (!result || resultGen === null || resultGen === generation) return;
+    setResult(null);
+    setRanFilter(null);
+    setError("The data was rebuilt since this search ran. Run it again.");
+  }, [generation, result, resultGen]);
+
   const run = async (filter: Filter, off: number, lim = limit) => {
     setRunning(true);
     setError(null);
     try {
       const r = await track(api.filterNodes({ filter, limit: lim, offset: off }));
       setResult(r);
+      setResultGen(generation);
       setRanFilter(filter);
       setOffset(off);
     } catch (e) {
@@ -267,8 +278,7 @@ export function FilterView() {
 
   const open = (n: Node) => {
     navigate("explore");
-    if (store.has(n.id)) select(n.id);
-    else loadResult({ nodes: [n], edges: [], truncated: false, elapsed_ms: 0 }, { forceMerge: true, select: n.id });
+    openNode(n);
   };
 
   const showPage = async () => {

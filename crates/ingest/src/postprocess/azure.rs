@@ -119,7 +119,12 @@ pub fn pass(g: &Graph) -> Vec<Edge> {
         let (s, k) = g.in_edges(x);
         s.iter().zip(k).filter(|(_, kk)| **kk == kind).map(|(&v, _)| v).collect()
     };
-    let assignable = |gid: u32| get(&props(g, gid), "isAssignableToRole").and_then(Value::as_bool);
+    // AzureHound leaves the property out (or null) for ordinary groups; it is
+    // only unknown for groups that were not collected.
+    let assignable = |gid: u32| {
+        let p = props(g, gid);
+        get(&p, "isAssignableToRole").and_then(Value::as_bool).or((!p.is_empty()).then_some(false))
+    };
 
     // Scoped role nodes (azurehound.rs `scoped_role`): tenant id → (role node,
     // role definition id, scope object).

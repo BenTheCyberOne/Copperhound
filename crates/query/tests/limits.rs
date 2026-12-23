@@ -105,3 +105,55 @@ fn nested_pattern_backtracking_is_bounded() {
     let q = format!("MATCH (x) WHERE {}1{} RETURN x", "(a)--(b{k:".repeat(4), "})".repeat(4));
     parse_syntax(&q).unwrap_or_else(|e| panic!("{}", e.message));
 }
+
+/// Matching uses stack per relationship, pattern and clause, so each has a
+/// limit; the largest accepted query runs on a server thread's stack.
+#[test]
+fn long_patterns_and_clause_chains_are_rejected() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let g = tiny_graph();
+            let err = |q: String| run_with(&g, &q, 10, &Cancel::never()).expect_err("must be rejected").message;
+            let hops = |n: usize| format!("MATCH (){} RETURN 1", "-[*0]-()".repeat(n));
+            let pats = |n: usize| format!("MATCH {} RETURN 1", vec!["(:User)"; n].join(","));
+            let withs = |n: usize| format!("{}RETURN a", "WITH 1 AS a ".repeat(n));
+            let unwinds = |n: usize| format!("{}RETURN 1", (0..n).map(|i| format!("UNWIND [1] AS a{i} ")).collect::<String>());
+            let matches = |n: usize| format!("{}RETURN 1", "MATCH (n) ".repeat(n));
+            assert!(err(hops(30_000)).contains("pattern is too long"));
+            assert!(err(pats(20_000)).contains("MATCH is too long"));
+            assert!(err(withs(20_000)).contains("query is too long"));
+            assert!(err(format!("MATCH (n) WHERE (n){} RETURN n", "-->()".repeat(30_000))).contains("pattern is too long"));
+            for q in [hops(256), pats(256), withs(255), unwinds(255), matches(255)] {
+                assert_eq!(run_with(&g, &q, 10, &Cancel::never()).unwrap_or_else(|e| panic!("{}: {e}", &q[..40])).rows.len(), 1);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Rows share the lists they carry, so unwinding a list next to itself needs
+/// memory for the list once; what is written out is still budgeted.
+#[test]
+fn lists_are_shared_between_rows() {
+    let g = tiny_graph();
+    let t = Instant::now();
+    let r = run_with(&g, "WITH range(1,100000) AS l UNWIND l AS x RETURN count(x), sum(x)", 10, &Cancel::never()).unwrap();
+    assert_eq!(r.rows[0], vec![serde_json::json!(100000), serde_json::json!(5000050000u64)]);
+    assert!(t.elapsed() < Duration::from_secs(20), "took {:?}", t.elapsed());
+    for q in [
+        "WITH range(1,1000000) AS l UNWIND range(1,1000) AS i RETURN l".to_string(),
+        "WITH range(1,1000000) AS l RETURN size([x IN range(1,10000) | l])".to_string(),
+        "WITH range(1,1000000) AS l UNWIND range(1,1000) AS i WITH collect(l) AS c RETURN size(c)".to_string(),
+        format!("WITH [1] AS l {} RETURN size(l)", "WITH [l,l] AS l ".repeat(60)),
+    ] {
+        let e = run_with(&g, &q, 100_000, &Cancel::never()).expect_err(&q);
+        assert_eq!(e.code, "too_large", "{q}: {}", e.message);
+    }
+    // The timeout is seen while a list is unwound.
+    let q = "UNWIND range(1,1000000) AS a UNWIND range(1,1000000) AS b RETURN count(*)";
+    let t = Instant::now();
+    assert_eq!(run_with(&g, q, 10, &Cancel::new(Some(Duration::from_millis(100)))).unwrap_err().code, "timeout");
+    assert!(t.elapsed() < Duration::from_secs(5), "stopped after {:?}", t.elapsed());
+}

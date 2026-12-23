@@ -263,7 +263,7 @@ impl<'c, 'g> Compiler<'c, 'g> {
             Expr::List(xs) => {
                 let v = xs.iter().map(|x| self.compile(x, scope)).collect::<Result<Vec<_>, _>>()?;
                 if v.iter().all(|x| matches!(x, CExpr::Const(_))) {
-                    CExpr::Const(Val::List(v.into_iter().map(|x| if let CExpr::Const(c) = x { c } else { Val::Null }).collect()))
+                    CExpr::Const(Val::list(v.into_iter().map(|x| if let CExpr::Const(c) = x { c } else { Val::Null }).collect()))
                 } else {
                     CExpr::List(v)
                 }
@@ -416,7 +416,7 @@ fn to_string(g: &Graph, v: &Val) -> Val {
 
 fn list_of(v: Val) -> Option<Vec<Val>> {
     match v {
-        Val::List(xs) => Some(xs),
+        Val::List(xs) => Some(Arc::unwrap_or_clone(xs)),
         Val::Edges(es) => Some(es.iter().map(|e| Val::Edge(*e)).collect()),
         Val::Path(p) | Val::Subgraph(p) => Some(p.nodes.iter().map(|&n| Val::Node(n)).collect()),
         _ => None,
@@ -552,12 +552,20 @@ impl CExpr {
                 let l = norm(lo.as_ref().and_then(|x| x.eval(env).as_num()), 0);
                 let h = norm(hi.as_ref().and_then(|x| x.eval(env).as_num()), n);
                 if l >= h {
-                    Val::List(Vec::new())
+                    Val::list(Vec::new())
                 } else {
-                    Val::List(xs[l as usize..h as usize].to_vec())
+                    Val::list(xs[l as usize..h as usize].to_vec())
                 }
             }
-            CExpr::List(xs) => Val::List(xs.iter().map(|x| x.eval(env)).collect()),
+            CExpr::List(xs) => {
+                let v = Val::list(xs.iter().map(|x| x.eval(env)).collect());
+                // Lists inside lists are shared, so their size can double
+                // with every step: count it.
+                if !env.cx.cancel.charge(v.units()) {
+                    return Val::Null;
+                }
+                v
+            }
             CExpr::Or(..) | CExpr::And(..) | CExpr::Not(_) | CExpr::Xor(..) | CExpr::Cmp(..) | CExpr::Regex(..) | CExpr::IsNull(..) | CExpr::HasLabel(..) | CExpr::Pattern(_) => {
                 Val::Bool(self.test(env))
             }
@@ -614,13 +622,17 @@ impl CExpr {
                     }
                     env.set_local(*slot, x.clone());
                     if pred.as_ref().is_none_or(|p| p.test(env)) {
-                        out.push(match map {
+                        let y = match map {
                             Some(m) => m.eval(env),
                             None => x,
-                        });
+                        };
+                        if !env.cx.cancel.charge(y.units()) {
+                            return Val::Null;
+                        }
+                        out.push(y);
                     }
                 }
-                Val::List(out)
+                Val::list(out)
             }
             CExpr::Case(subject, whens, default) => {
                 let s = subject.as_ref().map(|x| x.eval(env));
@@ -712,7 +724,7 @@ impl CExpr {
                     if g.has_flag(*id, flags::OWNED) {
                         v.push(Val::Str("Tag_Owned".into()));
                     }
-                    Val::List(v)
+                    Val::list(v)
                 }
                 _ => Val::Null,
             },
@@ -726,14 +738,14 @@ impl CExpr {
                 _ => Val::Null,
             },
             Func::Nodes => match &a0 {
-                Val::Path(p) | Val::Subgraph(p) => Val::List(p.nodes.iter().map(|&n| Val::Node(n)).collect()),
-                Val::Edge(e) => Val::List(vec![Val::Node(e.0), Val::Node(e.1)]),
+                Val::Path(p) | Val::Subgraph(p) => Val::list(p.nodes.iter().map(|&n| Val::Node(n)).collect()),
+                Val::Edge(e) => Val::list(vec![Val::Node(e.0), Val::Node(e.1)]),
                 _ => Val::Null,
             },
             Func::Rels => match &a0 {
-                Val::Path(p) | Val::Subgraph(p) => Val::List(p.edges.iter().map(|&e| Val::Edge(e)).collect()),
-                Val::Edges(es) => Val::List(es.iter().map(|&e| Val::Edge(e)).collect()),
-                Val::Edge(e) => Val::List(vec![Val::Edge(*e)]),
+                Val::Path(p) | Val::Subgraph(p) => Val::list(p.edges.iter().map(|&e| Val::Edge(e)).collect()),
+                Val::Edges(es) => Val::list(es.iter().map(|&e| Val::Edge(e)).collect()),
+                Val::Edge(e) => Val::list(vec![Val::Edge(*e)]),
                 _ => Val::Null,
             },
             Func::StartNode => match &a0 {
@@ -769,7 +781,7 @@ impl CExpr {
                     if !env.cx.cancel.charge(parts.len() + str_units(s.len())) {
                         return Val::Null;
                     }
-                    Val::List(parts)
+                    Val::list(parts)
                 }
                 _ => Val::Null,
             },
@@ -803,12 +815,12 @@ impl CExpr {
             },
             Func::Head => list_of(a0).and_then(|v| v.into_iter().next()).unwrap_or_default(),
             Func::Last => list_of(a0).and_then(|v| v.into_iter().last()).unwrap_or_default(),
-            Func::Tail => list_of(a0).map(|v| Val::List(v.into_iter().skip(1).collect())).unwrap_or_default(),
+            Func::Tail => list_of(a0).map(|v| Val::list(v.into_iter().skip(1).collect())).unwrap_or_default(),
             Func::Reverse => match a0 {
                 Val::Str(s) => Val::Str(s.chars().rev().collect()),
                 v => list_of(v).map(|mut v| {
                     v.reverse();
-                    Val::List(v)
+                    Val::list(v)
                 })
                 .unwrap_or_default(),
             },
@@ -820,9 +832,9 @@ impl CExpr {
                             ks.push(Val::Str(k));
                         }
                     }
-                    Val::List(ks)
+                    Val::list(ks)
                 }
-                Val::Map(m) => Val::List(m.iter().map(|(k, _)| Val::Str(k.clone())).collect()),
+                Val::Map(m) => Val::list(m.iter().map(|(k, _)| Val::Str(k.clone())).collect()),
                 _ => Val::Null,
             },
             Func::Properties => match &a0 {
@@ -874,7 +886,7 @@ impl CExpr {
                     out.push(Val::Num(x));
                     x += step;
                 }
-                Val::List(out)
+                Val::list(out)
             }
             Func::Datetime => {
                 let s = now_secs();
@@ -899,24 +911,24 @@ fn arith(cx: &crate::exec::Ctx, a: Val, op: ArOp, b: Val) -> Val {
     if op == ArOp::Add {
         match (a, b) {
             (Val::List(mut x), Val::List(y)) => {
-                if x.len() + y.len() > MAX_LIST || !cx.cancel.charge(x.len() + y.len()) {
+                if x.len() + y.len() > MAX_LIST || !cx.cancel.charge(Val::List(x.clone()).units() + Val::List(y.clone()).units()) {
                     return Val::Null;
                 }
-                x.extend(y);
+                Arc::make_mut(&mut x).extend(y.iter().cloned());
                 return Val::List(x);
             }
             (Val::List(mut x), y) => {
-                if x.len() >= MAX_LIST || !cx.cancel.charge(x.len() + 1) {
+                if x.len() >= MAX_LIST || !cx.cancel.charge(x.len() + 1 + y.units()) {
                     return Val::Null;
                 }
-                x.push(y);
+                Arc::make_mut(&mut x).push(y);
                 return Val::List(x);
             }
             (x, Val::List(mut y)) => {
-                if y.len() >= MAX_LIST || !cx.cancel.charge(y.len() + 1) {
+                if y.len() >= MAX_LIST || !cx.cancel.charge(y.len() + 1 + x.units()) {
                     return Val::Null;
                 }
-                y.insert(0, x);
+                Arc::make_mut(&mut y).insert(0, x);
                 return Val::List(y);
             }
             (x @ Val::Str(_), y) | (x, y @ Val::Str(_)) => {
@@ -1000,6 +1012,10 @@ impl AggSpec {
                 return true;
             }
         }
+        // A collected list or long string is held once per row.
+        if matches!(acc.state, AggState::Collect(_)) && !env.cx.cancel.charge(v.units()) {
+            return true;
+        }
         Self::apply(&mut acc.state, v)
     }
 
@@ -1007,9 +1023,24 @@ impl AggSpec {
     pub fn merge(&self, acc: &mut Acc, other: Acc) -> bool {
         let mut ok = true;
         if let (Some(mine), Some(theirs)) = (&mut acc.seen, other.seen) {
+            // In an order that does not depend on the hash set: the order the
+            // values were seen in for collect(), sorted for sums (floating
+            // point addition is order-dependent).
+            let theirs: Vec<Val> = match other.state {
+                AggState::Collect(b) => {
+                    ok = b.len() < MAX_COLLECT;
+                    b
+                }
+                AggState::Count(_) => theirs.into_iter().map(|v| v.0).collect(),
+                _ => {
+                    let mut v: Vec<Val> = theirs.into_iter().map(|v| v.0).collect();
+                    v.sort_by(sort_cmp);
+                    v
+                }
+            };
             for v in theirs {
-                if mine.insert(v.clone()) {
-                    ok &= Self::apply(&mut acc.state, v.0);
+                if mine.insert(VKey(v.clone())) {
+                    ok &= Self::apply(&mut acc.state, v);
                 }
             }
             return ok;
@@ -1090,7 +1121,7 @@ impl AggSpec {
     pub fn finish(&self, acc: Acc) -> Val {
         match acc.state {
             AggState::Count(n) => Val::Num(n as f64),
-            AggState::Collect(xs) => Val::List(xs),
+            AggState::Collect(xs) => Val::list(xs),
             AggState::Min(m) | AggState::Max(m) => m.unwrap_or_default(),
             AggState::Sum(s) => Val::Num(s),
             AggState::Avg(_, 0) => Val::Null,

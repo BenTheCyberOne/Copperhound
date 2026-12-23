@@ -20,8 +20,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// `(graph cache key, view epoch, unified Tier Zero, accepted finding ids)`.
-type Key = (u64, u64, bool, Vec<String>);
+/// `(graph cache key, view epoch, unified Tier Zero, accepted finding ids,
+/// analysis run)`.
+type Key = (u64, u64, bool, Vec<String>, u64);
 
 /// Recent results (one per environment view in use).
 #[derive(Default)]
@@ -43,6 +44,9 @@ impl Cache {
 /// `f`'s response for `who`'s graph and its scores; 202 while the findings
 /// are computing.
 fn with_scores(st: &AppState, who: &Principal, f: impl FnOnce(&Loaded, &Scored) -> Response) -> Response {
+    // Read before the findings: a mark made while this waits for the graph
+    // starts a new run, and the scores of old findings stay under the old one.
+    let run = st.analysis_run.load(Ordering::SeqCst);
     let a = match ready(st, who) {
         Ok(a) => a,
         Err(r) => return r,
@@ -55,8 +59,8 @@ fn with_scores(st: &AppState, who: &Principal, f: impl FnOnce(&Loaded, &Scored) 
         return (StatusCode::ACCEPTED, Json(json!({"status": "computing", "progress": 0}))).into_response();
     }
     let unified = st.settings.lock().analysis.unified_tier0;
-    let accepted: Vec<String> = crate::risk::active(st).into_keys().collect();
-    let key: Key = (l.cache_key(), st.view_epoch.load(Ordering::SeqCst), unified, accepted);
+    let accepted: Vec<String> = crate::risk::active_for(st, &a.findings, &l.graph).into_keys().collect();
+    let key: Key = (l.cache_key(), st.view_epoch.load(Ordering::SeqCst), unified, accepted, run);
     let g = &l.graph;
     if let Some(s) = st.identity_cache.0.lock().iter().find(|(k, _)| *k == key).map(|(_, s)| s.clone()) {
         return f(&l, &s);
@@ -69,7 +73,7 @@ fn with_scores(st: &AppState, who: &Principal, f: impl FnOnce(&Loaded, &Scored) 
         let mut c = st.identity_cache.0.lock();
         // Only the current generation and view epoch.
         let gen = crate::state::key_generation(key.0);
-        c.retain(|(k, _)| crate::state::key_generation(k.0) == gen && k.1 == key.1);
+        c.retain(|(k, _)| crate::state::key_generation(k.0) == gen && k.1 == key.1 && k.4 == key.4);
         c.insert(0, (key, s.clone()));
         c.truncate(CACHED);
     }

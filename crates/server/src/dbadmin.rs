@@ -48,6 +48,7 @@ pub struct ClearReq {
 
 /// Unload the active graph and remove every stored graph directory.
 fn unload_graph(st: &AppState) -> usize {
+    let _writing = st.graph_write.lock();
     let old = st.graph.write().take();
     st.generation.fetch_add(1, Ordering::SeqCst);
     drop(old); // unmap before deleting
@@ -68,6 +69,8 @@ fn unload_graph(st: &AppState) -> usize {
 
 /// Reopen the active graph so marks are re-applied from scratch.
 pub(crate) fn reload_graph(st: &Arc<AppState>) {
+    // Not while an ingest installs a graph: this would put the old one back.
+    let _writing = st.graph_write.lock();
     let dir = st.graph.read().as_ref().map(|l| l.dir.clone());
     if let Some(dir) = dir {
         match Graph::open(&dir) {

@@ -21,7 +21,8 @@ pub enum Val {
     Bool(bool),
     Num(f64),
     Str(String),
-    List(Vec<Val>),
+    /// Shared: a row is copied for every row made from it.
+    List(Arc<Vec<Val>>),
     Node(u32),
     /// One relationship.
     Edge(E),
@@ -48,7 +49,7 @@ impl Val {
             Value::Bool(b) => Val::Bool(b),
             Value::Number(n) => Val::Num(n.as_f64().unwrap_or(f64::NAN)),
             Value::String(s) => Val::Str(s),
-            Value::Array(a) => Val::List(a.into_iter().map(Val::from_json).collect()),
+            Value::Array(a) => Val::list(a.into_iter().map(Val::from_json).collect()),
             Value::Object(_) => Val::Str(v.to_string()),
         }
     }
@@ -92,6 +93,21 @@ impl Val {
         }
     }
     /// Table cell: nodes render as names, relationships as kind names.
+    pub fn list(items: Vec<Val>) -> Val {
+        Val::List(Arc::new(items))
+    }
+
+    /// Budget units this value takes when written out or copied: one per list
+    /// element, nested ones included, and one per 32 bytes of long strings.
+    /// Shared lists count every time they appear.
+    pub(crate) fn units(&self) -> usize {
+        match self {
+            Val::Str(s) => s.len() / 32,
+            Val::List(v) => v.iter().fold(v.len(), |n, x| n.saturating_add(x.units())),
+            _ => 0,
+        }
+    }
+
     pub fn to_json(&self, g: &Graph) -> Value {
         match self {
             Val::Null => Value::Null,
@@ -134,7 +150,7 @@ pub fn num_json(n: f64) -> Value {
 /// membership (collector properties are often lists).
 pub fn val_eq(a: &Val, b: &Val) -> bool {
     match (a, b) {
-        (Val::List(xs), Val::List(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| val_eq(x, y)),
+        (Val::List(xs), Val::List(ys)) => xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| val_eq(x, y)),
         (Val::List(xs), y) => xs.iter().any(|x| val_eq(x, y)),
         (Val::Null, Val::Null) => true,
         (Val::Null, _) | (_, Val::Null) => false,
@@ -182,7 +198,7 @@ pub fn sort_cmp(a: &Val, b: &Val) -> Ordering {
         (Val::Node(x), Val::Node(y)) => x.cmp(y),
         (Val::Edge(x), Val::Edge(y)) => x.cmp(y),
         (Val::List(x), Val::List(y)) => {
-            for (p, q) in x.iter().zip(y) {
+            for (p, q) in x.iter().zip(y.iter()) {
                 let o = sort_cmp(p, q);
                 if o != Ordering::Equal {
                     return o;
@@ -266,7 +282,7 @@ fn same(a: &Val, b: &Val) -> bool {
         (Val::Bool(x), Val::Bool(y)) => x == y,
         (Val::Num(x), Val::Num(y)) => x == y || (x.is_nan() && y.is_nan()),
         (Val::Str(x), Val::Str(y)) => x == y,
-        (Val::List(x), Val::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q)),
+        (Val::List(x), Val::List(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| same(p, q)),
         (Val::Node(x), Val::Node(y)) => x == y,
         (Val::Edge(x), Val::Edge(y)) => x == y,
         (Val::Edges(x), Val::Edges(y)) => x == y,
@@ -418,9 +434,9 @@ fn session_prop(g: &Graph, e: &E, key: &str) -> Val {
     match key {
         "lastseen" => time(m.last_seen),
         "firstseen" => time(m.first_seen),
-        "sessionsources" => Val::List(ch_store::session_source::names(m.sources).into_iter().map(|s| Val::Str(s.to_string())).collect()),
+        "sessionsources" => Val::list(ch_store::session_source::names(m.sources).into_iter().map(|s| Val::Str(s.to_string())).collect()),
         _ if m.logon_types == 0 => Val::Null,
-        _ => Val::List((0..16).filter(|t| m.logon_types & (1 << t) != 0).map(|t| Val::Num(t as f64)).collect()),
+        _ => Val::list((0..16).filter(|t| m.logon_types & (1 << t) != 0).map(|t| Val::Num(t as f64)).collect()),
     }
 }
 
@@ -434,7 +450,7 @@ pub fn val_prop(g: &Graph, v: &Val, key: &str) -> Val {
             _ => Val::Null,
         },
         Val::Edges(es) => match key {
-            "kind" | "type" => Val::List(es.iter().map(|e| Val::Str(g.edge_kind_name(e.2).to_string())).collect()),
+            "kind" | "type" => Val::list(es.iter().map(|e| Val::Str(g.edge_kind_name(e.2).to_string())).collect()),
             "length" => Val::Num(es.len() as f64),
             _ => Val::Null,
         },

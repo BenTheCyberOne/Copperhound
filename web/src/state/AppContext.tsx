@@ -6,6 +6,7 @@ import { runLayout } from "../graph/layout";
 import { GraphStore, nodeKey } from "../graph/store";
 import { useSettings } from "../settings/SettingsContext";
 import { useCatalog } from "./CatalogContext";
+import { useZones } from "./ZonesContext";
 import { ownLimitReached } from "../util/queryLimit";
 
 export type SidebarTab = "path" | "queries" | "tier0";
@@ -68,10 +69,13 @@ interface AppState {
   busy: boolean;
   track: <T>(p: Promise<T>) => Promise<T>;
   loadResult: (result: GraphResult, opts?: LoadOptions) => void;
+  /** Selects an object from the server's current graph, drawing it first when needed. */
+  openNode: (n: Node) => void;
   /** Re-applies the configured layout to the whole canvas. */
   relayout: (onDone?: () => void) => void;
   expand: (id: NodeId, dir: Direction, kind?: string) => Promise<void>;
-  setMarks: (id: NodeId, marks: MarksRequest) => Promise<void>;
+  /** False when the marks were not changed (the reason was shown). */
+  setMarks: (id: NodeId, marks: MarksRequest) => Promise<boolean>;
   /** Node whose Tier Zero mark is about to be removed (confirmation dialog open). */
   tier0Unmark: Node | null;
   requestTier0Unmark: (node: Node | null) => void;
@@ -92,10 +96,13 @@ const Ctx = createContext<AppState | null>(null);
 /** Max ids per /nodes, /nodes/resolve and /subgraph call. */
 const BATCH = 5000;
 const STALE_CANVAS = "The data was rebuilt since this canvas was drawn. Reload the canvas first.";
+const REPLACED_CANVAS = "The data was rebuilt since the last canvas was drawn, so this result replaced it.";
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const { settings, update } = useSettings();
   const catalog = useCatalog();
+  const { refreshHealth } = catalog;
+  const { reload: reloadZones } = useZones();
   const [store] = useState(() => new GraphStore());
   const [selectedId, setSelectedId] = useState<NodeId | null>(null);
   const [pathFrom, setPathFrom] = useState<Node | null>(null);
@@ -165,13 +172,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [settings.layout, settings.fa2, store],
   );
 
+  // A drawn node's id would load another object from the rebuilt graph.
+  const select = useCallback(
+    (id: NodeId | null) => {
+      if (id !== null && stale) {
+        notify(STALE_CANVAS, "warn");
+        return;
+      }
+      setSelectedId(id);
+    },
+    [notify, stale],
+  );
+
   const loadResult = useCallback(
     (result: GraphResult, opts: LoadOptions = {}) => {
-      const replace = !addToCanvas && !opts.forceMerge;
+      const from = result.generation ?? generation;
+      // Ids of two generations never share a canvas: they name different objects.
+      const outdated =
+        store.graph.order > 0 && ((store.generation !== null && from !== null && store.generation !== from) || result.nodes.some((n) => store.isOther(n)));
+      if (outdated && (addToCanvas || opts.forceMerge)) notify(REPLACED_CANVAS, "warn");
+      // The server is ahead of (or behind) the last health check: ask again.
+      if (outdated || from !== generation) refreshHealth();
+      const replace = outdated || (!addToCanvas && !opts.forceMerge);
       const fresh = replace || store.graph.order === 0;
       // Merge first: Back must save the old canvas with the generation its ids belong to.
       const outcome = store.merge(result, replace);
-      if (fresh) store.generation = generation;
+      if (fresh) store.generation = from;
       if (opts.path) {
         store.path = { paths: allHops(result), nodes: result.nodes };
         store.setHighlight(result.nodes.map((n) => n.id), result.edges);
@@ -209,7 +235,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // A query that stopped at its own LIMIT is not truncated in any surprising way.
       if (result.truncated && ownLimitReached(result) === null) notify("The server truncated this result (limit reached).", "warn");
     },
-    [addToCanvas, generation, notify, settings.autoLayout, settings.fa2, settings.layout, store],
+    [addToCanvas, generation, notify, refreshHealth, settings.autoLayout, settings.fa2, settings.layout, store],
+  );
+
+  const openNode = useCallback(
+    (n: Node) => {
+      if (!stale && store.has(n.id) && !store.isOther(n)) {
+        setSelectedId(n.id);
+        return;
+      }
+      loadResult({ nodes: [n], edges: [], truncated: false, elapsed_ms: 0 }, { forceMerge: true, select: n.id });
+    },
+    [loadResult, stale, store],
   );
 
   const expand = useCallback(
@@ -237,7 +274,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const onCanvas = store.has(id);
       if (stale && onCanvas) {
         notify(STALE_CANVAS, "warn");
-        return;
+        return false;
       }
       // The server checks the generation too: an ingest can finish between
       // loading the node and marking it.
@@ -246,11 +283,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const node = await track(api.setMarks(id, { ...marks, generation: from }));
         store.updateNode(node);
         setMarksVersion((v) => v + 1);
+        // Zone counts, members and canvas rings follow the Tier Zero marks.
+        if (marks.tier0 !== undefined) reloadZones();
+        return true;
       } catch (e) {
         notify(errorMessage(e), "error");
+        return false;
       }
     },
-    [generation, notify, stale, store, track],
+    [generation, notify, reloadZones, stale, store, track],
   );
 
   const reloadCanvas = useCallback(async () => {
@@ -315,7 +356,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       store,
       selectedId,
-      select: setSelectedId,
+      select,
+      openNode,
       pathFrom,
       pathTo,
       setPathFrom,
@@ -363,6 +405,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       marksVersion,
       pending,
       track,
+      select,
+      openNode,
       loadResult,
       relayout,
       expand,

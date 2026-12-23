@@ -177,7 +177,9 @@ pub struct Plan {
 }
 
 /// Targets plus everything that reaches them through group membership only
-/// (members of Tier Zero groups are Tier Zero in practice).
+/// (members of Tier Zero groups are Tier Zero in practice). Stops at broad
+/// built-in groups, as ingest does when it marks Tier Zero: with Domain Users
+/// nested in such a group everyone is exposed, not protected.
 pub fn expand_membership(g: &Graph, targets: &[u32]) -> Vec<u32> {
     let kinds = [ek::MEMBER_OF, ch_model::ek_of("AZMemberOf")];
     let mut seen = vec![false; g.node_count()];
@@ -192,9 +194,12 @@ pub fn expand_membership(g: &Graph, targets: &[u32]) -> Vec<u32> {
     while head < out.len() {
         let v = out[head];
         head += 1;
+        if ch_model::is_broad_group(g.oid(v)) {
+            continue;
+        }
         let (ss, ks) = g.in_edges(v);
         for (&u, k) in ss.iter().zip(ks) {
-            if kinds.contains(k) && !seen[u as usize] {
+            if kinds.contains(k) && !seen[u as usize] && !ch_model::is_broad_group(g.oid(u)) {
                 seen[u as usize] = true;
                 out.push(u);
             }

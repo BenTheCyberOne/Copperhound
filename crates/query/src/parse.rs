@@ -49,6 +49,11 @@ const MAX_DEPTH: usize = 200;
 const STEPS_PER_TOKEN: usize = 256;
 /// Pattern predicates nested in one another's property maps.
 const MAX_PATTERN_NESTING: usize = 8;
+/// Relationships in one pattern, and patterns in one MATCH: matching uses
+/// stack for each of them.
+const MAX_PATTERN_PARTS: usize = 256;
+/// Clauses of one query: each hands its rows to the next from inside itself.
+const MAX_CLAUSES: usize = 256;
 /// Maximum query text length.
 pub const MAX_QUERY_LEN: usize = 256 * 1024;
 
@@ -258,6 +263,8 @@ pub struct Parser<'s> {
     pattern_depth: usize,
     /// A limit was hit: the error stands, whatever alternative is tried next.
     fatal: bool,
+    /// Comparison chains (`a < b < c`) parsed so far.
+    chains: usize,
     /// Custom node kinds of the target graph (labels resolve to `Raw`).
     custom: &'s [String],
     /// Accept unknown labels (syntax check without a graph).
@@ -283,7 +290,7 @@ fn parse_opts(src: &str, custom: &[String], lenient: bool) -> Result<Query, Quer
     if src.len() > MAX_QUERY_LEN {
         return Err(QueryError::at(format!("query text exceeds {MAX_QUERY_LEN} bytes"), 0));
     }
-    let mut p = Parser { src, toks: Lexer::tokens(src)?, p: 0, depth: 0, steps: 0, pattern_depth: 0, fatal: false, custom, lenient };
+    let mut p = Parser { src, toks: Lexer::tokens(src)?, p: 0, depth: 0, steps: 0, pattern_depth: 0, chains: 0, fatal: false, custom, lenient };
     let q = p.query()?;
     while p.peek() == &Tok::Semicolon {
         p.bump();
@@ -443,6 +450,9 @@ impl<'s> Parser<'s> {
     fn single_query(&mut self) -> Result<SingleQuery, QueryError> {
         let mut clauses = Vec::new();
         loop {
+            if clauses.len() >= MAX_CLAUSES {
+                return Err(self.err(format!("query is too long (more than {MAX_CLAUSES} clauses)")));
+            }
             let pos = self.pos();
             if self.is_kw("MATCH") || (self.is_kw("OPTIONAL") && self.is_kw_at(1, "MATCH")) {
                 let optional = self.eat_kw("OPTIONAL");
@@ -451,6 +461,9 @@ impl<'s> Parser<'s> {
                 while self.peek() == &Tok::Comma {
                     self.bump();
                     patterns.push(self.pattern()?);
+                    if patterns.iter().map(|p| p.rels.len() + 1).sum::<usize>() > MAX_PATTERN_PARTS + 1 {
+                        return Err(self.err(format!("MATCH is too long (more than {MAX_PATTERN_PARTS} patterns and relationships)")));
+                    }
                 }
                 let filter = if self.eat_kw("WHERE") { Some(self.expr()?) } else { None };
                 clauses.push(Clause::Match { optional, patterns, filter });
@@ -589,6 +602,11 @@ impl<'s> Parser<'s> {
             if c.1.len() != 1 {
                 return Err(QueryError::at("shortestPath/allShortestPaths need exactly one relationship: (a)-[*]->(b)", pos));
             }
+            if let (Some(a), Some(b)) = (&c.0[0].var, &c.0[1].var) {
+                if a == b {
+                    return Err(QueryError::sem_at(format!("shortest and cheapest paths need two different ends; '{a}' is at both"), c.0[1].pos));
+                }
+            }
             if let PathFn::Cheapest(_) = func {
                 let r = &c.1[0];
                 if r.dir == Dir::Both {
@@ -609,6 +627,10 @@ impl<'s> Parser<'s> {
         let mut nodes = vec![self.node()?];
         let mut rels = Vec::new();
         while matches!(self.peek(), Tok::Minus | Tok::BackArrow) {
+            if rels.len() >= MAX_PATTERN_PARTS {
+                self.fatal = true;
+                return Err(self.err(format!("pattern is too long (more than {MAX_PATTERN_PARTS} relationships)")));
+            }
             rels.push(self.rel()?);
             nodes.push(self.node()?);
         }
@@ -828,6 +850,9 @@ impl<'s> Parser<'s> {
 
     fn cmp_expr_chain(&mut self) -> Result<Expr, QueryError> {
         let mut e = self.add_expr()?;
+        // `a < b < c` means `a < b AND b < c`: the right operand of the last
+        // comparison, and the count of such chains when it was parsed.
+        let mut last: Option<(Expr, bool)> = None;
         loop {
             let op = match self.peek() {
                 Tok::Eq => Some(CmpOp::Eq),
@@ -842,9 +867,23 @@ impl<'s> Parser<'s> {
             if let Some(op) = op {
                 self.bump();
                 self.enter()?;
-                e = Expr::Cmp(Box::new(e), op, Box::new(self.add_expr()?));
+                let chains = self.chains;
+                let rhs = self.add_expr()?;
+                let nested = self.chains != chains;
+                e = match last.take().filter(|_| op != CmpOp::Regex) {
+                    // The middle operand is evaluated in both comparisons, so
+                    // chains inside it would double the work per level.
+                    Some((_, true)) => return Err(self.err("comparison chains are nested in one another: join them with AND")),
+                    Some((mid, false)) => {
+                        self.chains += 1;
+                        Expr::And(Box::new(e), Box::new(Expr::Cmp(Box::new(mid), op, Box::new(rhs.clone()))))
+                    }
+                    None => Expr::Cmp(Box::new(e), op, Box::new(rhs.clone())),
+                };
+                last = (op != CmpOp::Regex).then_some((rhs, nested));
                 continue;
             }
+            last = None;
             if self.is_kw("STARTS") && self.is_kw_at(1, "WITH") {
                 self.bump();
                 self.bump();

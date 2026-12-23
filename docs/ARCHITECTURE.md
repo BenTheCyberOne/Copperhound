@@ -405,7 +405,7 @@ that need the built graph (`postprocess::PASSES`):
 - `repl`: membership-aware `DCSync` and `SyncLAPSPassword` (replication
   rights propagated down `MemberOf` from their holders, per domain in
   parallel; memory is proportional to the holders' transitive members)
-- `ad`: forest closure and `CoerceToTGT`
+- `ad`: forest closure and `CoerceToTGT` (not from domain controllers)
 - `adcs`: CA chains and ESC edges
 - `azure`: tenant role membership, and rights of object-scoped roles
 - `hybrid`: AD ↔ Entra links, Entra Connect, Seamless SSO

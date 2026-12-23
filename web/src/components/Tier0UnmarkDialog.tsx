@@ -37,9 +37,10 @@ export function Tier0UnmarkDialog() {
   const ready = r.length > 0 && (!builtin || understood);
   const confirm = async () => {
     setBusy(true);
-    await setMarks(node.id, { tier0: false, reason: r, ...(builtin ? { confirm_builtin: true } : {}) });
+    const done = await setMarks(node.id, { tier0: false, reason: r, ...(builtin ? { confirm_builtin: true } : {}) });
     setBusy(false);
-    close();
+    // On an error (shown by setMarks) the dialog and the typed reason stay.
+    if (done) close();
   };
   const group = node.kind === "Group" || node.kind === "AZGroup";
   return (

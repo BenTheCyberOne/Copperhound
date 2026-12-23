@@ -777,7 +777,7 @@ pub fn alert_event(s: &Siem, a: &crate::alerts::Alert) {
 }
 
 /// Posture and finding status for a newly recorded snapshot.
-pub fn after_snapshot(st: &AppState, snapshot_id: &str, findings: &[ch_analysis::findings::FindingResult]) {
+pub fn after_snapshot(st: &AppState, snapshot_id: &str, findings: &[ch_analysis::findings::FindingResult], accepted: &std::collections::BTreeMap<String, crate::risk::Acceptance>) {
     let s = &st.siem;
     if !s.enabled() {
         return;
@@ -805,7 +805,6 @@ pub fn after_snapshot(st: &AppState, snapshot_id: &str, findings: &[ch_analysis:
     let from: ch_analysis::posture::SnapshotItems = prev.map(|p| load_json(&st.snapshot_items_path(&p.snapshot_id))).unwrap_or_default();
     let diffs: BTreeMap<String, ch_analysis::posture::FindingDiff> =
         ch_analysis::posture::diff(&from, &to, 10).into_iter().map(|d| (d.id.clone(), d)).collect();
-    let accepted = crate::risk::active(st);
     let labels = |v: &[ch_analysis::posture::ItemLabel]| v.iter().map(|l| l.label.clone()).collect::<Vec<_>>();
     // Findings with items now, then those whose items all went away (they
     // are no longer among `findings`, only in the diff).

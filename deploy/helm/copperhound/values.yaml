@@ -11,7 +11,9 @@ imagePullSecrets: []
 adminPassword: ""
 existingAdminSecret: ""
 
-# Extra environment (e.g. RUST_LOG).
+# Extra environment (e.g. RUST_LOG). Behind an ingress set
+# COPPERHOUND_TRUSTED_PROXIES to its address range, so lockouts and the audit
+# log see the real client address.
 env: {}
 
 # Active / standby. Two replicas share one volume; only the instance holding

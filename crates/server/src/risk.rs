@@ -104,8 +104,10 @@ pub fn active_for(st: &AppState, findings: &[ch_analysis::findings::FindingResul
         if f.truncated || acc.len() < f.items.len() {
             continue;
         }
-        if f.item_labels(g).iter().all(|(k, _)| acc.contains_key(k)) {
-            let latest = acc.values().max_by(|x, y| x.accepted_at.cmp(&y.accepted_at)).expect("non-empty").clone();
+        // Only the acceptances of these items: others may be in environments
+        // the caller does not see.
+        let Some(own) = f.item_labels(g).iter().map(|(k, _)| acc.get(k)).collect::<Option<Vec<_>>>() else { continue };
+        if let Some(latest) = own.into_iter().max_by(|x, y| x.accepted_at.cmp(&y.accepted_at)).cloned() {
             out.insert(f.def.id.to_string(), Acceptance { reason: format!("Every item accepted one by one (latest: {})", latest.reason), ..latest });
         }
     }

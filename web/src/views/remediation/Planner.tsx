@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage } from "../../api/client";
 import type { GraphResult, PlanResponse, PlanStep } from "../../api/types";
 import { formatPercent, TimeChart } from "../../components/charts/TimeChart";
@@ -25,7 +25,7 @@ function stepsGraph(steps: PlanStep[]): GraphResult {
 }
 
 export function Planner() {
-  const { edgeKinds } = useCatalog();
+  const { edgeKinds, generation } = useCatalog();
   const { settings } = useSettings();
   const { track, loadResult, notify } = useApp();
   const fix = useFixList();
@@ -40,6 +40,8 @@ export function Planner() {
   const [respectCost, setRespectCost] = useState(true);
   const [liveFirst, setLiveFirst] = useState(false);
   const [plan, setPlan] = useState<PlanResponse | null>(null);
+  /** Graph generation the plan's node ids belong to. */
+  const [planGen, setPlanGen] = useState<number | null>(null);
   /** The zone the shown plan was made for (the picker may have changed since). */
   const [planZone, setPlanZone] = useState("tier0");
   const [error, setError] = useState<string | null>(null);
@@ -51,10 +53,19 @@ export function Planner() {
     [edgeKinds],
   );
 
+  // The old ids would name other objects in the fix list and on the canvas.
+  useEffect(() => {
+    if (!plan || planGen === null || planGen === generation) return;
+    setPlan(null);
+    setHandOff(null);
+    setError("The data was rebuilt since this plan was made. Build it again.");
+  }, [generation, plan, planGen]);
+
   const run = async () => {
     setRunning(true);
     setError(null);
     setPlanZone(zone);
+    setPlanGen(generation);
     try {
       setPlan(
         await track(

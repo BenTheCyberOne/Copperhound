@@ -1,9 +1,15 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { TableData } from "../state/AppContext";
 import { cellText as cell, downloadCsv } from "../util/csv";
 import { asDate, TIME_KEY } from "./propertyGroups";
 
+/** Rows drawn at a time: a result can hold 100,000. */
+const PAGE = 500;
+
 export function ResultTable({ table, tabs, onClose }: { table: TableData; tabs?: ReactNode; onClose: () => void }) {
+  const [shown, setShown] = useState(PAGE);
+  useEffect(() => setShown(PAGE), [table]);
+  const hidden = table.rows.length - shown;
   return (
     <section className="result-panel" aria-label="Tabular query result">
       <div className="result-head">
@@ -34,7 +40,7 @@ export function ResultTable({ table, tabs, onClose }: { table: TableData; tabs?:
             </tr>
           </thead>
           <tbody>
-            {table.rows.map((r, i) => (
+            {table.rows.slice(0, shown).map((r, i) => (
               <tr key={i}>
                 {r.map((v, j) => {
                   // Timestamp columns (e.g. u.lastlogontimestamp) are shown as dates; CSV keeps raw values.
@@ -49,6 +55,13 @@ export function ResultTable({ table, tabs, onClose }: { table: TableData; tabs?:
             ))}
           </tbody>
         </table>
+        {hidden > 0 && (
+          <div className="canvas-table-more">
+            <button type="button" className="small" onClick={() => setShown(shown + PAGE)}>
+              Show {Math.min(PAGE, hidden)} more ({hidden.toLocaleString()} hidden)
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

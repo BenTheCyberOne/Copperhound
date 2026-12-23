@@ -215,8 +215,10 @@ pub fn section(g: &Graph) -> Option<Vec<Block>> {
             d30,
             if one { "needs" } else { "need" }
         ));
-    } else if ok > 0 {
+    } else if ok > 0 && ok == inv.len() - pq {
         s.push_str(" Every quantum-vulnerable one expires before its deadline.");
+    } else if ok > 0 {
+        s.push_str(&format!(" {ok} {} before {} deadline.", if ok == 1 { "expires" } else { "expire" }, if ok == 1 { "its" } else { "their" }));
     }
     if weak > 0 {
         s.push_str(&format!(" {weak} already {} below 112-bit security.", if weak == 1 { "falls" } else { "fall" }));

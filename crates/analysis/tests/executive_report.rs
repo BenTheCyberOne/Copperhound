@@ -131,9 +131,10 @@ fn change_since_previous_snapshot() {
     assert!(delta.starts_with("▲") && delta.ends_with("since 2026-11-20"), "{delta}");
     let crit_high = findings.iter().filter(|f| matches!(f.def.severity, Severity::Critical | Severity::High)).count();
     let (delta, tone) = k[3].delta.clone().expect("finding delta");
-    match crit_high.cmp(&3) {
-        std::cmp::Ordering::Greater => assert_eq!((delta, tone), (format!("▲ {} more than before", crit_high - 3), Tone::Bad)),
-        std::cmp::Ordering::Less => assert_eq!((delta, tone), (format!("▼ {} fewer than before", 3 - crit_high), Tone::Good)),
+    // Three before, one of them accepted since: accepted findings do not count on either side.
+    match crit_high.cmp(&2) {
+        std::cmp::Ordering::Greater => assert_eq!((delta, tone), (format!("▲ {} more than before", crit_high - 2), Tone::Bad)),
+        std::cmp::Ordering::Less => assert_eq!((delta, tone), (format!("▼ {} fewer than before", 2 - crit_high), Tone::Good)),
         std::cmp::Ordering::Equal => assert_eq!((delta.as_str(), tone), ("same as before", Tone::Normal)),
     }
     let ps = paras(&d);
@@ -210,4 +211,106 @@ fn first_assessment_has_no_history() {
     let other = vec![snapshot("s0", "2026-11-01T00:00:00Z", 80.0, 4, &[], &[])];
     let d = executive_doc(&ReportInput { posture: &other, ..input });
     assert_eq!(headings(&d)[0], "Since the last assessment");
+}
+
+fn base<'a>(g: &'a ch_store::Graph, rep: &'a ch_engine::Tier0Report, findings: &'a [ch_analysis::findings::FindingResult]) -> ReportInput<'a> {
+    ReportInput {
+        title: "Assessment",
+        generated_at: "2026-12-03T10:00:00Z",
+        snapshot_id: "s2",
+        graph: g,
+        tier0: rep,
+        findings,
+        posture: &[],
+        plan: None,
+        items_per_finding: 10,
+        accepted: &[],
+        zones: &[],
+        cross_zone_plan: None,
+        filter: None,
+    }
+}
+
+/// Accepting a risk is not an improvement: the counts of earlier snapshots,
+/// which include it, are compared without it.
+#[test]
+fn accepting_a_risk_changes_no_trend() {
+    let g = graph("accept");
+    let tier0 = g.nodes_with_flag(flags::TIER0);
+    let rep = exposure_with(&g, &tier0, &Removal::default(), 10);
+    let mut findings = evaluate(&g, &tier0, &ch_query::Cancel::never(), &|_, _| {});
+    findings.retain(|f| f.def.id == "tier0-control");
+    let sev = |s: Severity| if s == Severity::Critical { "critical" } else { "high" };
+    let mut n = BTreeMap::from([("critical", 0u64), ("high", 0u64)]);
+    for id in ["tier0-control", "kerberoastable-privileged"] {
+        *n.get_mut(sev(CATALOG.iter().find(|d| d.id == id).unwrap().severity)).unwrap() += 1;
+    }
+    let sevs: Vec<(&str, u64)> = n.into_iter().collect();
+    let posture = vec![snapshot("s1", "2026-11-20T00:00:00Z", 80.0, 4, &sevs, &[("tier0-control", 4), ("kerberoastable-privileged", 1)]), snapshot("s2", "2026-12-03T00:00:00Z", 80.0, 4, &sevs, &[("tier0-control", 4), ("kerberoastable-privileged", 1)])];
+    let accepted = vec![AcceptedRisk {
+        id: "kerberoastable-privileged".into(),
+        title: title("kerberoastable-privileged").into(),
+        severity: Severity::High,
+        items: 1,
+        reason: "planned".into(),
+        accepted_by: "admin".into(),
+        accepted_at: "2026-12-01T00:00:00Z".into(),
+        expires_at: None,
+    }];
+    let input = ReportInput { posture: &posture, accepted: &accepted, ..base(&g, &rep, &findings) };
+    let d = executive_doc(&input);
+    let Block::Kpis(k) = &d.blocks[0] else { panic!() };
+    assert_eq!(k[3].delta, Some(("same as before".to_string(), Tone::Normal)));
+    assert!(!paras(&d).iter().any(|p| p.contains("findings 1 → 0") || p.contains("findings 2 → 1")), "{:#?}", paras(&d));
+    // Not measured per finding (an environment's report): no claim about it.
+    for f in &mut findings {
+        f.exposure = None;
+    }
+    let d = executive_doc(&base(&g, &rep, &findings));
+    assert!(!paras(&d).iter().any(|p| p.starts_with("No single finding")), "{:#?}", paras(&d));
+}
+
+#[test]
+fn an_empty_plan_is_not_a_missing_one() {
+    let g = graph("noplan");
+    let tier0 = g.nodes_with_flag(flags::TIER0);
+    let rep = exposure_with(&g, &tier0, &Removal::default(), 10);
+    let findings = evaluate(&g, &tier0, &ch_query::Cancel::never(), &|_, _| {});
+    let says = |truncated: bool, needle: &str| {
+        let p = ch_analysis::simulate::Plan { baseline: 4, steps: vec![], truncated };
+        let ps = paras(&executive_doc(&ReportInput { plan: Some(&p), ..base(&g, &rep, &findings) }));
+        assert!(ps.iter().any(|p| p.contains(needle)) && !ps.iter().any(|p| p.contains("not computed")), "{ps:#?}");
+    };
+    says(false, "found no object whose removable relationships");
+    says(true, "ran out of time");
+}
+
+/// Domain Users nested in a Tier Zero group exposes everyone; the plan starts
+/// from the same number and proposes to undo the nesting.
+#[test]
+fn plan_covers_a_broad_group_in_tier_zero() {
+    let d = std::env::temp_dir().join(format!("ch-exec-broad-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    let id = |r: u32| format!("{D}-{r}");
+    let mut nodes = vec![
+        json!({"id": id(512), "kinds": ["Group", "Tag_Tier_Zero"], "properties": {"name": "DOMAIN ADMINS@EXAMPLE.TEST"}}),
+        json!({"id": id(513), "kinds": ["Group"], "properties": {"name": "DOMAIN USERS@EXAMPLE.TEST"}}),
+        json!({"id": id(1500), "kinds": ["Group"], "properties": {"name": "HELPDESK@EXAMPLE.TEST"}}),
+    ];
+    let edge = |a: u32, b: u32| json!({"kind": "MemberOf", "start": {"value": id(a)}, "end": {"value": id(b)}});
+    let mut edges = vec![edge(513, 1500), edge(1500, 512)];
+    for i in 1100..1105 {
+        nodes.push(json!({"id": id(i), "kinds": ["User"], "properties": {"name": format!("U{i}@EXAMPLE.TEST"), "enabled": true}}));
+        edges.push(edge(i, 513));
+    }
+    fs::write(d.join("og.json"), json!({"graph": {"nodes": nodes, "edges": edges}}).to_string()).unwrap();
+    let g = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap().graph;
+    let _ = fs::remove_dir_all(&d);
+    let tier0 = g.nodes_with_flag(flags::TIER0);
+    let rep = exposure_with(&g, &tier0, &Removal::default(), 10);
+    assert_eq!(rep.exposed_principals, 5);
+    let p = plan(&g, &tier0, &PlanOptions { steps: 3, protect_target_membership: true, ..Default::default() }, &ch_query::Cancel::never());
+    assert_eq!((p.baseline, p.steps.len(), p.steps[0].exposed_after), (5, 1, 0));
+    assert_eq!(g.oid(p.steps[0].node), id(513));
 }

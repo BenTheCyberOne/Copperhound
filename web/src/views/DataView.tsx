@@ -14,20 +14,15 @@ import { MergeHelp } from "../components/MergeHelp";
 import { collectedSourceLabel, LOGON_FORMATS, MERGE_POLICY_HELP, sourceWarnings } from "../util/sources";
 import { SourcesSection } from "./SourcesSection";
 import { EmptyState } from "../components/StatusView";
+import { acceptAttr, DEFAULT_EXTENSIONS } from "../util/uploads";
 
 const fmt = new Intl.NumberFormat();
 /** Fallback when /health has no limits (older servers). */
-const DEFAULT_EXTENSIONS = [".json", ".zip", ".ldif", ".ldf", ".ldif.gz", ".dat", ".csv", ".txt"];
 
 /**
  * The file picker matches `accept` against the last extension only, so ".ldif.gz" also
  * needs ".gz" there; the full name is still checked before uploading.
  */
-function acceptAttr(extensions: string[]): string {
-  const last = extensions.map((e) => `.${e.split(".").pop()}`);
-  return [...new Set([...extensions, ...last])].join(",");
-}
-
 function humanSize(bytes: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let v = bytes;

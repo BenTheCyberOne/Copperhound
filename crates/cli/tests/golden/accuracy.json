@@ -7,7 +7,7 @@
       "add-to-privileged-groups": "0:0000000000000000 truncated=false",
       "add-to-tier0-groups": "0:0000000000000000 truncated=false",
       "adhoc-00": "14:854e36cd2dd92198 truncated=false",
-      "adhoc-01": "41:8202a86798c8a863 truncated=false",
+      "adhoc-01": "40:8cdd15971abb56a2 truncated=false",
       "adhoc-02": "1:a9c5d801eacbfd1a truncated=false",
       "adhoc-03": "1:2b6ec3d7e03616db truncated=false",
       "adhoc-04": "1:2c0ed48ba9773d9b truncated=false",
@@ -247,7 +247,6 @@
         "AllowedToAct": "1:7ee67758e92db527",
         "AllowedToDelegate": "1:1aad2b67921f9262",
         "ClaimSpecialIdentity": "9:da2ea56c647614a4",
-        "CoerceToTGT": "1:a1a7da06f81fb495",
         "Contains": "34:ada15356a158d84a",
         "CrossForestTrust": "2:c9dfafd0ce5ca236",
         "DCFor": "1:a1a7da06f81fb495",
@@ -302,12 +301,10 @@
     "plan": {
       "baseline": 6,
       "steps": [
-        "BOB@CORP.LOCAL cut=1 after=5 edges=8:9a7d516de44ff82a",
-        "FS01.CORP.LOCAL cut=1 after=4 edges=1:726eda70b9e9a2d4",
-        "WS01.CORP.LOCAL cut=1 after=3 edges=2:ecbc200766084ef6",
-        "GMSA_WEB$@CORP.LOCAL cut=1 after=2 edges=1:f4cad665f6a1d524",
-        "SVC_SYNC@CORP.LOCAL cut=1 after=1 edges=3:ec58daf9645e3bbb",
-        "CAROL@CORP.LOCAL cut=1 after=0 edges=3:4f86cb0d6fd4c9f3"
+        "AUTHENTICATED USERS@CORP.LOCAL cut=3 after=3 edges=1:04bb85081d3a0758",
+        "BOB@CORP.LOCAL cut=1 after=2 edges=6:88c282897b00fec8",
+        "SVC_SYNC@CORP.LOCAL cut=1 after=1 edges=2:868b2220f39dd1b0",
+        "CAROL@CORP.LOCAL cut=1 after=0 edges=2:d0cd31c9f7dfeeb3"
       ]
     },
     "tier0_per_realm": {
@@ -353,7 +350,7 @@
       "add-to-privileged-groups": "0:0000000000000000 truncated=false",
       "add-to-tier0-groups": "0:0000000000000000 truncated=false",
       "adhoc-00": "14:854e36cd2dd92198 truncated=false",
-      "adhoc-01": "41:8202a86798c8a863 truncated=false",
+      "adhoc-01": "40:8cdd15971abb56a2 truncated=false",
       "adhoc-02": "1:2b6ec3d7e03616db truncated=false",
       "adhoc-03": "1:2b6ec3d7e03616db truncated=false",
       "adhoc-04": "1:100badf0feab1cc5 truncated=false",
@@ -593,7 +590,6 @@
         "AllowedToAct": "1:7ee67758e92db527",
         "AllowedToDelegate": "1:1aad2b67921f9262",
         "ClaimSpecialIdentity": "9:da2ea56c647614a4",
-        "CoerceToTGT": "1:a1a7da06f81fb495",
         "Contains": "34:ada15356a158d84a",
         "CrossForestTrust": "2:c9dfafd0ce5ca236",
         "DCFor": "1:a1a7da06f81fb495",
@@ -648,12 +644,10 @@
     "plan": {
       "baseline": 6,
       "steps": [
-        "BOB@CORP.LOCAL cut=1 after=5 edges=8:9a7d516de44ff82a",
-        "FS01.CORP.LOCAL cut=1 after=4 edges=1:726eda70b9e9a2d4",
-        "WS01.CORP.LOCAL cut=1 after=3 edges=2:ecbc200766084ef6",
-        "GMSA_WEB$@CORP.LOCAL cut=1 after=2 edges=1:f4cad665f6a1d524",
-        "SVC_SYNC@CORP.LOCAL cut=1 after=1 edges=3:ec58daf9645e3bbb",
-        "CAROL@CORP.LOCAL cut=1 after=0 edges=3:4f86cb0d6fd4c9f3"
+        "AUTHENTICATED USERS@CORP.LOCAL cut=3 after=3 edges=1:04bb85081d3a0758",
+        "BOB@CORP.LOCAL cut=1 after=2 edges=6:88c282897b00fec8",
+        "SVC_SYNC@CORP.LOCAL cut=1 after=1 edges=2:868b2220f39dd1b0",
+        "CAROL@CORP.LOCAL cut=1 after=0 edges=2:d0cd31c9f7dfeeb3"
       ]
     },
     "tier0_per_realm": {
@@ -1051,7 +1045,7 @@
       "add-to-privileged-groups": "0:0000000000000000 truncated=false",
       "add-to-tier0-groups": "0:0000000000000000 truncated=false",
       "adhoc-00": "8:e914cc86e4553279 truncated=false",
-      "adhoc-01": "29:0a902949d2f0f6a0 truncated=false",
+      "adhoc-01": "29:4a139aa0833b2473 truncated=false",
       "adhoc-02": "1:0f44ad268b0b420d truncated=false",
       "adhoc-03": "1:93af293b9b43e5a8 truncated=false",
       "adhoc-04": "1:d795af92687d2785 truncated=false",
@@ -1316,7 +1310,7 @@
         "AddMember": "1:1196abf150e79d44",
         "AdminTo": "1198:fce5ee3063473b75",
         "CanRDP": "127:3060d9446039c7eb",
-        "CoerceToTGT": "20:7d566e94815d15ee",
+        "CoerceToTGT": "16:40cd4fd206be4de0",
         "Contains": "3601:938e68756382c02a",
         "CrossForestTrust": "4:7e16afb43d310631",
         "DCFor": "2:eed5801b53a53b98",

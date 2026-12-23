@@ -232,9 +232,11 @@ fn tick(st: &Arc<AppState>, w: &WatchSettings, seen: &mut AHashMap<PathBuf, (u64
     }
     std::fs::create_dir_all(&uploads)?;
     let mut n = 0u64;
+    let mut taken: Vec<String> = Vec::new();
     for p in &ready {
-        let name = sanitize_upload_name(&p.file_name().unwrap_or_default().to_string_lossy()).expect("filtered");
+        let name = crate::api::free_upload_name(&p.file_name().unwrap_or_default().to_string_lossy(), &taken).expect("filtered");
         move_file(p, &uploads.join(&name))?;
+        taken.push(name);
         seen.remove(p);
         n += 1;
     }

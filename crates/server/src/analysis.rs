@@ -100,20 +100,23 @@ pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
         {
             let mut a = st.analysis.write();
             // A newer graph may have been installed meanwhile; keep only current results.
-            if !newest(&st) || !matches!(&*a, Analysis::Computing { generation: gen, .. } if *gen == generation) {
+            if newest(&st) && matches!(&*a, Analysis::Computing { generation: gen, .. } if *gen == generation) {
+                *a = Analysis::Ready(result.clone());
+                tracing::info!("analysis ready in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+            } else if !new_snapshot {
                 return;
             }
-            *a = Analysis::Ready(result.clone());
         }
-        tracing::info!("analysis ready in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
-        // Change alerts: once per new posture snapshot (i.e. after each ingest).
+        // Change alerts: once per new posture snapshot (i.e. after each ingest),
+        // sent by the run that recorded it even when a mark has started another.
         if new_snapshot {
             let guard = st.graph.read_recursive();
             if let Some(l) = guard.as_ref().filter(|l| l.generation == generation) {
+                let accepted = crate::risk::active_for(&st, &result.findings, &l.graph);
                 crate::alerts::after_snapshot(&st, &l.graph, &result.snapshot_id, &tier0, &result.findings);
+                drop(guard);
+                crate::siem::after_snapshot(&st, &result.snapshot_id, &result.findings, &accepted);
             }
-            drop(guard);
-            crate::siem::after_snapshot(&st, &result.snapshot_id, &result.findings);
         }
     });
 }
@@ -173,7 +176,7 @@ pub async fn compliance(State(st): St, Extension(who): Extension<Principal>, Que
     };
     let res = tokio::task::spawn_blocking(move || {
         let (list, env) = scoped_findings(&st, &who, &a, q.env.as_deref())?;
-        let l = crate::view::loaded(&st, &who)?;
+        let l = loaded_for(&st, &who, a.generation)?;
         let (counts, accepted, not_checked) = score_inputs(&st, &l.graph, &list);
         let i = ch_analysis::frameworks::Inputs { counts: &counts, accepted: &accepted, not_checked: &not_checked };
         let frameworks: Vec<_> = ch_analysis::frameworks::FRAMEWORKS.iter().map(|fw| ch_analysis::frameworks::assess(fw, &i)).collect();
@@ -308,12 +311,22 @@ pub struct EnvQ {
     env: Option<String>,
 }
 
+/// The graph `a`'s node ids belong to. When an ingest installed another one
+/// since, 202 like [`ready`]: its analysis is on the way.
+fn loaded_for<'a>(st: &'a AppState, who: &Principal, generation: u64) -> Result<crate::view::ViewRef<'a>, ApiError> {
+    let l = crate::view::loaded(st, who)?;
+    if l.generation != generation {
+        return Err(ApiError::raw(StatusCode::ACCEPTED, json!({"status": "computing", "progress": 0})));
+    }
+    Ok(l)
+}
+
 /// Findings of `a`, restricted to environment `env` when given.
 pub(crate) fn scoped_findings(st: &AppState, who: &Principal, a: &AnalysisResult, env: Option<&str>) -> Result<(Vec<FindingResult>, Option<crate::env::EnvInfo>), ApiError> {
     let Some(env) = env.filter(|e| !e.is_empty()) else {
         return Ok((a.findings.clone(), None));
     };
-    let l = crate::view::loaded(st, who)?;
+    let l = loaded_for(st, who, a.generation)?;
     let envs = crate::env::of_loaded(&l);
     let ix = envs.index(env).ok_or_else(|| ApiError::not_found(format!("no domain or tenant '{env}'")))?;
     Ok((crate::env::scope(&a.findings, &envs, ix), Some(envs.list[ix as usize].clone())))
@@ -336,20 +349,30 @@ pub async fn findings(State(st): St, Extension(who): Extension<Principal>, Query
         Err(r) => r,
         Ok(a) => {
             let st2 = st.clone();
-            let scoped = tokio::task::spawn_blocking(move || scoped_findings(&st2, &who, &a, q.env.as_deref()).map(|r| (a, r))).await;
-            let (a, (list, env)) = match scoped {
+            let scoped = tokio::task::spawn_blocking(move || {
+                let (list, env) = scoped_findings(&st2, &who, &a, q.env.as_deref())?;
+                // Acceptances of the items listed here, not of the whole graph.
+                let l = loaded_for(&st2, &who, a.generation)?;
+                let acc = crate::risk::active_for(&st2, &list, &l.graph);
+                let all = crate::risk::active_items(&st2);
+                let items: std::collections::BTreeMap<&str, usize> = list
+                    .iter()
+                    .filter_map(|f| all.get(f.def.id).map(|m| (f.def.id, f.item_labels(&l.graph).iter().filter(|(k, _)| m.contains_key(k)).count())))
+                    .collect();
+                Ok::<_, ApiError>((a, list, env, acc, items))
+            })
+            .await;
+            let (a, list, env, acc, items) = match scoped {
                 Ok(Ok(x)) => x,
                 Ok(Err(e)) => return e.into_response(),
                 Err(e) => return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
             };
-            let acc = crate::risk::active(&st);
             let open: Vec<FindingResult> = list.iter().filter(|f| !acc.contains_key(f.def.id)).cloned().collect();
-            let items = crate::risk::active_items(&st);
             let rows: Vec<Value> = list
                 .iter()
                 .map(|f| {
                     let mut v = finding_json(f, acc.get(f.def.id));
-                    v["accepted_items"] = json!(items.get(f.def.id).map_or(0, |m| m.len()));
+                    v["accepted_items"] = json!(items.get(f.def.id).copied().unwrap_or(0));
                     v
                 })
                 .collect();
@@ -382,6 +405,7 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
         Err(r) => return r,
         Ok(a) => a,
     };
+    let generation = a.generation;
     let list = match q.env.as_deref() {
         None | Some("") => a.findings.clone(),
         Some(env) => {
@@ -401,12 +425,12 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
     let (offset, limit) = (q.offset.unwrap_or(0), q.limit.unwrap_or(100).min(5000));
     let st2 = st.clone();
     tokio::task::spawn_blocking(move || {
-        let l = match crate::view::loaded(&st2, &who) {
+        let l = match loaded_for(&st2, &who, generation) {
             Ok(l) => l,
             Err(e) => return e.into_response(),
         };
         let g = &l.graph;
-        let mut v = finding_json(&f, crate::risk::active(&st2).get(f.def.id));
+        let mut v = finding_json(&f, crate::risk::active_for(&st2, std::slice::from_ref(&f), g).get(f.def.id));
         let item_acc = crate::risk::active_items(&st2).remove(f.def.id).unwrap_or_default();
         let accepted_item = |key: &str| item_acc.get(key).map(|a| json!(a)).unwrap_or(Value::Null);
         type Drawn = (Vec<Value>, Vec<u32>, Vec<(u32, u32, u16)>);
@@ -490,6 +514,10 @@ pub(crate) fn zone_members(st: &AppState, l: &crate::state::Loaded, zone: &str) 
         return res.map_err(|e| failed(&e));
     }
     let mut cache = st.zone_cache.lock();
+    // Reviewed meanwhile: a review saves its decision, then clears this cache.
+    if crate::zonereview::revoked(st, zone) != revoked {
+        return res.map_err(|e| failed(&e));
+    }
     cache.retain(|(key, _), _| crate::state::key_generation(*key) == crate::state::key_generation(generation));
     if cache.len() > 512 {
         cache.clear();
@@ -1268,7 +1296,10 @@ pub async fn finding_history(State(st): St, Path(id): Path<String>) -> Result<Js
             let a: SnapshotItems = load_json(&st2.snapshot_items_path(&from.snapshot_id));
             let b: SnapshotItems = load_json(&st2.snapshot_items_path(&to.snapshot_id));
             let empty = std::collections::BTreeMap::new();
-            let (fa, fb) = (a.findings.get(&id).unwrap_or(&empty), b.findings.get(&id).unwrap_or(&empty));
+            // Compared as the posture diff does: an upgrade alone changes nothing.
+            let nodes = ch_analysis::findings::CATALOG.iter().any(|d| d.id == id && d.kind == ch_analysis::findings::ItemKind::Nodes);
+            let items = |s: &'_ SnapshotItems| ch_analysis::posture::as_nodes(s.findings.get(&id).unwrap_or(&empty), nodes).into_owned();
+            let (fa, fb) = (items(&a), items(&b));
             let added: Vec<&String> = fb.iter().filter(|(k, _)| !fa.contains_key(*k)).map(|(_, l)| l).collect();
             let removed: Vec<&String> = fa.iter().filter(|(k, _)| !fb.contains_key(*k)).map(|(_, l)| l).collect();
             json!({
@@ -1420,7 +1451,7 @@ pub fn render_report_in(
     let snap = l.snapshot_id();
     let title = title.filter(|t| !t.trim().is_empty()).unwrap_or("Attack path assessment");
     let generated = now_rfc3339();
-    let acc = crate::risk::active(st);
+    let acc = crate::risk::active_for(st, &res.findings, g);
     let open: Vec<FindingResult> = res.findings.iter().filter(|f| !acc.contains_key(f.def.id)).cloned().collect();
     let accepted: Vec<ch_analysis::report::AcceptedRisk> = res
         .findings
@@ -1497,8 +1528,9 @@ pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q
             (_, Some(e)) => format!("Attack path assessment — {}", e.name),
             _ => String::new(),
         };
-        let l = crate::view::loaded(&st2, &who)?;
-        render_report_in(&st2, &l, !who.scoped(), &res, ext, kind, Some(&title), q.plan_steps.unwrap_or(10), q.items.unwrap_or(25))
+        let l = loaded_for(&st2, &who, res.generation)?;
+        // The history covers the whole graph, not one environment of it.
+        render_report_in(&st2, &l, !who.scoped() && env.is_none(), &res, ext, kind, Some(&title), q.plan_steps.unwrap_or(10), q.items.unwrap_or(25))
     })
     .await;
     let (text, snap) = match body {
@@ -1528,6 +1560,23 @@ pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Node ids of findings are only looked up in the graph they came from.
+    #[tokio::test]
+    async fn findings_of_a_replaced_graph_are_not_mixed_with_the_new_one() {
+        let data = std::env::temp_dir().join(format!("ch-find-gen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let up = data.join("in");
+        std::fs::create_dir_all(&up).unwrap();
+        ch_synth::generate(&ch_synth::SynthConfig { users: 20, computers: 5, groups: 10, seed: 3 }, &up).unwrap();
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        *st.graph.write() = Some(crate::state::Loaded::new(ch_ingest::build_graph(std::slice::from_ref(&up), &ch_ingest::IngestOptions::default()).unwrap().graph, data.join("g-2"), 2));
+        let who = Principal { username: "t".into(), role: crate::auth::Role::Admin, via_token: false, envs: None };
+        assert!(loaded_for(&st, &who, 2).is_ok());
+        let e = loaded_for(&st, &who, 1).err().expect("another generation").into_response();
+        assert_eq!(e.status(), StatusCode::ACCEPTED);
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn zone_selectors_are_bounded_and_failures_remembered() {

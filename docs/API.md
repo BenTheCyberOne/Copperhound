@@ -145,6 +145,7 @@ Non-2xx responses: `{"error":"human readable message"}`. Unknown endpoints → `
 | `408 {"error":"...","code":"timeout"}` | query timed out |
 | `409` | conflict, e.g. a cancelled query (`{"error":"...","code":"cancelled"}`), a schedule already running, or an ingest job running during database clear |
 | `429` | account locked after failed logins |
+| `503` | `/login`: too many sign-ins at once; try again in a moment |
 
 ### Graph generations and snapshots
 
@@ -454,7 +455,7 @@ the environment unless a title is given.
 | GET | `/nodes/{id}` | | NodeDetail (below) |
 | GET | `/nodes/{id}/edges` | `dir=out\|in`, `kind?`, `limit?=500` | GraphResult (the node + neighbours) |
 | GET | `/nodes` | `ids=1,2,3` | `[Node]` (unknown ids omitted, max 5000) |
-| POST | `/nodes/resolve` | `{"objectids": [...]}` | `[Node]` (unknown omitted, max 5000) |
+| POST | `/nodes/resolve` | `{"objectids": [...]}` | `[Node]` (unknown omitted; more than 5000 → 400) |
 | POST | `/subgraph` | `{"ids": [...]}` | GraphResult with those nodes and every edge (any kind) among them (max 5000 ids), plus `generation` |
 | POST | `/nodes/{id}/marks` | `{"owned":true?,"tier0":false?,"reason":"…"?,"confirm_builtin":true?,"generation":7?}` | Node (persisted across re-ingest by objectid). With `generation` (the graph generation the id was read from), 409 when the graph was rebuilt since. |
 
@@ -1212,6 +1213,7 @@ admins should not reach internal services through CopperHound.
 - `POST /schedules` `{"name","when","format"?:"html","report"?:"full","title"?:"","plan_steps"?:10,"channels":["c-…"],"enabled"?:true}` → `Schedule`
 - `PUT /schedules/{id}` same body (full replacement of the definition; run history kept; `next_run` recomputed) → `Schedule`
 - `DELETE /schedules/{id}` → `{}`
+- A report due while the analysis runs waits for it, up to an hour.
 - `POST /schedules/{id}/run` → `202 {"started":true}`; `409` if already running; `404` unknown id. The run
   happens in the background — poll `GET /schedules` for `running` / `last_status`. A manual run does not
   move `next_run` (except for `interval` schedules, which count from the last run).
@@ -1417,7 +1419,8 @@ Clients that speak Streamable HTTP can use `https://copperhound.example.com/api/
 - `DELETE /me/tokens/{id}` → `{"deleted": "<id>"}`
 - `GET /me/fixlist` → the caller's fix list (the web client's what-if list of edges, edge kinds and nodes), or
   `null`; `PUT /me/fixlist` with a JSON object (≤ 8 MiB) replaces it → `{"saved": true}`. Stored per user in
-  `<data>/fixlists/`; not audited.
+  `<data>/fixlists/`; not audited. Optional `"revs": [text]` names the revisions the list builds on, its own last:
+  `409` when the stored list's last revision is not among them (saved elsewhere since).
 
 `Token = {"id","name","prefix","created_at","expires_at","last_used"}`. For using tokens see
 [Authentication](#authentication).
@@ -1538,7 +1541,8 @@ A pass runs at start-up and daily with `settings.retention`:
 - `GET /retention` → `{"settings": {...}, "would_remove": Report}`: what a pass would remove now.
 - `POST /retention/run` → `{"removed": Report}`; recorded in the audit log as `retention`.
 
-`Report` = `{"snapshots": [id], "graphs": [id], "archives": [name], "uploads": [name], "audit_entries": n, "alert_entries": n}`.
+`Report` = `{"snapshots": [id], "graphs": [id], "archives": [name], "uploads": [name], "audit_entries": n, "alert_entries": n, "errors": [text]}`.
+`errors`: what could not be removed; the pass goes on and the next one tries again.
 
 ### Built-in LDAP collector (admin)
 
@@ -1905,7 +1909,8 @@ Always, unless **all** of these hold: SSO is enabled and configured, `allow_pass
 once, and `COPPERHOUND_SSO_BREAK_GLASS` is not set. The condition is re-checked on every password attempt, so
 disabling or demoting the last SSO admin, or disabling SSO, restores the admin password. If the
 IdP itself is unavailable, set `COPPERHOUND_SSO_BREAK_GLASS=1` and restart (or edit/remove
-`<data>/sso.json`). `COPPERHOUND_ADMIN_PASSWORD` still resets the admin password at start-up.
+`<data>/sso.json`). If `admin` was deleted, that restart creates it again with a new password in
+`<data>/admin_password`. `COPPERHOUND_ADMIN_PASSWORD` still resets the admin password at start-up.
 
 ### SSO audit actions
 

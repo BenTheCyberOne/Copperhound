@@ -55,6 +55,12 @@ const MAX_GROUPS: usize = 2_000_000;
 const MAX_BUFFER_ROWS: usize = 5_000_000;
 /// Start candidates processed per wave before rows are pushed downstream.
 const WAVE: usize = 64 * 1024;
+/// Rows a fan-out aims to hold before it hands them on; the number of items
+/// it takes at once is adapted to that.
+const WAVE_ROWS: usize = 512 * 1024;
+/// Rows a fan-out may hold; only a few items with millions of matches each
+/// get there.
+const MAX_WAVE_ROWS: usize = 10_000_000;
 /// Start candidates from which non-start node predicates are answered by a
 /// precomputed bitmap (one store filter, a few ms) instead of per node.
 const END_BITMAP_MIN: usize = 4096;
@@ -803,14 +809,16 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
     // Phase 1: exact layers 1..=min, with a parent per (layer, node). `via`
     // is the one relationship a node was reached by (None once two distinct
     // ones reach it: then any relationship may continue some walk).
-    let mut layer_parents: Vec<AHashMap<u32, E>> = Vec::new();
+    let mut layer_parents: Vec<LayerParents> = Vec::new();
     let mut layer = vec![u];
     let mut via: AHashMap<u32, Option<E>> = AHashMap::new();
+    let undirected = dir == Dir::Both && min > 1;
+    let track = need_edges || undirected;
     for _ in 0..min {
         if cx.hit() {
             return;
         }
-        let mut parents: AHashMap<u32, E> = AHashMap::new();
+        let mut parents: LayerParents = AHashMap::new();
         let mut next_via: AHashMap<u32, Option<E>> = AHashMap::new();
         let mut next = Vec::new();
         for &x in &layer {
@@ -822,12 +830,15 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
                 match next_via.entry(y) {
                     std::collections::hash_map::Entry::Vacant(v) => {
                         v.insert(Some(e));
-                        parents.insert(y, e);
+                        parents.insert(y, (e, None));
                         next.push(y);
                     }
                     std::collections::hash_map::Entry::Occupied(mut o) => {
-                        if *o.get() != Some(e) {
+                        if o.get().is_some_and(|first| first != e) {
                             *o.get_mut() = None;
+                            if let Some(p) = parents.get_mut(&y) {
+                                p.1 = Some(e);
+                            }
                         }
                     }
                 }
@@ -835,7 +846,7 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
             });
         }
         via = next_via;
-        if need_edges {
+        if track {
             layer_parents.push(parents);
         }
         layer = next;
@@ -849,6 +860,7 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
     if min > 0 {
         seen.insert(u);
     }
+    let other = |e: E, c: u32| if e.1 == c { e.0 } else { e.1 };
     let walk = |y: u32, parent: &AHashMap<u32, E>| -> Vec<E> {
         if !need_edges {
             return Vec::new();
@@ -858,14 +870,10 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
         // Back to layer `min` through the BFS parents ...
         while let Some(&e) = parent.get(&c) {
             es.push(e);
-            c = if e.1 == c { e.0 } else { e.1 };
+            c = other(e, c);
         }
         // ... then down the layers to `u`.
-        for lp in layer_parents.iter().rev() {
-            let e = lp[&c];
-            es.push(e);
-            c = if e.1 == c { e.0 } else { e.1 };
-        }
+        down_layers(&layer_parents, c, &mut es);
         es.reverse();
         es
     };
@@ -876,6 +884,9 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
     }
     let mut frontier = layer;
     let mut depth = min;
+    if undirected {
+        return expand_undirected(cx, u, r, &frontier, &layer_parents, max - min, need_edges, f);
+    }
     while !frontier.is_empty() && depth < max {
         if cx.hit() {
             return;
@@ -902,6 +913,130 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
     }
 }
 
+/// Per node of one layer: a relationship that reaches it from the layer
+/// before, and another one if there is one.
+type LayerParents = AHashMap<u32, (E, Option<E>)>;
+
+/// Appends the walk from `c`, in the last of `layers`, back to the start. A
+/// node left over the relationship it was reached by was reached by its
+/// other one.
+fn down_layers(layers: &[LayerParents], mut c: u32, es: &mut Vec<E>) {
+    for lp in layers.iter().rev() {
+        let e = match lp[&c] {
+            (first, Some(second)) if es.last() == Some(&first) => second,
+            (first, _) => first,
+        };
+        es.push(e);
+        c = if e.1 == c { e.0 } else { e.1 };
+    }
+}
+
+/// The steps after layer `min` of an undirected [`expand_var`]. A walk may not
+/// go straight back, so what can follow a node depends on how it was reached:
+/// a first arrival continues over every relationship but its own, a second one
+/// (over another relationship) only over the first one's, and a third adds
+/// nothing. A walk also never takes a relationship it already used.
+#[allow(clippy::too_many_arguments)]
+fn expand_undirected(
+    cx: &Ctx,
+    u: u32,
+    r: &RelPlan,
+    layer: &[u32],
+    layer_parents: &[LayerParents],
+    steps: u32,
+    need_edges: bool,
+    f: &mut dyn FnMut(u32, Vec<E>) -> bool,
+) {
+    struct Arrival {
+        node: u32,
+        by: E,
+        /// Index of the arrival before this one; `ROOT` in layer `min`.
+        from: u32,
+        /// Second arrival: the only relationship left to take.
+        only: Option<E>,
+    }
+    const ROOT: u32 = u32::MAX;
+    let Some((last, below)) = layer_parents.split_last() else { return };
+    let other = |e: E, c: u32| if e.1 == c { e.0 } else { e.1 };
+    let trace = |arrivals: &[Arrival], mut i: u32| -> Vec<E> {
+        let mut es = Vec::new();
+        let mut c;
+        loop {
+            let a = &arrivals[i as usize];
+            es.push(a.by);
+            c = other(a.by, a.node);
+            if a.from == ROOT {
+                break;
+            }
+            i = a.from;
+        }
+        down_layers(below, c, &mut es);
+        es
+    };
+    let mut arrivals: Vec<Arrival> = Vec::new();
+    // Per node: the first arrival's relationship, None once there were two.
+    let mut visits: AHashMap<u32, Option<E>> = AHashMap::new();
+    for &x in layer {
+        let (by, second) = last[&x];
+        arrivals.push(Arrival { node: x, by, from: ROOT, only: None });
+        visits.insert(x, Some(by));
+        if let Some(by2) = second {
+            arrivals.push(Arrival { node: x, by: by2, from: ROOT, only: Some(by) });
+            visits.insert(x, None);
+        }
+    }
+    visits.insert(u, None);
+    let mut frontier = 0..arrivals.len();
+    for _ in 0..steps {
+        let mut next: Vec<Arrival> = Vec::new();
+        let mut found: Vec<u32> = Vec::new();
+        for i in frontier.clone() {
+            if cx.hit() {
+                return;
+            }
+            let (x, by, only) = (arrivals[i].node, arrivals[i].by, arrivals[i].only);
+            let mut used: Option<Vec<E>> = None;
+            neighbors(cx.g, x, Dir::Both, &r.allow, &mut |y, e| {
+                if e == by || only.is_some_and(|o| o != e) {
+                    return true;
+                }
+                let first = visits.get(&y).copied();
+                if first == Some(None) || first == Some(Some(e)) {
+                    return true;
+                }
+                if used.get_or_insert_with(|| trace(&arrivals, i as u32)).contains(&e) {
+                    return true;
+                }
+                if first.is_none() {
+                    found.push(next.len() as u32);
+                }
+                visits.insert(y, if first.is_none() { Some(e) } else { None });
+                next.push(Arrival { node: y, by: e, from: i as u32, only: first.flatten() });
+                true
+            });
+        }
+        let start = arrivals.len();
+        arrivals.append(&mut next);
+        for i in found {
+            let i = start as u32 + i;
+            let es = if need_edges {
+                let mut es = trace(&arrivals, i);
+                es.reverse();
+                es
+            } else {
+                Vec::new()
+            };
+            if !f(arrivals[i as usize].node, es) {
+                return;
+            }
+        }
+        frontier = start..arrivals.len();
+        if frontier.is_empty() {
+            return;
+        }
+    }
+}
+
 // --------------------------------------------------------------- walker
 
 /// Depth-first matcher for the patterns of one MATCH clause.
@@ -912,6 +1047,8 @@ struct Walker<'a, 'g> {
     used: Vec<E>,
     out: Vec<Row>,
     count: &'a AtomicUsize,
+    /// Rows in the `out` of all walkers of this fan-out, in steps of 1024.
+    held: Option<&'a AtomicUsize>,
     stop: &'a AtomicBool,
     cap: usize,
     exists: bool,
@@ -934,7 +1071,7 @@ impl Drop for Walker<'_, '_> {
 
 impl<'a, 'g> Walker<'a, 'g> {
     fn new(cx: &'a Ctx<'g>, m: &'a MatchPlan, count: &'a AtomicUsize, stop: &'a AtomicBool, cap: usize) -> Self {
-        Walker { cx, m, used: Vec::new(), out: Vec::new(), count, stop, cap, exists: false, found: false, agg: None, err: None, pending: 0, emitted: 0, scratch: Vec::new(), count_only: false }
+        Walker { cx, m, used: Vec::new(), out: Vec::new(), count, held: None, stop, cap, exists: false, found: false, agg: None, err: None, pending: 0, emitted: 0, scratch: Vec::new(), count_only: false }
     }
 
     #[inline]
@@ -984,7 +1121,15 @@ impl<'a, 'g> Walker<'a, 'g> {
             }
             return true;
         }
+        if !self.cx.cancel.charge(string_units(row)) {
+            return false;
+        }
         self.out.push(row.to_vec());
+        // Held until the wave ends (see `fan_out`).
+        if self.out.len().is_multiple_of(1024) && self.held.is_some_and(|h| h.fetch_add(1024, Ordering::Relaxed) + 1024 > MAX_WAVE_ROWS) {
+            self.stop.store(true, Ordering::Relaxed);
+            return false;
+        }
         true
     }
 
@@ -1350,6 +1495,35 @@ fn reverse_bfs(cx: &Ctx, targets: &[u32], allow: &EdgeFilter, dir: Dir, max: Opt
     (next, kind, dist)
 }
 
+/// Shows each hop of a found path as the strongest permitted parallel edge,
+/// like `ch_engine::strongest_hops` does, so that a path looks the same
+/// whichever search found it. Hops are remembered: many paths share them.
+#[derive(Default)]
+struct Strongest {
+    hops: AHashMap<(u32, u32), u16>,
+}
+
+impl Strongest {
+    fn apply(&mut self, cx: &Ctx, r: &RelPlan, edges: &mut [E]) {
+        use ch_engine::cost::{default_cost, Profile, DEFAULT_CUSTOM_COST};
+        let g = cx.g;
+        let cost = |k: u16| default_cost(Profile::Effort, g.edge_kind_name(k)).unwrap_or(DEFAULT_CUSTOM_COST);
+        for e in edges {
+            e.2 = *self.hops.entry((e.0, e.1)).or_insert_with(|| {
+                let (ds, ks) = g.out_edges(e.0);
+                let from = ds.partition_point(|&d| d < e.1);
+                let mut best = e.2;
+                for (_, &k) in ds[from..].iter().zip(&ks[from..]).take_while(|(&d, _)| d == e.1) {
+                    if k != best && r.allow.permits(g, e.0, e.1, k) && cost(k) < cost(best) {
+                        best = k;
+                    }
+                }
+                best
+            });
+        }
+    }
+}
+
 /// Shortest path from `s` to the nearest of `targets` (which exclude `s`).
 fn shortest_from(cx: &Ctx, r: &RelPlan, s: u32, targets: &[u32]) -> Option<(Vec<u32>, Vec<E>)> {
     let (_, max) = r.var_len.unwrap_or((1, None));
@@ -1366,7 +1540,10 @@ fn shortest_from(cx: &Ctx, r: &RelPlan, s: u32, targets: &[u32]) -> Option<(Vec<
             edges.reverse();
             (nodes, edges)
         }),
-        _ => bidi(cx, &[s], targets, &r.allow, r.dir, max),
+        _ => bidi(cx, &[s], targets, &r.allow, r.dir, max).map(|(nodes, mut edges)| {
+            Strongest::default().apply(cx, r, &mut edges);
+            (nodes, edges)
+        }),
     }
 }
 
@@ -1397,6 +1574,7 @@ fn shortest_paths(cx: &Ctx, r: &RelPlan, a: &[u32], b: &[u32], f: &mut dyn FnMut
         return;
     }
     let (next, kind, dist) = reverse_bfs(cx, b, &r.allow, r.dir, max, None, true);
+    let mut strongest = Strongest::default();
     for &s in a {
         if cx.hit() {
             return;
@@ -1425,6 +1603,7 @@ fn shortest_paths(cx: &Ctx, r: &RelPlan, a: &[u32], b: &[u32], f: &mut dyn FnMut
             c = nx;
             nodes.push(c);
         }
+        strongest.apply(cx, r, &mut edges);
         if !f(nodes, edges) {
             return;
         }
@@ -1656,18 +1835,40 @@ impl MatchStage<'_> {
             self.next.merge_agg(cx, table)?;
             return Ok((n, true));
         }
-        let rows: Vec<Row> = items
-            .par_chunks(chunk)
-            .flat_map_iter(|ch| {
-                let mut w = Walker::new(cx, m, &count, &stop, cap);
-                w.scratch = init.clone();
-                run(&mut w, ch);
-                std::mem::take(&mut w.out)
-            })
-            .collect();
-        let n = rows.len();
-        let more = self.next.push(cx, rows)?;
-        Ok((n, more))
+        // A few items first, then as many as the rows seen so far allow: one
+        // item can match millions of rows, and all of them are held until
+        // they are handed on. The order of the rows does not depend on it.
+        let (mut rest, mut take, mut total) = (items, chunk.max(16) * 2, 0usize);
+        loop {
+            let (now, later) = rest.split_at(take.min(rest.len()));
+            rest = later;
+            let cap = self.next.demand().unwrap_or(usize::MAX);
+            let (count, held, stop) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
+            let rows: Vec<Row> = now
+                .par_chunks(chunk.min(now.len().div_ceil(4 * rayon::current_num_threads()).max(1)))
+                .flat_map_iter(|ch| {
+                    let mut w = Walker::new(cx, m, &count, &stop, cap);
+                    w.held = Some(&held);
+                    w.scratch = init.clone();
+                    run(&mut w, ch);
+                    std::mem::take(&mut w.out)
+                })
+                .collect();
+            if held.load(Ordering::Relaxed) > MAX_WAVE_ROWS {
+                return Err(QueryError {
+                    message: "query matches too many rows at once: name the start nodes more narrowly, or count instead of listing".into(),
+                    position: None,
+                    code: "too_large",
+                });
+            }
+            let n = rows.len();
+            total += n;
+            let more = self.next.push(cx, rows)?;
+            if !more || rest.is_empty() || cx.hit() || cx.produced.load(Ordering::Relaxed) >= MAX_PRODUCED_ROWS {
+                return Ok((total, more));
+            }
+            take = (now.len() * WAVE_ROWS / n.max(1)).clamp(1, now.len() * 8);
+        }
     }
 
     fn process(&mut self, cx: &Ctx) -> Result<bool, QueryError> {
@@ -1763,6 +1964,11 @@ impl Stage for MatchStage<'_> {
     }
 }
 
+/// Budget units for the long strings copied with a row (lists are shared).
+fn string_units(r: &[Val]) -> usize {
+    r.iter().map(|v| if let Val::Str(s) = v { s.len() / 1024 * 32 } else { 0 }).sum()
+}
+
 struct UnwindStage<'p> {
     expr: &'p CExpr,
     width: usize,
@@ -1786,19 +1992,23 @@ impl Stage for UnwindStage<'_> {
             let v = self.expr.eval(&mut Env::new(cx, &r));
             let items = match v {
                 Val::Null => Vec::new(),
-                Val::List(xs) => xs,
+                Val::List(xs) => Arc::unwrap_or_clone(xs),
                 Val::Edges(es) => es.iter().map(|e| Val::Edge(*e)).collect(),
                 other => vec![other],
             };
+            let copied = string_units(&r);
             for x in items.into_iter().take(MAX_UNWIND) {
+                if cx.hit() || !cx.cancel.charge(copied) {
+                    return Ok(false);
+                }
                 let mut nr = r.clone();
                 nr.resize(self.width, Val::Null);
                 nr[self.width - 1] = x;
                 out.push(nr);
-            }
-            if out.len() >= BLOCK && !self.next.push(cx, std::mem::take(&mut out))? {
-                self.done = true;
-                return Ok(false);
+                if out.len() >= BLOCK && !self.next.push(cx, std::mem::take(&mut out))? {
+                    self.done = true;
+                    return Ok(false);
+                }
             }
         }
         let more = self.next.push(cx, out)?;
@@ -2336,6 +2546,10 @@ pub(crate) fn execute(g: &Graph, q: &Query, default_limit: usize, cap: usize, ca
         }
     }
     let (names, plain) = proj.unwrap_or_default();
+    // Lists are shared between rows until here; written out they are not.
+    if !cancel.charge(all_rows.iter().flatten().filter(|v| matches!(v, Val::List(_))).map(Val::units).sum()) {
+        return Ok(QueryResult::default());
+    }
     Ok(build_result(g, &names, &plain, all_rows, cx.truncated.load(Ordering::Relaxed)))
 }
 
@@ -2383,7 +2597,7 @@ fn build_result(g: &Graph, names: &[String], plain: &[bool], rows: Vec<Row>, tru
                 }
             }
             Val::List(xs) => {
-                for x in xs {
+                for x in xs.iter() {
                     add(x, res, ns, es);
                 }
             }

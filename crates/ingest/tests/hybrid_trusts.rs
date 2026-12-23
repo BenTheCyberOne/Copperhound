@@ -166,7 +166,10 @@ fn hybrid_and_trust_end_to_end() {
     // Trusts: forest closure both ways, cross-forest abuse edges in attack direction.
     assert!(has_edge(g, corp, child, "SameForestTrust") && has_edge(g, child, corp, "SameForestTrust"));
     assert!(has_edge(g, corp, other, "CrossForestTrust"));
-    assert!(has_edge(g, other, corp, "SpoofSIDHistory") && has_edge(g, other, corp, "AbuseTGTDelegation"));
+    assert!(has_edge(g, other, corp, "SpoofSIDHistory"));
+    // CORP's flag on a trust in which CORP is only the trusting side lets
+    // nothing out: OTHER's users connect to CORP, not CORP's to OTHER.
+    assert!(!has_edge(g, other, corp, "AbuseTGTDelegation") && !has_edge(g, corp, other, "AbuseTGTDelegation"));
     assert!(!has_edge(g, corp, other, "SpoofSIDHistory"));
     // HasTrustKeys: CORP trusts OTHER, so CORP holds the key of OTHER's CORP$ account.
     let trust_acct = id("CORP$@OTHER.LOCAL");
@@ -247,4 +250,40 @@ fn untyped_trust_keeps_uncollected_domain_tier0() {
     assert!(g.has_flag(child, flags::TIER0), "trust type unknown: may be in CORP's forest");
     assert!(!g.has_flag(other, flags::TIER0), "a partner forest is outside the boundary");
     let _ = fs::remove_dir_all(&d);
+}
+
+/// TGT delegation is set on the trusted domain (KB4490425): its users' TGTs go
+/// to unconstrained delegation hosts of the domain that trusts it. Domain
+/// controllers are no such hosts of their own: DCFor covers them.
+#[test]
+fn tgt_delegation_follows_the_trusted_side() {
+    let build = |direction: &str| {
+        let d = dir(&format!("tgt-{direction}"));
+        // CORP's record of the trust with OTHER.
+        write(&d, "t_domains.json", "domains", json!([{"ObjectIdentifier": D, "Properties": {"name": "CORP.LOCAL"}, "Aces": [],
+            "Trusts": [{"TargetDomainSid": OTHER, "TargetDomainName": "OTHER.LOCAL", "TrustType": "Forest", "TrustDirection": direction,
+                        "IsTransitive": true, "SidFilteringEnabled": true, "TGTDelegationEnabled": true}]}]));
+        let pc = |dom: &str, rid: u32, name: &str, group: u32| json!({"ObjectIdentifier": format!("{dom}-{rid}"), "PrimaryGroupSID": format!("{dom}-{group}"), "Aces": [],
+            "Properties": {"name": name, "enabled": true, "domainsid": dom, "unconstraineddelegation": true}});
+        write(&d, "t_computers.json", "computers", json!([
+            pc(OTHER, 1001, "SRV.OTHER.LOCAL", 515), pc(OTHER, 1000, "DC.OTHER.LOCAL", 516), pc(D, 1001, "SRV.CORP.LOCAL", 515)]));
+        write(&d, "t_groups.json", "groups", json!([{"ObjectIdentifier": format!("{OTHER}-516"), "Properties": {"name": "DOMAIN CONTROLLERS@OTHER.LOCAL"}, "Members": [], "Aces": []}]));
+        let g = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap().graph;
+        let _ = fs::remove_dir_all(&d);
+        g
+    };
+    for direction in ["Inbound", "Bidirectional", "Outbound"] {
+        let g = &build(direction);
+        let id = |q: &str| g.lookup(q).unwrap_or_else(|| panic!("missing {q}"));
+        let (corp, other) = (id(D), id(OTHER));
+        let trusted = direction != "Outbound";
+        assert_eq!(has_edge(g, other, corp, "AbuseTGTDelegation"), trusted, "{direction}");
+        assert!(!has_edge(g, corp, other, "AbuseTGTDelegation"), "{direction}");
+        assert_eq!(has_edge(g, id("SRV.OTHER.LOCAL"), corp, "CoerceToTGT"), trusted, "{direction}");
+        assert!(!has_edge(g, id("SRV.CORP.LOCAL"), other, "CoerceToTGT"), "{direction}");
+        // A path from the DC still exists.
+        let dc = id("DC.OTHER.LOCAL");
+        assert!(has_edge(g, dc, other, "DCFor") && !has_edge(g, dc, other, "CoerceToTGT") && !has_edge(g, dc, corp, "CoerceToTGT"), "{direction}");
+        assert_eq!(shortest_path(g, &[dc], &[corp], &EdgeFilter::traversable(g)).is_some(), trusted, "{direction}");
+    }
 }

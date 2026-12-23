@@ -662,17 +662,17 @@ impl X<'_, '_, '_> {
         });
         if dir == 2 || dir == 3 {
             self.em.edge(other, me, ek::TRUSTED_BY);
-            if let Some((sf, sp, tgt)) = kinds {
-                crate::sharphound::emit_trust(self.em, me, other, sf, sp, tgt);
+            if let Some((sf, sp, _)) = kinds {
+                crate::sharphound::emit_trust(self.em, me, other, sf, sp, false);
             }
         }
         if dir == 1 || dir == 3 {
             self.em.edge(me, other, ek::TRUSTED_BY);
-            // SID filtering and TGT delegation are set on the trusting side's
-            // trusted domain object: this object says nothing about how the
-            // other domain treats this one. Its own record adds those edges.
-            if let Some((sf, _, _)) = kinds {
-                crate::sharphound::emit_trust(self.em, other, me, sf, false, false);
+            // SID filtering is set on the trusting side, so the other domain's
+            // own object says it. TGT delegation is set on the trusted side
+            // (KB4490425), which is this domain here.
+            if let Some((sf, _, tgt)) = kinds {
+                crate::sharphound::emit_trust(self.em, other, me, sf, false, tgt);
             }
         }
     }

@@ -31,6 +31,7 @@ pub mod mfa;
 pub mod network;
 pub mod notify;
 pub mod openapi;
+pub mod proxy;
 pub mod quality;
 pub mod retention;
 pub mod updates;
@@ -259,6 +260,7 @@ async fn web_cache_headers(req: axum::extract::Request, next: axum::middleware::
 }
 
 pub async fn serve(cfg: ServerConfig) -> Result<()> {
+    proxy::from_env()?;
     // One active instance per data directory; others wait as standbys.
     let Some(_lock) = ha::acquire_or_wait(&cfg.data_dir, cfg.listen, shutdown_signal()).await? else {
         return Ok(());

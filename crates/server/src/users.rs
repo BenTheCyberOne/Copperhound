@@ -177,6 +177,7 @@ pub async fn create_user(State(st): St, Json(r): Json<CreateUserReq>) -> ApiResu
     let role = Role::parse(&r.role).ok_or_else(|| ApiError::bad("role must be viewer, analyst or admin"))?;
     let st2 = st.clone();
     let u = blocking(move || st2.auth.create_scoped(&r.username, &r.password, role, &r.environments)).await?.map_err(bad)?;
+    crate::fixlist::remove(&st, &u.username);
     Ok(Json(user_json(&u)))
 }
 

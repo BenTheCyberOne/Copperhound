@@ -194,7 +194,7 @@ pub fn diff_with_data(from: &SnapshotItems, to: &SnapshotItems, drops: &[DataDro
 /// edges (`coerce-to-tgt` before 1.0): each edge (`src|kind|dst`, labelled
 /// `src -[kind]-> dst`) counts as its source node, so an upgrade alone shows
 /// no change.
-fn as_nodes(m: &BTreeMap<String, String>, nodes: bool) -> std::borrow::Cow<'_, BTreeMap<String, String>> {
+pub fn as_nodes(m: &BTreeMap<String, String>, nodes: bool) -> std::borrow::Cow<'_, BTreeMap<String, String>> {
     if !nodes || !m.keys().any(|k| k.contains('|')) {
         return std::borrow::Cow::Borrowed(m);
     }

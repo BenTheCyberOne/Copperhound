@@ -66,7 +66,7 @@ pub async fn acquire_or_wait(data_dir: &Path, listen: SocketAddr, stop: impl std
     tracing::warn!("{} is in use by another CopperHound instance ({active}); waiting as standby", data_dir.display());
     let listener = tokio::net::TcpListener::bind(listen).await?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(async move {
+    let mut server = tokio::spawn(async move {
         let _ = axum::serve(listener, standby_router()).with_graceful_shutdown(async { let _ = rx.await; }).await;
     });
     tokio::pin!(stop);
@@ -81,7 +81,11 @@ pub async fn acquire_or_wait(data_dir: &Path, listen: SocketAddr, stop: impl std
         }
     };
     let _ = tx.send(());
-    let _ = server.await;
+    // A connection with half a request never ends by itself.
+    if tokio::time::timeout(Duration::from_secs(5), &mut server).await.is_err() {
+        server.abort();
+        let _ = server.await;
+    }
     if got.is_some() {
         tracing::info!("lock acquired: taking over as the active instance");
     }

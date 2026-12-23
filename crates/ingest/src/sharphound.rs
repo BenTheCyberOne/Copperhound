@@ -725,9 +725,9 @@ pub fn extract(mut r: Record, em: &mut Emitter) {
         }
         if dir == 1 || dir == 3 {
             em.edge(me, other, ek::TRUSTED_BY);
-            // SID filtering and TGT delegation are set on the trusting side's
-            // trusted domain object: this record says nothing about how the
-            // other domain treats this one. Its own record adds those edges.
+            // SID filtering is set on the trusting side, so the other domain's
+            // own record says it. TGT delegation is set on the trusted side
+            // (KB4490425), which is this domain here.
             trust_edges(t, other, me, false, em);
         }
     }
@@ -740,11 +740,13 @@ const TA_ENABLE_TGT_DELEGATION: u32 = 0x800;
 
 /// BloodHound CE-style trust edges for "`trusting` trusts `trusted`":
 /// `trusting -SameForestTrust|CrossForestTrust-> trusted`, plus the abuse
-/// edges in attack direction (`trusted -> trusting`) when the trust's
+/// edges in attack direction (SID history `trusted -> trusting`, forwarded
+/// TGTs `trusting -> trusted`) when the trust's
 /// configuration allows them. Records without `TrustType`/`TrustAttributes`
 /// (older collectors, ldapdomaindump) only get `TrustedBy`. `backed`: the
-/// record is the trusting domain's own (its SID filtering and TGT delegation
-/// settings apply); otherwise only the trust-type edge is emitted.
+/// record is the trusting domain's own, so its SID filtering setting applies;
+/// otherwise it is the trusted domain's own, and its TGT delegation setting
+/// applies.
 fn trust_edges(t: &Trust, trusting: u32, trusted: u32, backed: bool, em: &mut Emitter) {
     let attrs = t.attributes.as_deref().and_then(|a| a.trim().parse::<u32>().ok());
     let ty = t.ty.as_deref().map(|s| s.trim().to_ascii_lowercase());
@@ -759,7 +761,7 @@ fn trust_edges(t: &Trust, trusting: u32, trusted: u32, backed: bool, em: &mut Em
     // Unknown SID filtering state counts as filtered (the Windows default).
     let spoofable = !t.spoof_blocked.unwrap_or(t.sid_filtering != Some(false));
     let tgt = t.tgt_delegation.unwrap_or(false) || attrs.is_some_and(|a| a & TA_ENABLE_TGT_DELEGATION != 0);
-    emit_trust(em, trusting, trusted, same_forest, backed && spoofable, backed && tgt);
+    emit_trust(em, trusting, trusted, same_forest, backed && spoofable, !backed && tgt);
 }
 
 /// Emit the trust-type edge and abuse edges for "`trusting` trusts `trusted`".
@@ -775,7 +777,9 @@ pub(crate) fn emit_trust(em: &mut Emitter, trusting: u32, trusted: u32, same_for
     if spoofable {
         em.edge(trusted, trusting, em.kind_id("SpoofSIDHistory"));
     }
+    // Users of the trusted domain connect to services of the trusting one, and
+    // with TGT delegation their TGTs go along: to hosts the trusting side runs.
     if tgt_delegation {
-        em.edge(trusted, trusting, em.kind_id("AbuseTGTDelegation"));
+        em.edge(trusting, trusted, em.kind_id("AbuseTGTDelegation"));
     }
 }

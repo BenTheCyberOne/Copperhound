@@ -264,3 +264,21 @@ async fn entra_collector_end_to_end() {
     }
     panic!("findings never ready");
 }
+
+/// A target renamed while it runs writes under its new name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_during_a_run_leaves_no_old_file() {
+    let (_, base) = mock().await;
+    let data = std::env::temp_dir().join(format!("ch-server-entra-rename-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(data.join("uploads")).unwrap();
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let target = |name: &str| json!({"id": "t-1", "name": name, "enabled": false, "tenant_id": T, "client_id": APP, "client_secret": "s3cret", "authority": base, "graph": base, "interval_hours": 0});
+    let started: ch_server::entracollect::Target = serde_json::from_value(target("Corp")).unwrap();
+    // Saved under another name since the run started.
+    std::fs::write(data.join("entra_collect.json"), json!({"targets": [target("Head office")]}).to_string()).unwrap();
+    let (_, _, name) = ch_server::entracollect::collect(&st, &started).await.unwrap();
+    assert_eq!(name, "entra-head-office.json");
+    assert!(data.join("uploads").join(&name).exists() && !data.join("uploads/entra-corp.json").exists());
+    let _ = std::fs::remove_dir_all(&data);
+}

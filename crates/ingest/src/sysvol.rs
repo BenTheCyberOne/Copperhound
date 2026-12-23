@@ -91,21 +91,50 @@ pub struct Export {
     /// GPOs have the same folder name in every domain, so files are matched
     /// to GPOs of this domain only.
     pub domain: Option<String>,
+    /// When it was exported (`meta.collected`, ISO 8601 UTC; sorts as text).
+    pub collected: Option<String>,
     pub gpos: AHashMap<String, GpoContent>,
     pub errors: Vec<String>,
 }
 
 /// Whether the start of a JSON file is a SYSVOL export.
 pub fn sniff(head: &[u8]) -> bool {
+    // Only the top-level `meta` object is looked at: a collector file may hold
+    // the words in a description. The export script writes it first.
     let h = &head[..head.len().min(4096)];
-    h.windows(META_TYPE.len()).any(|w| w == META_TYPE.as_bytes())
+    let h = String::from_utf8_lossy(h.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(h));
+    let after = |s: &str, t: &str| s.trim_start().strip_prefix(t).map(str::to_string);
+    let Some(meta) = after(&h, "{").and_then(|s| after(&s, "\"meta\"")).and_then(|s| after(&s, ":")).and_then(|s| after(&s, "{")) else { return false };
+    meta.split('}').next().is_some_and(|m| m.contains(META_TYPE))
+}
+
+/// Whether the end of a JSON file is a SYSVOL export's: `meta` comes last in a
+/// file that another tool sorted or rewrote.
+fn sniff_tail(tail: &[u8]) -> bool {
+    let t = String::from_utf8_lossy(tail);
+    let Some(at) = t.rfind("\"meta\"") else { return false };
+    // Inside a string the quotes would be escaped.
+    if t[..at].ends_with('\\') {
+        return false;
+    }
+    let Some(meta) = t[at + 6..].trim_start().strip_prefix(':').and_then(|s| s.trim_start().strip_prefix('{')) else { return false };
+    let Some((meta, rest)) = meta.split_once('}') else { return false };
+    rest.trim() == "}" && meta.contains(META_TYPE)
 }
 
 pub fn sniff_file(path: &std::path::Path) -> bool {
-    use std::io::Read;
-    let Ok(f) = std::fs::File::open(path) else { return false };
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
     let mut head = Vec::with_capacity(4096);
-    f.take(4096).read_to_end(&mut head).is_ok() && sniff(&head)
+    if (&mut f).take(4096).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if sniff(&head) {
+        return true;
+    }
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
+    let mut tail = Vec::with_capacity(4096);
+    f.seek(SeekFrom::Start(len.saturating_sub(4096))).is_ok() && f.take(4096).read_to_end(&mut tail).is_ok() && sniff_tail(&tail)
 }
 
 pub fn read(path: &std::path::Path) -> Result<Export, String> {
@@ -130,7 +159,8 @@ pub fn parse(bytes: &[u8]) -> Result<Export, String> {
         .and_then(|d| d.as_str())
         .map(|d| d.trim().trim_end_matches('.').to_ascii_uppercase())
         .filter(|d| !d.is_empty());
-    let mut out = Export { domain, ..Export::default() };
+    let collected = f.meta.as_ref().and_then(|m| m.get("collected")).and_then(|c| c.as_str()).map(str::to_string);
+    let mut out = Export { domain, collected, ..Export::default() };
     for e in &f.data {
         let gpo = e.gpo.trim().to_ascii_uppercase();
         let path = e.path.replace('\\', "/").to_ascii_lowercase();
@@ -293,8 +323,7 @@ fn affected(g: &Graph, gpo: u32) -> Vec<u32> {
 }
 
 /// Match the exports to GPO nodes (by domain and folder) and derive edges. A
-/// GPO in several exports takes the content of the last one (sources are in
-/// canonical order). An export without a domain only matches folder names
+/// domain in several exports takes the newest one. An export without a domain only matches folder names
 /// that a single domain uses.
 pub fn apply(g: &Graph, exports: &[Export]) -> Applied {
     let mut r = Applied::default();
@@ -308,9 +337,24 @@ pub fn apply(g: &Graph, exports: &[Export]) -> Applied {
         ch_store::filter::Val::Str(d) => Some(d.trim().trim_end_matches('.').to_ascii_uppercase()),
         _ => None,
     };
-    // (domain, folder) -> content; a later export replaces an earlier one.
+    // An export lists only GPOs with files, so the newest export of a domain
+    // stands for the whole domain: a GPO it leaves out has no files any more.
+    let mut newest: AHashMap<&str, usize> = AHashMap::new();
+    for (i, e) in exports.iter().enumerate() {
+        if let Some(d) = e.domain.as_deref() {
+            let at = newest.entry(d).or_insert(i);
+            if e.collected >= exports[*at].collected {
+                *at = i;
+            }
+        }
+    }
+    // (domain, folder) -> content. Without a domain a later export replaces an
+    // earlier one GPO by GPO.
     let mut content: AHashMap<(Option<&str>, &str), &GpoContent> = AHashMap::new();
-    for e in exports {
+    for (i, e) in exports.iter().enumerate() {
+        if e.domain.as_deref().is_some_and(|d| newest[d] != i) {
+            continue;
+        }
         for (k, c) in &e.gpos {
             content.insert((e.domain.as_deref(), k.as_str()), c);
         }
@@ -428,5 +472,13 @@ mod tests {
         assert_eq!(e.errors.len(), 1, "DTDs are refused: {:?}", e.errors);
         assert!(parse(br#"{"meta":{"type":"users"},"data":[]}"#).is_err());
         assert!(sniff(br#"{"meta":{"type":"copperhound-sysvol"}"#));
+        assert!(sniff(b"\xEF\xBB\xBF{\r\n  \"meta\": {\r\n \"version\": 1, \"type\": \"copperhound-sysvol\","));
+        assert!(!sniff(br#"{"data":[{"Properties":{"description":"runs copperhound-sysvol"}}],"meta":{"type":"users"}}"#));
+        assert!(!sniff(br#"{"meta":{"type":"users"},"data":[{"description":"copperhound-sysvol"}]}"#));
+        // `meta` last.
+        assert!(sniff_tail(b"\"}],\"meta\": {\"type\": \"copperhound-sysvol\", \"version\": 1}\n}\n"));
+        assert!(!sniff_tail(br#"{"data":[{"description":"copperhound-sysvol"}],"meta":{"type":"users"}}"#));
+        assert!(!sniff_tail(br#"{"data":[{"meta":{"type":"copperhound-sysvol"}}]}"#), "not the top-level object");
+        assert!(!sniff_tail(br#"{"description":"\"meta\":{copperhound-sysvol}}"#));
     }
 }

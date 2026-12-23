@@ -237,8 +237,10 @@ function AgentPanel() {
 
   const save = async () => {
     try {
-      // PUT /settings replaces every section: send back what the server has.
-      const r = await track(api.saveServerSettings({ ...data.settings, agent: form }));
+      // PUT /settings replaces every section: send back what the server has now
+      // (another administrator may have changed it since this page was opened).
+      const { settings } = await track(api.serverSettings());
+      const r = await track(api.saveServerSettings({ ...settings, agent: form }));
       setData(r);
       setError(null);
       notify("Agent settings saved.");

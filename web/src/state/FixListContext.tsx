@@ -63,7 +63,33 @@ function sanitize(input: unknown): FixList {
 
 const edgeKey = (e: FixEdge) => `${e.src.objectid}|${e.kind}|${e.dst.objectid}`;
 
-/** Set while the browser holds a list the server did not take: it wins at the next sign-in. */
+// Every save gives the list a new revision (`revs`: the last ones, newest at
+// the end; the server stores the object as it is). At sign-in they tell whether
+// the server's list changed since this browser last had it, and the server
+// refuses (409) a save that does not build on the list it has.
+
+/** Most revisions kept with a list. */
+const MAX_REVS = 30;
+
+const newRev = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+function revsOf(stored: unknown): string[] {
+  const revs = (stored as { revs?: unknown } | null)?.revs;
+  return Array.isArray(revs) ? revs.filter((r): r is string => typeof r === "string") : [];
+}
+
+/** Everything in either list (both changed: nothing is lost, removed items may come back). */
+function mergeLists(server: FixList, local: FixList): FixList {
+  const edges = new Map([...server.edges, ...local.edges].map((e) => [edgeKey(e), e]));
+  const nodes = new Map([...server.nodes, ...local.nodes].map((n) => [n.objectid, n]));
+  // The ids may be from two graphs; no generation makes `prepare` look them all up.
+  const generation = server.generation === local.generation ? local.generation : null;
+  return { zone: local.zone, edges: [...edges.values()], kinds: [...new Set([...server.kinds, ...local.kinds])], nodes: [...nodes.values()], generation };
+}
+
+/** The server revisions the browser's copy is based on. */
+const baseKey = (key: string) => `${key}.base`;
+/** Set while the browser holds a change the server has not confirmed: `true`, or the revisions it was sent as. */
 const unsavedKey = (key: string) => `${key}.unsaved`;
 
 /** Only what a list needs of a node: results carry more (properties, reasons). */
@@ -73,6 +99,8 @@ interface FixListState {
   list: FixList;
   /** Why the last save to the server failed; the browser keeps the list. */
   saveError: string | null;
+  /** The list was put together from this browser's and the server's: both had changed. */
+  merged: boolean;
   size: number;
   addEdges: (edges: FixEdge[]) => number;
   removeEdge: (e: FixEdge) => void;
@@ -93,34 +121,124 @@ export function FixListProvider({ username, children }: { username: string; chil
   const { generation } = useCatalog();
   const KEY = keyFor(username);
   const [list, setList] = useState<FixList>(() => load(KEY));
+  /** The newest list, also between renders. */
+  const latest = useRef(list);
   /** "pending" until the server answered; "local" for servers without /me/fixlist. */
   const where = useRef<"pending" | "server" | "local">("pending");
-  /** The list changed before the server answered: the local one wins. */
-  const changedEarly = useRef(false);
+  /** See `unsavedKey`; here too for browsers that store nothing. */
+  const mark = useRef<boolean | string[]>(readLocal<boolean | string[]>(unsavedKey(KEY), false));
   /** The next list came from the server: nothing to save. */
   const fromServer = useRef(false);
+  /** Revisions of the server's list that this one contains (null: never seen it). */
+  const base = useRef<string[] | null>(readLocal<string[] | null>(baseKey(KEY), null));
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [merged, setMerged] = useState(false);
 
   /** A change not saved to the server yet. */
   const unsaved = useRef<FixList | null>(null);
-  const put = useCallback(
-    (l: FixList, keepalive: boolean) =>
-      api.saveFixList(l as unknown as Record<string, unknown>, keepalive).then(
-        () => {
-          // A newer change is still to be saved: its own save clears the mark.
-          if (!unsaved.current) writeLocal(unsavedKey(KEY), false);
-          setSaveError(null);
-        },
-        (e: unknown) => {
-          unsaved.current ??= l;
-          // Only a browser copy that is this list may win later (storage can be full).
-          const local = load(KEY);
-          writeLocal(unsavedKey(KEY), local.edges.length === l.edges.length && local.nodes.length === l.nodes.length);
-          setSaveError(errorMessage(e));
-        },
-      ),
+  /** The save under way: the next one waits, so an older list never lands last. */
+  const saving = useRef<Promise<void> | null>(null);
+
+  const setBase = useCallback(
+    (revs: string[]) => {
+      base.current = revs;
+      writeLocal(baseKey(KEY), revs);
+    },
     [KEY],
   );
+
+  const setMark = useCallback(
+    (m: boolean | string[], stored = true) => {
+      mark.current = m;
+      writeLocal(unsavedKey(KEY), stored && m);
+    },
+    [KEY],
+  );
+
+  /** Settles this browser's list with the server's `stored` one. */
+  const reconcile = useCallback(
+    (stored: Record<string, unknown> | null) => {
+      const local = latest.current;
+      if (stored === null) {
+        // First sign-in with a server that stores lists: move the browser's list up.
+        if (local.edges.length + local.kinds.length + local.nodes.length > 0) unsaved.current = local;
+        return;
+      }
+      const revs = revsOf(stored);
+      const last = revs.at(-1);
+      const theirs = sanitize(stored);
+      // Its answer got lost (the page closed), but the save did arrive.
+      const arrived = Array.isArray(mark.current) && mark.current.some((r) => revs.includes(r));
+      if (mark.current === false || arrived) {
+        fromServer.current = true;
+        unsaved.current = null;
+        setBase(revs);
+        latest.current = theirs;
+        writeLocal(KEY, theirs);
+        setMark(false);
+        setList(theirs);
+      } else if (base.current !== null && (last === undefined || base.current.includes(last))) {
+        // Only this browser changed it.
+        unsaved.current = local;
+      } else {
+        const both = mergeLists(theirs, local);
+        setBase(revs);
+        latest.current = both;
+        unsaved.current = both;
+        setMark(true, writeLocal(KEY, both));
+        setMerged(true);
+        setList(both);
+      }
+    },
+    [KEY, setBase, setMark],
+  );
+
+  const put = useCallback(
+    (l: FixList, keepalive: boolean): Promise<void> => {
+      const rev = newRev();
+      const revs = [...(base.current ?? []), rev].slice(-MAX_REVS);
+      // The page may be gone before the answer: the next sign-in recognises this revision.
+      if (latest.current === l) setMark(Array.isArray(mark.current) ? [...mark.current, rev] : [rev]);
+      return api.saveFixList({ ...l, revs }, keepalive).then(
+        () => {
+          setBase(revs);
+          // A newer change is still to be saved: its own save clears the mark.
+          if (latest.current === l) setMark(false);
+          setSaveError(null);
+        },
+        async (e: unknown) => {
+          unsaved.current ??= l;
+          // It may have arrived all the same; what is saved next contains it.
+          setBase(revs);
+          if (e instanceof ApiError && e.status === 409) {
+            // Another browser saved since: take its list in, then save again.
+            try {
+              reconcile(await api.fixList());
+              setSaveError(null);
+              return;
+            } catch (e2) {
+              setSaveError(errorMessage(e2));
+              return;
+            }
+          }
+          setSaveError(errorMessage(e));
+        },
+      );
+    },
+    [reconcile, setBase, setMark],
+  );
+
+  const save = useCallback(async () => {
+    while (saving.current) await saving.current;
+    const l = unsaved.current;
+    if (!l || where.current !== "server") return;
+    unsaved.current = null;
+    const p = put(l, false).finally(() => {
+      saving.current = null;
+    });
+    saving.current = p;
+    await p;
+  }, [put]);
 
   // Load the account's list after sign-in (this provider is mounted per user).
   useEffect(() => {
@@ -137,19 +255,8 @@ export function FixListProvider({ username, children }: { username: string; chil
           } catch {
             // storage unavailable
           }
-          const local = load(KEY);
-          const localSize = local.edges.length + local.kinds.length + local.nodes.length;
-          const localWins = changedEarly.current || readLocal<boolean>(unsavedKey(KEY), false) === true;
-          if (stored && !localWins) {
-            fromServer.current = true;
-            const next = sanitize(stored);
-            writeLocal(KEY, next);
-            setList(next);
-          } else if ((stored === null && localSize > 0) || localWins) {
-            // First sign-in with a server that stores lists, or a list the
-            // server did not take last time: move the browser's list up.
-            void put(local, false);
-          }
+          reconcile(stored);
+          void save();
         },
         (e: unknown) => {
           if (!live) return;
@@ -169,14 +276,7 @@ export function FixListProvider({ username, children }: { username: string; chil
       live = false;
       window.clearTimeout(timer);
     };
-  }, [KEY, put]);
-
-  const save = useCallback((keepalive: boolean) => {
-    const l = unsaved.current;
-    if (!l || where.current !== "server") return Promise.resolve();
-    unsaved.current = null;
-    return put(l, keepalive);
-  }, [put]);
+  }, [reconcile, save]);
 
   // Save every change to the server, debounced.
   useEffect(() => {
@@ -186,33 +286,40 @@ export function FixListProvider({ username, children }: { username: string; chil
     }
     if (where.current !== "server") return;
     unsaved.current = list;
-    const timer = window.setTimeout(() => void save(false), SAVE_DELAY_MS);
+    const timer = window.setTimeout(() => void save(), SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [list, save]);
 
-  // A change made just before the tab closes or the user signs out is saved
-  // at once; otherwise the next sign-in would load the older server copy.
+  // A change made just before the user signs out or the tab closes is saved at
+  // once. A closing page cannot wait for a save under way, and a large list may
+  // not get through: the mark then brings it back at the next sign-in.
   useEffect(() => {
-    const flush = () => save(true);
-    const onHide = () => void flush();
-    flushers.add(flush);
+    const onHide = () => {
+      const l = unsaved.current;
+      if (!l || where.current !== "server") return;
+      unsaved.current = null;
+      void put(l, true);
+    };
+    flushers.add(save);
     window.addEventListener("pagehide", onHide);
     return () => {
       window.removeEventListener("pagehide", onHide);
-      flushers.delete(flush);
-      void flush();
+      flushers.delete(save);
+      void save();
     };
-  }, [save]);
+  }, [put, save]);
 
   const update = useCallback(
-    (f: (l: FixList) => FixList) =>
-      setList((l) => {
-        const next = f(l);
-        writeLocal(KEY, next);
-        if (where.current === "pending") changedEarly.current = true;
-        return next;
-      }),
-    [KEY],
+    (f: (l: FixList) => FixList) => {
+      const next = f(latest.current);
+      if (next === latest.current) return;
+      latest.current = next;
+      // Marked at once: a tab closed before the save must not lose the change.
+      // Not when the browser could not store it, for its copy is then an older one.
+      setMark(true, writeLocal(KEY, next));
+      setList(next);
+    },
+    [KEY, setMark],
   );
 
   /** Adds edges not already listed; returns how many were new. */
@@ -237,7 +344,9 @@ export function FixListProvider({ username, children }: { username: string; chil
   const prepare = useCallback(async () => {
     let current = list;
     let missing = 0;
-    if (current.generation !== null && generation !== null && current.generation !== generation) {
+    // Always by objectid: an item may come from a view or canvas drawn on an
+    // older graph than the list says, and an old id names another object.
+    if (current.edges.length + current.nodes.length > 0) {
       const objectids = [...new Set([...current.edges.flatMap((e) => [e.src.objectid, e.dst.objectid]), ...current.nodes.map((n) => n.objectid)])];
       const resolved = new Map((await api.resolve(objectids)).map((n) => [n.objectid.toUpperCase(), n]));
       const get = (n: Node) => resolved.get(n.objectid.toUpperCase());
@@ -251,8 +360,13 @@ export function FixListProvider({ username, children }: { username: string; chil
         return r ? [r] : [];
       });
       missing = current.edges.length - edges.length + current.nodes.length - nodes.length;
-      current = { ...current, edges, nodes, generation };
-      update(() => current);
+      const idsOf = (l: { edges: FixEdge[]; nodes: Node[] }) => [...l.edges.flatMap((e) => [e.src.id, e.dst.id]), ...l.nodes.map((n) => n.id)].join();
+      const changed = missing > 0 || (generation !== null && current.generation !== generation) || idsOf(current) !== idsOf({ edges, nodes });
+      if (changed) {
+        const next = { ...current, edges, nodes, generation };
+        current = next;
+        update(() => next);
+      }
     }
     return {
       request: {
@@ -269,6 +383,7 @@ export function FixListProvider({ username, children }: { username: string; chil
     () => ({
       list,
       saveError,
+      merged,
       size: list.edges.length + list.kinds.length + list.nodes.length,
       addEdges,
       removeEdge: (e) => update((l) => ({ ...l, edges: l.edges.filter((x) => edgeKey(x) !== edgeKey(e)) })),
@@ -283,7 +398,7 @@ export function FixListProvider({ username, children }: { username: string; chil
       replace: (next) => update(() => next),
       prepare,
     }),
-    [list, saveError, addEdges, update, generation, prepare],
+    [list, saveError, merged, addEdges, update, generation, prepare],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

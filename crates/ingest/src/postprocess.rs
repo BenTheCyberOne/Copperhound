@@ -130,13 +130,7 @@ pub fn default_tier0_exceptions(g: &Graph) -> Vec<u32> {
     out
 }
 
-/// Built-in groups that hold (nearly) every principal: their members are never
-/// made Tier Zero by membership, so a broad group nested into a Tier Zero group
-/// stays visible as exposure instead of turning the whole directory Tier Zero.
-pub(crate) fn is_broad_group(oid: &str) -> bool {
-    ["513", "514", "515"].iter().any(|r| ch_model::has_domain_rid(oid, r))
-        || ["S-1-5-11", "S-1-1-0", "S-1-5-32-545", "S-1-5-32-546"].iter().any(|s| ch_model::is_well_known_sid(oid, s))
-}
+pub(crate) use ch_model::is_broad_group;
 
 /// Transitive members (`MemberOf`, `AZMemberOf`) of Tier Zero nodes that are
 /// not Tier Zero yet: a member of a Tier Zero group holds its rights, so it is

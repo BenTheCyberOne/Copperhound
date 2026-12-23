@@ -561,9 +561,9 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     remediation: "Restrict write access to gPLink on scopes that contain Tier Zero objects to Tier Zero administrators; alert on gPLink changes.",
   },
   CoerceToTGT: {
-    description: "The source account is enabled and trusted for unconstrained delegation. Any principal of the target domain that authenticates to it forwards a TGT. Within a forest (and across trusts with TGT delegation enabled) every domain whose DCs can be coerced is a target.",
+    description: "The source account is enabled, trusted for unconstrained delegation and not a domain controller (those always are; DCFor covers them). Any principal of the target domain that authenticates to it forwards a TGT. Within a forest (and across trusts with TGT delegation enabled) every domain whose DCs can be coerced is a target.",
     abuse: "Coerce a domain controller of the target domain (PrinterBug / PetitPotam / DFSCoerce) to authenticate to the host, extract the DC's TGT from memory and DCSync.",
-    remediation: "Replace unconstrained delegation with constrained or resource-based delegation; disable the Print Spooler on DCs; add privileged accounts to Protected Users.",
+    remediation: "Replace unconstrained delegation with constrained or resource-based delegation (never on a domain controller); disable the Print Spooler on DCs; add privileged accounts to Protected Users.",
   },
   SameForestTrust: {
     description: "The source domain trusts the target domain, and both are in the same forest (parent-child, tree-root or shortcut trust). The forest, not the domain, is the security boundary: SID filtering does not apply inside a forest.",
@@ -581,9 +581,9 @@ export const EDGE_HELP: Record<string, EdgeHelp> = {
     remediation: "Enable SID filtering on the trust: `netdom trust <trusting> /domain:<trusted> /quarantine:yes` (external) or `/enablesidhistory:no` (forest).",
   },
   AbuseTGTDelegation: {
-    description: "The target domain trusts the source domain across a forest with TGT delegation enabled, so its principals forward TGTs to unconstrained delegation hosts in the source domain.",
+    description: "The source domain trusts the target domain across a forest, and the target domain allows TGT delegation over that trust, so its principals forward their TGTs to unconstrained delegation hosts in the source domain.",
     abuse: "From the source domain, coerce a DC of the target domain to authenticate to an unconstrained delegation host (every DC qualifies) and capture its TGT.",
-    remediation: "Disable TGT delegation on the trust: `netdom trust <trusting> /domain:<trusted> /EnableTGTDelegation:no`.",
+    remediation: "Disable TGT delegation on the trusted (target) side: `netdom trust <trusted> /domain:<trusting> /EnableTGTDelegation:no`.",
   },
   SyncedToEntraGroup: {
     description: "The AD group is synchronised to the target Entra ID group. Its members are members of the cloud group.",

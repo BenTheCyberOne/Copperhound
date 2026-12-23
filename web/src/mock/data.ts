@@ -302,11 +302,12 @@ e("DEPLOY-PIPELINE-SP", "AZOwner", "PROD");
 e(`alice@${TENANT}`, "AZGetSecrets", "KV-PROD-SECRETS");
 e("VM-APP-01", "AZManagedIdentity", "DEPLOY-PIPELINE-SP");
 
-// Trusts: CORP trusts FABRIKAM (forest trust) with SID filtering off, so FABRIKAM can spoof SID history.
+// Trusts: CORP trusts FABRIKAM (forest trust) with SID filtering off, so FABRIKAM can spoof SID history,
+// and TGT delegation on, so CORP can capture tickets of FABRIKAM accounts.
 e(DOMAIN, "TrustedBy", "FABRIKAM.LOCAL");
 e(DOMAIN, "CrossForestTrust", "FABRIKAM.LOCAL");
 e("FABRIKAM.LOCAL", "SpoofSIDHistory", DOMAIN);
-e("FABRIKAM.LOCAL", "AbuseTGTDelegation", DOMAIN);
+e(DOMAIN, "AbuseTGTDelegation", "FABRIKAM.LOCAL");
 e("SQL01", "CoerceToTGT", DOMAIN);
 
 // Hybrid: synced group, Entra Connect, Seamless SSO.

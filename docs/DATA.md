@@ -252,8 +252,9 @@ or keeps the password.
 don't belong to an endpoint's record); they go when the older file is removed.
 SYSVOL files are matched to GPOs of the export's own domain (the script records it;
 the Default Domain Policy has the same folder name in every domain). An export without
-a domain only matches folder names that a single domain uses. When a GPO is in several
-SYSVOL exports, the last one by file name wins.
+a domain only matches folder names that a single domain uses. The newest
+export of a domain replaces its older ones entirely, so a policy file that was
+removed stops counting.
 
 ## Password audit
 

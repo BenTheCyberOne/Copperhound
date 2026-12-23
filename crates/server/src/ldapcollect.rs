@@ -381,7 +381,13 @@ pub async fn collect(st: &AppState, t: &Target) -> anyhow::Result<(u64, String)>
         gz.write_all(&out)?;
         gz.finish()?;
     }
-    std::fs::rename(&tmp, dir.join(&name))?;
+    // Under the name the target has now: it may have been renamed meanwhile.
+    let name = {
+        let _g = LOCK.lock();
+        let name = load(st).targets.iter().find(|x| x.id == t.id).map_or(name, file_name);
+        std::fs::rename(&tmp, dir.join(&name))?;
+        name
+    };
     Ok((n, name))
 }
 

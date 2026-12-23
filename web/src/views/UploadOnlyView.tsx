@@ -5,8 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { ApiTokenInfo, Job, UploadInfo } from "../api/types";
 import { Logo } from "../components/Logo";
-
-const EXTENSIONS = ".json,.zip,.ldif,.ldf,.gz,.dat";
+import { acceptAttr, DEFAULT_EXTENSIONS } from "../util/uploads";
 
 function humanSize(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -145,7 +144,8 @@ export function UploadOnlyView({ username, onLogout }: { username: string; onLog
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
-            void send([...e.dataTransfer.files]);
+            // One upload at a time, as with the button.
+            if (progress === null) void send([...e.dataTransfer.files]);
           }}
         >
           {progress === null ? (
@@ -163,7 +163,7 @@ export function UploadOnlyView({ username, onLogout }: { username: string; onLog
             type="file"
             multiple
             hidden
-            accept={EXTENSIONS}
+            accept={acceptAttr(DEFAULT_EXTENSIONS)}
             onChange={(e) => {
               void send([...(e.target.files ?? [])]);
               e.target.value = "";

@@ -367,6 +367,9 @@ async function call<T>(method: Method, path: string, opts: { query?: QueryParams
 // ---------------------------------------------------------------------------
 // Endpoints
 
+/** Most objectids the server takes in one /nodes/resolve request. */
+const RESOLVE_MAX = 5000;
+
 export const api = {
   health: () => call<Health>("GET", "/health"),
 
@@ -536,7 +539,15 @@ export const api = {
   nodes: (ids: NodeId[]) => call<Node[]>("GET", "/nodes", { query: { ids: ids.join(",") } }),
 
   /** objectid -> Node in the current graph; unknown omitted (max 5000). */
-  resolve: (objectids: string[]) => call<Node[]>("POST", "/nodes/resolve", { body: { objectids } }),
+  /** Objectids → nodes (unknown ones left out), any number: asked for in batches. */
+  resolve: async (objectids: string[]): Promise<Node[]> => {
+    const out: Node[] = [];
+    for (let i = 0; i < objectids.length; i += RESOLVE_MAX) {
+      const page = await call<Node[]>("POST", "/nodes/resolve", { body: { objectids: objectids.slice(i, i + RESOLVE_MAX) } });
+      for (const n of page) out.push(n);
+    }
+    return out;
+  },
 
   /** The given nodes and every edge among them (max 5000 ids). */
   subgraph: (ids: NodeId[]) => call<GraphResult>("POST", "/subgraph", { body: { ids } }),

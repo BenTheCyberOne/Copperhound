@@ -617,9 +617,9 @@ pub fn edge_help(name: &str) -> Option<EdgeHelp> {
         // Derived AD edges, trusts and hybrid (docs/EDGES.md)
         // ------------------------------------------------------------------
         "CoerceToTGT" => h(
-            "The source account is enabled and trusted for unconstrained delegation. Any principal of the target domain that authenticates to it forwards a TGT. Within a forest (and across trusts with TGT delegation enabled) every domain whose DCs can be coerced is a target.",
+            "The source account is enabled, trusted for unconstrained delegation and not a domain controller (those always are; DCFor covers them). Any principal of the target domain that authenticates to it forwards a TGT. Within a forest (and across trusts with TGT delegation enabled) every domain whose DCs can be coerced is a target.",
             "Coerce a domain controller of the target domain (PrinterBug / PetitPotam / DFSCoerce) to authenticate to the host, extract the DC's TGT from memory and DCSync.",
-            "Replace unconstrained delegation with constrained or resource-based delegation; disable the Print Spooler on DCs; add privileged accounts to Protected Users.",
+            "Replace unconstrained delegation with constrained or resource-based delegation (never on a domain controller); disable the Print Spooler on DCs; add privileged accounts to Protected Users.",
         ),
         "CoerceAndRelayNTLMToSMB" => h(
             "Any authenticated user can coerce the target computer to authenticate over NTLM and relay it over SMB to another computer where the target computer's account is a local administrator and SMB signing is not required. The target computer does not restrict outgoing NTLM.",
@@ -682,9 +682,9 @@ pub fn edge_help(name: &str) -> Option<EdgeHelp> {
             "Enable SID filtering on the trust: `netdom trust <trusting> /domain:<trusted> /quarantine:yes` (external) or `/enablesidhistory:no` (forest).",
         ),
         "AbuseTGTDelegation" => h(
-            "The target domain trusts the source domain across a forest with TGT delegation enabled, so its principals forward TGTs to unconstrained delegation hosts in the source domain.",
+            "The source domain trusts the target domain across a forest, and the target domain allows TGT delegation over that trust, so its principals forward their TGTs to unconstrained delegation hosts in the source domain.",
             "From the source domain, coerce a DC of the target domain to authenticate to an unconstrained delegation host (every DC qualifies) and capture its TGT.",
-            "Disable TGT delegation on the trust: `netdom trust <trusting> /domain:<trusted> /EnableTGTDelegation:no`.",
+            "Disable TGT delegation on the trusted (target) side: `netdom trust <trusted> /domain:<trusting> /EnableTGTDelegation:no`.",
         ),
         "HasTrustKeys" => h(
             "The source domain trusts the domain of the target user, which is the trust account the trusted domain keeps for that trust (named after the source domain's NetBIOS name, e.g. CORP$). The trusting domain stores the same key (the trust key) in its trusted domain object.",

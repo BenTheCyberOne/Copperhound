@@ -95,6 +95,11 @@ pub struct PostureView {
     /// Hashes of the watched objects (any kind) with a path to Tier Zero.
     #[serde(default)]
     pub watched_exposed: Option<Vec<u64>>,
+    /// `analysis.unified_tier0` when it was computed (`None`: not recorded, as
+    /// before 1.0.3). Views with different values count different paths and
+    /// are not compared.
+    #[serde(default)]
+    pub unified_tier0: Option<bool>,
 }
 
 impl PostureView {
@@ -110,6 +115,7 @@ impl PostureView {
             choke_points: None,
             watched_known: None,
             watched_exposed: None,
+            unified_tier0: None,
         }
     }
 }
@@ -273,6 +279,7 @@ fn current_view(
         choke_points: Some(choke),
         watched_known: Some(hashes(g, watch.iter().copied())),
         watched_exposed: Some(hashes(g, watched_exposed.iter().copied())),
+        unified_tier0: Some(f.is_unified()),
     };
     (view, exposed_nodes, watched_exposed)
 }
@@ -364,20 +371,25 @@ pub fn after_snapshot(st: &Arc<AppState>, g: &Graph, snapshot_id: &str, tier0: &
     if before.as_ref().is_some_and(|b| b.snapshot_id == snapshot_id) {
         return;
     }
+    let filter = crate::analysis::attack_filter(st, g);
     if before.is_none() {
         // First run with alerts: fall back to the previous posture snapshot.
         let history: Vec<Snapshot> = load_json(&st.posture_path());
         before = history.iter().rev().find(|s| s.snapshot_id != snapshot_id).map(PostureView::from_snapshot);
     }
     // Accepted risks do not raise new-finding alerts.
-    let accepted = crate::risk::active(st);
+    let accepted = crate::risk::active_for(st, findings, g);
     let open: Vec<FindingResult> = findings.iter().filter(|f| !accepted.contains_key(f.def.id)).cloned().collect();
     let watch: ahash::AHashSet<u32> = rules.watch.iter().filter_map(|w| g.lookup(w)).collect();
-    let (after, exposed_nodes, watched_exposed) = current_view(g, &crate::analysis::attack_filter(st, g), snapshot_id, tier0, &open, rules.choke_points_top.max(10), &watch);
+    let (after, exposed_nodes, watched_exposed) = current_view(g, &filter, snapshot_id, tier0, &open, rules.choke_points_top.max(10), &watch);
     if let Err(e) = store_json(&state_path, &after) {
         tracing::warn!("saving alert state: {e:#}");
     }
     let Some(before) = before else { return };
+    if before.unified_tier0.is_some() && before.unified_tier0 != after.unified_tier0 {
+        tracing::info!("alerts: the Tier Zero setting changed since the last snapshot; comparing from this one on");
+        return;
+    }
     if !rules.enabled {
         return;
     }
@@ -401,7 +413,7 @@ pub fn after_snapshot(st: &Arc<AppState>, g: &Graph, snapshot_id: &str, tier0: &
     if ev.triggers.is_empty() {
         return;
     }
-    let f = crate::analysis::attack_filter(st, g);
+    let f = filter;
     let show_sample = ev.new_tier0_principals > 0 && ev.triggers.iter().any(|t| t.rule == "new_tier0_principals");
     let mut new_paths: Vec<NewPath> = watched_new.iter().take(SAMPLE).map(|&n| path_to_tier0(g, n, tier0, &f, true)).collect();
     if show_sample {
@@ -652,6 +664,40 @@ mod tests {
         })
         .unwrap()
         .0
+    }
+
+    /// Turning unified Tier Zero on or off changes which paths count: the next
+    /// snapshot starts a new comparison instead of raising alerts.
+    #[test]
+    fn a_changed_tier_zero_setting_is_not_an_alert() {
+        let data = std::env::temp_dir().join(format!("ch-alert-unified-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (st, _) = AppState::new(data.clone(), None).unwrap();
+        {
+            let mut r = st.notify.rules.lock();
+            r.enabled = true;
+            r.new_tier0_principals_min = Some(1);
+        }
+        let g = small();
+        let state = || -> PostureView { serde_json::from_slice(&std::fs::read(st.notify.alert_state_path()).unwrap()).unwrap() };
+        let on = st.settings.lock().analysis.unified_tier0;
+        let old = PostureView { snapshot_id: "s1".into(), grade: 'A', exposed: Some(vec![]), unified_tier0: Some(!on), ..Default::default() };
+        store_json(&st.notify.alert_state_path(), &old).unwrap();
+        after_snapshot(&st, &g, "s2", &[4], &[]);
+        assert!(st.notify.alert_log.recent(10).is_empty(), "not compared");
+        assert_eq!((state().snapshot_id.as_str(), state().unified_tier0), ("s2", Some(on)));
+        // The same change with the same setting does alert, also when the state
+        // was saved before the setting was recorded in it.
+        store_json(&st.notify.alert_state_path(), &PostureView { unified_tier0: None, ..old }).unwrap();
+        after_snapshot(&st, &g, "s3", &[4], &[]);
+        // Delivered and logged on a thread of its own.
+        let t = std::time::Instant::now();
+        while st.notify.alert_log.recent(10).is_empty() {
+            assert!(t.elapsed().as_secs() < 10, "no alert");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(serde_json::from_str::<PostureView>(r#"{"snapshot_id":"s","grade":"A","exposure_percent":0.0,"exposed_principals":0,"finding_counts":{}}"#).unwrap().unified_tier0.is_none());
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

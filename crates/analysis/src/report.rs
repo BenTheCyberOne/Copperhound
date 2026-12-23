@@ -444,7 +444,7 @@ pub fn render_html(r: &ReportInput) -> String {
     if !r.posture.is_empty() {
         h.push_str("<table><thead><tr><th>Snapshot</th><th class=\"n\">Objects</th><th class=\"n\">Exposed</th><th class=\"n\">Exposure</th><th class=\"n\">Critical</th><th class=\"n\">High</th></tr></thead><tbody>");
         for s in r.posture.iter().rev().take(12) {
-            let c = |k: &str| s.findings.get(k).copied().unwrap_or(0);
+            let c = open_in(r, s);
             let _ = write!(
                 h,
                 "<tr><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{:.1}%</td><td class=\"n\">{}</td><td class=\"n\">{}</td></tr>",
@@ -452,8 +452,8 @@ pub fn render_html(r: &ReportInput) -> String {
                 num(s.nodes),
                 num(s.exposed_principals),
                 s.exposure_percent,
-                c("critical"),
-                c("high")
+                c[0],
+                c[1]
             );
         }
         h.push_str("</tbody></table>");
@@ -981,14 +981,14 @@ pub fn full_doc(r: &ReportInput) -> Doc {
                 .rev()
                 .take(12)
                 .map(|s| {
-                    let c = |k: &str| s.findings.get(k).copied().unwrap_or(0).to_string();
+                    let c = open_in(r, s);
                     vec![
                         Cell::text(s.created_at.clone()),
                         Cell::text(num(s.nodes)),
                         Cell::text(num(s.exposed_principals)),
                         Cell::text(format!("{:.1}%", s.exposure_percent)),
-                        Cell::text(c("critical")),
-                        Cell::text(c("high")),
+                        Cell::text(c[0].to_string()),
+                        Cell::text(c[1].to_string()),
                     ]
                 })
                 .collect(),
@@ -1185,6 +1185,22 @@ fn previous<'a>(r: &'a ReportInput) -> Option<&'a Snapshot> {
     }
 }
 
+/// Findings per severity (critical, high, medium, low) of a snapshot without
+/// those `accepted` as risks now. A snapshot counts every finding; reports count
+/// open ones, so accepting a risk must not look like a fix.
+pub fn open_counts(s: &Snapshot, accepted: &dyn Fn(&str) -> bool) -> [usize; 4] {
+    let mut n = ["critical", "high", "medium", "low"].map(|k| s.findings.get(k).copied().unwrap_or(0) as usize);
+    for d in crate::findings::CATALOG.iter().filter(|d| accepted(d.id) && s.finding_counts.get(d.id).is_some_and(|&c| c > 0)) {
+        let c = &mut n[d.severity as usize];
+        *c = c.saturating_sub(1);
+    }
+    n
+}
+
+fn open_in(r: &ReportInput, s: &Snapshot) -> [usize; 4] {
+    open_counts(s, &|id| r.accepted.iter().any(|a| a.id == id))
+}
+
 /// "3 → 2" or "3" when unchanged.
 fn change(a: u64, b: u64) -> String {
     if a == b {
@@ -1216,7 +1232,8 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
         }
     });
     let ch_delta = prev.map(|p| {
-        let before = p.findings.get("critical").copied().unwrap_or(0) + p.findings.get("high").copied().unwrap_or(0);
+        let c = open_in(r, p);
+        let before = (c[0] + c[1]) as u64;
         match crit_high.cmp(&before) {
             std::cmp::Ordering::Less => (format!("▼ {} fewer than before", before - crit_high), Tone::Good),
             std::cmp::Ordering::Greater => (format!("▲ {} more than before", crit_high - before), Tone::Bad),
@@ -1267,13 +1284,14 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
     if let Some(p) = prev {
         b.push(Block::Heading("Since the last assessment".into()));
         let since = p.created_at.chars().take(10).collect::<String>();
+        let was = open_in(r, p);
         let mut s = vec![Span::plain(format!(
             "Compared with {since}: exposure {:.1}% → {:.1}%, principals with a path {}, critical findings {}, high findings {}.",
             p.exposure_percent,
             sm.exposure_percent,
             change(p.exposed_principals, r.tier0.exposed_principals),
-            change(p.findings.get("critical").copied().unwrap_or(0), sm.by_sev[0] as u64),
-            change(p.findings.get("high").copied().unwrap_or(0), sm.by_sev[1] as u64),
+            change(was[0] as u64, sm.by_sev[0] as u64),
+            change(was[1] as u64, sm.by_sev[1] as u64),
         ))];
         let accepted: std::collections::BTreeSet<&str> = r.accepted.iter().map(|a| a.id.as_str()).collect();
         let had = |id: &str| p.finding_counts.get(id).is_some_and(|&n| n > 0);
@@ -1324,7 +1342,12 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
                         Cell::spans(vec![Span::bold(f.def.title), Span::muted(format!(" {}", f.def.impact))]),
                         Cell::text(format!("{}{}", num(f.items.len() as u64), if f.truncated { "+" } else { "" })),
                         match &f.exposure {
-                            Some(e) if e.principals_cut > 0 => Cell::text(format!("{} principal{}", num(e.principals_cut), if e.principals_cut == 1 { "" } else { "s" })),
+                            Some(e) if e.principals_cut > 0 => Cell::text(format!(
+                                "{} principal{}{}",
+                                num(e.principals_cut),
+                                if e.principals_cut == 1 { "" } else { "s" },
+                                if e.target == crate::findings::TIER0_LABEL { String::new() } else { format!(" (paths to {})", e.target) }
+                            )),
                             _ => Cell::text("—"),
                         },
                     ]
@@ -1346,7 +1369,8 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
         .collect();
     by_cut.sort_by_key(|f| std::cmp::Reverse(f.exposure.as_ref().map_or(0, |e| e.principals_cut)));
     if by_cut.is_empty() {
-        if r.tier0.exposed_principals > 0 {
+        // Only when it was measured (not in a report on one environment).
+        if r.tier0.exposed_principals > 0 && r.findings.iter().any(|f| f.exposure.is_some()) {
             b.push(Block::Para(vec![Span::plain(
                 "No single finding, fixed on its own, takes away every path for anyone: most principals have several routes to Tier Zero. Fix the critical findings together, and start with the changes below.",
             )]));
@@ -1439,7 +1463,11 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
         None => b.push(Block::Para(vec![Span::plain(if r.tier0.exposed_principals == 0 {
             "Nothing to cut: no principal outside Tier Zero has a path to it."
         } else {
-            "The remediation plan was not computed for this report."
+            match r.plan {
+                Some(p) if p.truncated => "The remediation plan ran out of time before it found a change.",
+                Some(_) => "The remediation plan found no object whose removable relationships alone cut attack paths.",
+                None => "The remediation plan was not computed for this report.",
+            }
         })])),
     }
 
@@ -1467,8 +1495,8 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
         blocks: b,
         footnote: Some(
             "Exposure counts the users, computers and service principals outside Tier Zero that have an attack path to it. \
-             Affected: objects a finding lists. Fixing it removes: principals that lose every path to Tier Zero when that finding \
-             alone is fixed (— when they still have other paths). Counts are exact for the collected data; the full report lists \
+             Affected: objects a finding lists. Fixing it removes: principals that lose every path to Tier Zero (or to the \
+             target named) when that finding alone is fixed (— when they still have other paths, or it was not measured). Counts are exact for the collected data; the full report lists \
              every finding, item and plan step."
                 .into(),
         ),

@@ -267,6 +267,20 @@ pub fn hash_password(password: &str) -> Result<String> {
         .to_string())
 }
 
+/// Sign-ins being checked or waiting for it at once. Each holds a thread of
+/// the pool that also answers searches and queries, so a flood is refused
+/// instead of queued.
+pub const LOGIN_QUEUE: usize = 64;
+static LOGINS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(LOGIN_QUEUE);
+
+/// A place in the sign-in queue, or 503 when it is full. Hold it until the
+/// password is checked.
+pub fn login_slot() -> Result<tokio::sync::SemaphorePermit<'static>, crate::api::ApiError> {
+    LOGINS
+        .try_acquire()
+        .map_err(|_| crate::api::ApiError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, "too many sign-ins at once; try again in a moment"))
+}
+
 fn verify_password(hash: &str, password: &str) -> bool {
     // Bounded, so a burst of sign-in attempts cannot take memory without limit.
     static BUSY: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
@@ -329,7 +343,10 @@ impl Auth {
         let auth = Auth::from_users(path, users);
         auth.load_sessions();
         let env = std::env::var("COPPERHOUND_ADMIN_PASSWORD").ok().filter(|p| !p.is_empty());
-        let has_admin = auth.users.read().iter().any(|u| u.username == ADMIN_USER);
+        // A deleted `admin` stays deleted while there is another admin, unless
+        // the break-glass switch says that nobody can sign in.
+        let break_glass = crate::sso::break_glass_env();
+        let has_admin = auth.users.read().iter().any(|u| u.username == ADMIN_USER || (u.role == Role::Admin && !u.disabled && !break_glass));
         let mut generated = None;
         if let Some(p) = env {
             // The environment is authoritative for the built-in admin.
@@ -877,6 +894,11 @@ impl Auth {
         self.users.read().iter().find(|u| u.username == username).cloned()
     }
 
+    /// Whether an account has this name in any letter case, as SCIM matches them.
+    pub fn exists(&self, username: &str) -> bool {
+        self.users.read().iter().any(|u| u.username.eq_ignore_ascii_case(username))
+    }
+
     fn enabled_admins_except(us: &[User], name: &str) -> usize {
         us.iter().filter(|u| u.role == Role::Admin && !u.disabled && u.username != name).count()
     }
@@ -964,6 +986,9 @@ impl Auth {
             self.drop_sessions_of(username);
         }
         self.persist()?;
+        if password.is_some() {
+            self.forget_first_password(username);
+        }
         Ok(out)
     }
 
@@ -1072,7 +1097,17 @@ impl Auth {
             us.remove(idx);
         }
         self.drop_sessions_of(username);
-        self.persist()
+        self.persist()?;
+        self.forget_first_password(username);
+        Ok(())
+    }
+
+    /// Remove `<data>/admin_password` once the built-in admin's password is
+    /// changed or the account is gone.
+    fn forget_first_password(&self, username: &str) {
+        if username == ADMIN_USER && !self.path.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(self.path.with_file_name("admin_password"));
+        }
     }
 
     pub fn change_own_password(&self, username: &str, current: &str, new: &str) -> Result<()> {

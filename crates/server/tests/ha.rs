@@ -64,6 +64,21 @@ async fn standby_serves_health_then_takes_over() {
 
     // Stopping a standby returns None.
     let held = ch_server::ha::try_acquire(&d).unwrap().unwrap();
+    // A client that never finishes its request does not hold up the takeover.
+    let addr = free_port();
+    let d4 = d.clone();
+    let standby = tokio::spawn(async move { ch_server::ha::acquire_or_wait(&d4, addr, std::future::pending()).await });
+    let mut half = loop {
+        match tokio::net::TcpStream::connect(addr).await {
+            Ok(s) => break s,
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    };
+    tokio::io::AsyncWriteExt::write_all(&mut half, b"GET / HTTP/1.1\r\nHost: x").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(held);
+    let held = tokio::time::timeout(Duration::from_secs(20), standby).await.expect("takes over").unwrap().unwrap().unwrap();
+    drop(half);
     let addr = free_port();
     let d3 = d.clone();
     let r = ch_server::ha::acquire_or_wait(&d3, addr, async { tokio::time::sleep(Duration::from_millis(300)).await }).await.unwrap();

@@ -46,6 +46,11 @@ pub const BINDING_POST: &str = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
 pub const MAX_XML_BYTES: usize = 1 << 20;
 /// Deepest element nesting accepted (real SAML messages stay under 20).
 pub const MAX_XML_DEPTH: usize = 64;
+/// Most elements in a message, and most namespaces in scope at one of them.
+pub const MAX_XML_ELEMENTS: usize = 20_000;
+pub const MAX_XML_NAMESPACES: usize = 64;
+/// Most entries in an exclusive C14N `PrefixList` (real ones have one or two).
+pub const MAX_PREFIXES: usize = 32;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -56,7 +61,8 @@ pub fn parse(xml: &str) -> Result<Document<'_>> {
     let opts = ParsingOptions { allow_dtd: false, ..ParsingOptions::default() };
     let doc = Document::parse_with_options(xml, opts).map_err(|e| format!("malformed XML: {e}"))?;
     // Canonicalisation recurses per element and runs before any signature is
-    // checked: an unauthenticated sender must not choose the stack depth.
+    // checked: an unauthenticated sender must not choose the stack depth, nor
+    // how much work there is.
     {
         let (mut n, mut depth) = (doc.root(), 1usize);
         'walk: loop {
@@ -81,6 +87,14 @@ pub fn parse(xml: &str) -> Result<Document<'_>> {
                     None => break 'walk,
                 }
             }
+        }
+    }
+    for (i, n) in doc.descendants().filter(Node::is_element).enumerate() {
+        if i >= MAX_XML_ELEMENTS {
+            return Err("SAML message has too many elements".into());
+        }
+        if n.namespaces().nth(MAX_XML_NAMESPACES).is_some() {
+            return Err("SAML message declares too many namespaces".into());
         }
     }
     Ok(doc)
@@ -183,7 +197,6 @@ impl C14n<'_> {
         }
         used.sort();
         used.dedup();
-        let mut next = rendered.clone();
         let mut decls: Vec<(String, String)> = Vec::new();
         for p in used {
             if p == "xml" {
@@ -200,8 +213,15 @@ impl C14n<'_> {
             } else if rendered.get(&p) != Some(&uri) {
                 decls.push((p.clone(), uri.clone()));
             }
-            next.insert(p, uri);
         }
+        // Most elements declare nothing: they share their parent's map.
+        let next = if decls.is_empty() {
+            std::borrow::Cow::Borrowed(rendered)
+        } else {
+            let mut m = rendered.clone();
+            m.extend(decls.iter().cloned());
+            std::borrow::Cow::Owned(m)
+        };
         out.push('<');
         out.push_str(qname);
         for (p, uri) in &decls {
@@ -295,10 +315,17 @@ fn c14n_alg(n: &Node) -> Result<(bool, Vec<String>)> {
         ALG_EXC_C14N_COMMENTS => true,
         a => return Err(format!("unsupported canonicalization {a} (only exclusive C14N)")),
     };
-    let inclusive = children(n, NS_EXC_C14N, "InclusiveNamespaces")
-        .filter_map(|i| i.attribute("PrefixList"))
-        .flat_map(|l| l.split_whitespace().map(|p| if p == "#default" { String::new() } else { p.to_string() }).collect::<Vec<_>>())
-        .collect();
+    let mut inclusive: Vec<String> = Vec::new();
+    for p in children(n, NS_EXC_C14N, "InclusiveNamespaces").filter_map(|i| i.attribute("PrefixList")).flat_map(str::split_whitespace) {
+        let p = if p == "#default" { "" } else { p };
+        if inclusive.iter().any(|x| x == p) {
+            continue;
+        }
+        if inclusive.len() == MAX_PREFIXES {
+            return Err("too many prefixes in InclusiveNamespaces".into());
+        }
+        inclusive.push(p.to_string());
+    }
     Ok((comments, inclusive))
 }
 
@@ -670,6 +697,31 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// The work before the signature check is bounded whatever the sender puts
+    /// in the prefix list or the body.
+    #[test]
+    fn canonicalisation_work_is_bounded() {
+        let alg = |list: &str| format!("<a xmlns:e=\"{NS_EXC_C14N}\" Algorithm=\"{ALG_EXC_C14N}\"><e:InclusiveNamespaces PrefixList=\"{list}\"/></a>");
+        let run = |list: &str| c14n_alg(&Document::parse(&alg(list)).unwrap().root_element());
+        assert_eq!(run("xs xs #default xs xsi").unwrap().1, ["xs", "", "xsi"], "no repeats");
+        assert_eq!(run(&"xs ".repeat(100_000)).unwrap().1.len(), 1);
+        let many: Vec<String> = (0..=MAX_PREFIXES).map(|i| format!("p{i}")).collect();
+        assert!(run(&many.join(" ")).is_err());
+        assert!(run(&many[1..].join(" ")).is_ok());
+        let wide = format!("<r>{}</r>", "<a/>".repeat(MAX_XML_ELEMENTS));
+        assert_eq!(parse(&wide).err().as_deref(), Some("SAML message has too many elements"));
+        let ns: String = (0..=MAX_XML_NAMESPACES).map(|i| format!(" xmlns:n{i}=\"urn:{i}\"")).collect();
+        assert_eq!(parse(&format!("<r{ns}/>")).err().as_deref(), Some("SAML message declares too many namespaces"));
+        // The most it accepts is quick.
+        let ns: String = (0..40).map(|i| format!(" xmlns:n{i}=\"urn:{i}\"")).collect();
+        let xml = format!("<r{ns}>{}</r>", "<a/>".repeat(MAX_XML_ELEMENTS - 1));
+        let doc = parse(&xml).unwrap();
+        let list: Vec<String> = (0..MAX_PREFIXES).map(|i| format!("n{i}")).collect();
+        let t = std::time::Instant::now();
+        exc_c14n(&xml, &doc.root_element(), &list, false, None);
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
     }
 
     #[test]

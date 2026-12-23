@@ -21,7 +21,7 @@ fn dir(name: &str) -> PathBuf {
 }
 
 fn azurehound(d: &Path) {
-    let user = |id: &str, ty: &str| json!({"kind": "AZUser", "data": {"id": id, "userPrincipalName": format!("{id}@contoso.com"), "accountEnabled": true, "userType": ty, "tenantId": T, "tenantName": "CONTOSO"}});
+    let user = |id: &str, ty: &str| json!({"kind": "AZUser", "data": {"id": id, "userPrincipalName": if id.contains("guest") || id == "u-extmember" { format!("{id}_partner.com#EXT#@contoso.com") } else { format!("{id}@contoso.com") }, "accountEnabled": true, "userType": ty, "tenantId": T, "tenantName": "CONTOSO"}});
     let group = |id: &str| json!({"kind": "AZGroup", "data": {"id": id, "displayName": id, "isAssignableToRole": id == "g-admins", "tenantId": T, "tenantName": "CONTOSO"}});
     let members = |g: &str, ms: &[(&str, &str)]| {
         json!({"kind": "AZGroupMember", "data": {"groupId": g, "members": ms.iter().map(|(ty, id)| json!({"groupId": g, "member": {"@odata.type": format!("#microsoft.graph.{ty}"), "id": id}})).collect::<Vec<_>>()}})
@@ -195,5 +195,42 @@ fn explanations_show_the_inclusion() {
     assert!(c.notes.iter().any(|n| n.contains("eligible")), "{:?}", c.notes);
     let c = ch_ingest::postprocess::explain::compose(g, g.lookup("p-guests").unwrap(), g.lookup("u-guest").unwrap(), k).unwrap();
     assert!(c.complete && c.notes.iter().any(|n| n.contains("guest")), "{:?}", c.notes);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Guest conditions name kinds of external users and, optionally, single
+/// tenants: a user is covered only when that is certain.
+#[test]
+fn guest_conditions_are_read() {
+    let d = dir("guests");
+    azurehound(&d);
+    let user = |id: &str, ty: &str, upn: &str| json!({"kind": "AZUser", "data": {"id": id, "userPrincipalName": upn, "accountEnabled": true, "userType": ty, "tenantId": T, "tenantName": "CONTOSO"}});
+    let more = json!([user("u-extmember", "Member", "x_partner.com#EXT#@contoso.com"), user("u-internal", "Guest", "temp@contoso.com")]);
+    fs::write(d.join("20261101000001_azurehound.json"), json!({"data": more, "meta": {"type": "azure", "version": 5}}).to_string()).unwrap();
+    let guests = |types: &str, tenants: Value| json!({"guestOrExternalUserTypes": types, "externalTenants": tenants});
+    let all = json!({"membershipKind": "all"});
+    let one = json!({"membershipKind": "enumerated", "members": ["22222222-2222-3333-4444-555555555555"]});
+    let inc = |g: Value| json!({"includeGuestsOrExternalUsers": g});
+    let exc = |g: Value| json!({"includeUsers": ["All"], "excludeGuestsOrExternalUsers": g});
+    let data = json!([
+        policy("p-sp", "enabled", inc(guests("serviceProvider", all.clone())), mfa(), json!({})),
+        policy("p-b2b", "enabled", inc(guests("internalGuest,b2bCollaborationGuest", all.clone())), mfa(), json!({})),
+        policy("p-member", "enabled", inc(guests("b2bCollaborationMember", all.clone())), mfa(), json!({})),
+        policy("p-tenant", "enabled", inc(guests("b2bCollaborationGuest", one.clone())), mfa(), json!({})),
+        policy("x-member", "enabled", exc(guests("b2bCollaborationMember", all)), mfa(), json!({})),
+        policy("x-tenant", "enabled", exc(guests("b2bCollaborationGuest", one)), mfa(), json!({})),
+        policy("x-sp", "enabled", exc(guests("serviceProvider", Value::Null)), mfa(), json!({}))
+    ]);
+    fs::write(d.join("entra.json"), json!({"meta": {"type": "copperhound-entra", "version": 1, "collected": "2026-11-05T00:00:00Z"}, "data": data}).to_string()).unwrap();
+    let b = build(&d);
+    let g = &b.graph;
+    let covered = |p: &str| ["u-guest", "u-internal", "u-extmember", "u-plain"].into_iter().filter(|u| out(g, p, "AZMFAEnforced").contains(*u)).collect::<Vec<_>>();
+    assert!(covered("p-sp").is_empty(), "service providers are not guests of the directory");
+    assert_eq!(covered("p-b2b"), ["u-guest", "u-internal"]);
+    assert_eq!(covered("p-member"), ["u-extmember"]);
+    assert!(covered("p-tenant").is_empty(), "guests of one tenant");
+    assert_eq!(covered("x-member"), ["u-guest", "u-internal", "u-plain"]);
+    assert_eq!(covered("x-tenant"), ["u-extmember", "u-plain"]);
+    assert_eq!(covered("x-sp"), ["u-guest", "u-internal", "u-extmember", "u-plain"]);
     let _ = fs::remove_dir_all(&d);
 }

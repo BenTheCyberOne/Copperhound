@@ -357,3 +357,84 @@ fn unpublished_templates_need_collected_cas() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+fn edit_json(p: &std::path::Path, f: impl FnOnce(&mut serde_json::Value)) {
+    let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap();
+    f(&mut v["data"]);
+    fs::write(p, v.to_string()).unwrap();
+}
+
+fn built(d: &std::path::Path) -> Graph {
+    let b = build_graph(&[d.to_path_buf()], &IngestOptions::default()).unwrap();
+    let bad = ch_ingest::postprocess::explain::check_all(&b.graph);
+    assert!(bad.is_empty(), "incomplete compositions: {bad:#?}");
+    b.graph
+}
+
+/// ESC4: GenericWrite can change every template setting, so none matters; the
+/// two flag rights cannot make a template allow authentication.
+#[test]
+fn esc4_checks_the_template_for_the_flag_rights_only() {
+    let d = dir("esc4");
+    ad_fixture(&d);
+    let ace = |rid: u32, r: &str| json!({"PrincipalSID": format!("{D}-{rid}"), "PrincipalType": "User", "RightName": r, "IsInherited": false});
+    let u = |rid: u32| json!({"ObjectIdentifier": format!("{D}-{rid}"), "Properties": {"name": format!("U{rid}@CORP.LOCAL"), "enabled": true, "domainsid": D}, "Aces": []});
+    write(&d, "u_users.json", "users", json!([u(1201), u(1202)]));
+    edit_json(&d.join("t_enterprisecas.json"), |v| v[0]["CARegistryData"]["CASecurity"]["Data"] = json!([ace(1201, "Enroll"), ace(1202, "Enroll")]));
+    for (auth, flag_rights) in [(false, false), (true, true)] {
+        write(&d, "t_certtemplates.json", "certtemplates", json!([{"ObjectIdentifier": "T-0001", "Properties": {"name": "CODESIGN@CORP.LOCAL", "domainsid": D,
+            "schemaversion": 2, "authorizedsignatures": 0, "requiresmanagerapproval": false, "authenticationenabled": auth, "enrolleesuppliessubject": false,
+            "nosecurityextension": false, "effectiveekus": ["1.3.6.1.5.5.7.3.3"]},
+            "Aces": [ace(1201, "GenericWrite"), ace(1201, "Enroll"), ace(1202, "WritePKINameFlag"), ace(1202, "WritePKIEnrollmentFlag"), ace(1202, "Enroll")]}]));
+        let g = built(&d);
+        let has = |rid: u32| edge_names(&g, g.lookup(&format!("{D}-{rid}")).unwrap(), g.lookup(D).unwrap()).contains(&"ADCSESC4".to_string());
+        assert!(has(1201), "GenericWrite, authentication {auth}");
+        assert_eq!(has(1202), flag_rights, "flag rights, authentication {auth}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// ESC9 with Enroll for Authenticated Users on both the CA and the template:
+/// every account is a possible victim. Only DCs whose registry value says so
+/// accept the certificate (without the value they enforce since 2025).
+#[test]
+fn esc9_everyone_enrolls_and_binding_enforcement() {
+    let d = dir("esc9-au");
+    ad_fixture(&d);
+    edit_json(&d.join("t_certtemplates.json"), |v| v[1]["Aces"][0]["PrincipalSID"] = json!("CORP.LOCAL-S-1-5-11"));
+    let user = |rid: u32, aces: serde_json::Value| json!({"ObjectIdentifier": format!("{D}-{rid}"), "Properties": {"name": format!("U{rid}@CORP.LOCAL"), "enabled": true, "domainsid": D}, "Aces": aces});
+    write(&d, "u_users.json", "users", json!([user(1201, json!([])), user(1202, json!([{"PrincipalSID": format!("{D}-1201"), "PrincipalType": "User", "RightName": "GenericWrite", "IsInherited": false}]))]));
+    for (value, weak) in [(json!(0), true), (json!(1), true), (json!(2), false), (serde_json::Value::Null, false)] {
+        edit_json(&d.join("t_computers.json"), |v| v[0]["DCRegistryData"]["StrongCertificateBindingEnforcement"] = json!({"Collected": true, "Value": value}));
+        let g = built(&d);
+        let e = edge_names(&g, g.lookup(&format!("{D}-1201")).unwrap(), g.lookup(D).unwrap());
+        assert_eq!(e.contains(&"ADCSESC9a".to_string()), weak, "value {value}: {e:?}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// AzureHound leaves `isAssignableToRole` out for ordinary groups.
+#[test]
+fn groups_without_the_assignable_property_are_ordinary() {
+    let d = dir("az-assignable");
+    let t = "11111111-2222-3333-4444-555555555555";
+    let ga = "fdd7a751-b60b-444a-984c-02652fe8fa1c"; // Groups Administrator
+    let group = |id: &str, extra: serde_json::Value| {
+        let mut v = json!({"id": id, "displayName": id, "tenantId": t, "tenantName": "CONTOSO"});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({"kind": "AZGroup", "data": v})
+    };
+    let items = json!([
+        {"kind": "AZTenant", "data": {"tenantId": t, "displayName": "CONTOSO"}},
+        {"kind": "AZUser", "data": {"id": "u-1", "userPrincipalName": "a@contoso.com", "accountEnabled": true, "tenantId": t, "tenantName": "CONTOSO"}},
+        group("g-none", json!({})), group("g-null", json!({"isAssignableToRole": null})), group("g-yes", json!({"isAssignableToRole": true})),
+        {"kind": "AZRole", "data": {"id": ga, "templateId": ga, "displayName": "Groups Administrator", "tenantId": t, "tenantName": "CONTOSO"}},
+        {"kind": "AZRoleAssignment", "data": {"roleDefinitionId": ga, "tenantId": t, "roleAssignments": [{"principalId": "u-1", "roleDefinitionId": ga, "directoryScopeId": "/"}]}}
+    ]);
+    fs::write(d.join("az.json"), json!({"data": items, "meta": {"type": "azure", "version": 5}}).to_string()).unwrap();
+    let g = built(&d);
+    let id = |q: &str| g.lookup(q).unwrap_or_else(|| panic!("missing {q}"));
+    let can = |gr: &str| edge_names(&g, id("u-1"), id(gr)).contains(&"AZAddMembers".to_string());
+    assert!(can("g-none") && can("g-null") && !can("g-yes"));
+    let _ = fs::remove_dir_all(&d);
+}

@@ -9,10 +9,13 @@ export function readLocal<T>(key: string, fallback: T): T {
   }
 }
 
-export function writeLocal(key: string, value: unknown): void {
+/** False when it could not be stored. */
+export function writeLocal(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // ignore: persistence is a convenience only
+    // Persistence is a convenience only.
+    return false;
   }
 }

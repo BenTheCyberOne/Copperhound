@@ -544,10 +544,29 @@ pub(crate) fn merge(
             strength[id as usize] = 1;
         }
     }
-    for o in outputs {
-        let src = o.source;
+    let mut outputs = outputs;
+    let mut order: Vec<usize> = (0..outputs.len()).collect();
+    let mut all_updates = Vec::with_capacity(outputs.len());
+    if newest {
+        // Dated sources are applied oldest first, whatever their files are
+        // called, so that a later one replaces or adds to an earlier one and
+        // never the other way round. Undated sources keep their place.
+        let mut updates: Vec<Option<_>> = outputs.iter_mut().map(|o| Some((o.source, std::mem::take(&mut o.updates)))).collect();
+        let slots: Vec<usize> = (0..outputs.len()).filter(|&i| src_rank[outputs[i].source as usize] != 0).collect();
+        let mut dated = slots.clone();
+        dated.sort_by_key(|&i| src_rank[outputs[i].source as usize]);
+        for (&slot, &from) in slots.iter().zip(&dated) {
+            order[slot] = from;
+        }
+        for i in order {
+            all_updates.extend(updates[i].take());
+        }
+    } else {
+        all_updates.extend(outputs.iter_mut().map(|o| (o.source, std::mem::take(&mut o.updates))));
+    }
+    for (src, updates) in all_updates {
         let r = src_rank[src as usize];
-        for u in o.updates {
+        for u in updates {
             let i = u.id as usize;
             let union = |kinds: &mut [u8], strength: &mut [u8], fl: &mut [u32], names: &mut [Option<String>], name_strength: &mut [u8], name: Option<Box<str>>| {
                 if u.kind != 0 && u.strength >= strength[i] {
@@ -609,8 +628,9 @@ pub(crate) fn merge(
                     attr_src[i] = src;
                     attr_rank[i] = r;
                 }
-            } else if r > cr {
-                // Newer collection: its record defines the node.
+            } else {
+                // Newer collection (dated sources come oldest first): its
+                // record defines the node.
                 if u.kind != 0 && u.strength >= strength[i] {
                     kinds[i] = u.kind;
                     strength[i] = u.strength;
@@ -632,30 +652,10 @@ pub(crate) fn merge(
                 superseded[cur as usize] += 1;
                 attr_src[i] = src;
                 attr_rank[i] = r;
-            } else {
-                // Older collection: fills only what newer records lack.
-                if u.kind != 0 && u.strength > strength[i] {
-                    kinds[i] = u.kind;
-                    strength[i] = u.strength;
-                }
-                if let Some(nm) = u.name {
-                    if names[i].is_none() || u.strength > name_strength[i] {
-                        names[i] = Some(nm.into_string());
-                        name_strength[i] = u.strength;
-                    }
-                }
-                if let Some(p) = u.props {
-                    match (layers.get_mut(&u.id), props[i].take()) {
-                        (Some(l), _) => l.insert(0, p.into_string()),
-                        (None, Some(cur)) => {
-                            layers.insert(u.id, vec![p.into_string(), cur]);
-                        }
-                        (None, None) => props[i] = Some(p.into_string()),
-                    }
-                }
-                superseded[src as usize] += 1;
             }
         }
+    }
+    for o in outputs {
         for (id, k) in o.hints {
             let i = id as usize;
             if strength[i] == 0 {

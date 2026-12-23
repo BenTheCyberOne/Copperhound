@@ -228,6 +228,7 @@ pub async fn create_user(State(st): St, Json(body): Json<Value>) -> Result<Respo
     let name = str_field(&body, "userName").map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ScimError::typed(StatusCode::BAD_REQUEST, "invalidValue", "userName is required"))?;
     let active = field(&body, "active").and_then(as_bool).unwrap_or(true);
     let role = field(&body, "roles").and_then(|r| role_from(&c, r)).unwrap_or(c.default_role);
+    let adopted = st.auth.exists(name);
     let u = st
         .auth
         .scim_create(name, str_field(&body, "externalId"), str_field(&body, "displayName"), active, role)
@@ -235,6 +236,9 @@ pub async fn create_user(State(st): St, Json(body): Json<Value>) -> Result<Respo
             None => ScimError::typed(StatusCode::CONFLICT, "uniqueness", format!("userName {name} already exists")),
             Some(m) => ScimError::typed(StatusCode::BAD_REQUEST, "invalidValue", m),
         })?;
+    if !adopted {
+        crate::fixlist::remove(&st, &u.username);
+    }
     audit(&st, "scim-user-created", 201, format!("{} ({}, {})", u.username, u.role.as_str(), if u.disabled { "inactive" } else { "active" }));
     Ok(scim_json(StatusCode::CREATED, user_json(&u)))
 }
@@ -271,6 +275,7 @@ fn update_err(e: String) -> ScimError {
 pub async fn replace_user(State(st): St, Path(id): Path<String>, Json(body): Json<Value>) -> Result<Response, ScimError> {
     let c = load(&st);
     let mut err = None;
+    let before = st.auth.scim_user(&id).map(|u| u.username);
     let u = st
         .auth
         .scim_update(&id, |u| {
@@ -283,6 +288,9 @@ pub async fn replace_user(State(st): St, Path(id): Path<String>, Json(body): Jso
             }
         })
         .map_err(update_err)?;
+    if let Some(old) = before {
+        crate::fixlist::rename(&st, &old, &u.username);
+    }
     if let Some(e) = err {
         return Err(e);
     }
@@ -297,6 +305,7 @@ pub async fn patch_user(State(st): St, Path(id): Path<String>, Json(body): Json<
         return Err(ScimError::typed(StatusCode::BAD_REQUEST, "invalidSyntax", "not a PatchOp"));
     }
     let mut err = None;
+    let before = st.auth.scim_user(&id).map(|u| u.username);
     let u = st
         .auth
         .scim_update(&id, |u| {
@@ -318,6 +327,9 @@ pub async fn patch_user(State(st): St, Path(id): Path<String>, Json(body): Json<
             }
         })
         .map_err(update_err)?;
+    if let Some(old) = before {
+        crate::fixlist::rename(&st, &old, &u.username);
+    }
     if let Some(e) = err {
         return Err(e);
     }

@@ -573,6 +573,14 @@ pub fn is_well_known_sid(oid: &str, sid: &str) -> bool {
     sid_of(oid) == Some(sid)
 }
 
+/// Built-in groups that hold (nearly) every principal: their members are never
+/// made Tier Zero by membership, so a broad group nested into a Tier Zero group
+/// stays visible as exposure instead of turning the whole directory Tier Zero.
+pub fn is_broad_group(oid: &str) -> bool {
+    ["513", "514", "515"].iter().any(|r| has_domain_rid(oid, r))
+        || ["S-1-5-11", "S-1-1-0", "S-1-5-32-545", "S-1-5-32-546"].iter().any(|s| is_well_known_sid(oid, s))
+}
+
 /// The Domain Controllers group (RID 516) of any domain.
 pub fn is_domain_controllers_group(oid: &str) -> bool {
     has_domain_rid(oid, "516")

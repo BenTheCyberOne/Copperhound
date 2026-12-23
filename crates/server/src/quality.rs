@@ -322,7 +322,8 @@ fn not_checked(g: &Graph) -> Value {
         .collect()
 }
 
-type Cache = Mutex<Option<(u64, Arc<Value>)>>;
+/// `(graph cache key, day)` and the result: ages count from today.
+type Cache = Mutex<Option<((u64, u64), Arc<Value>)>>;
 
 fn cache() -> &'static Cache {
     static C: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
@@ -331,25 +332,36 @@ fn cache() -> &'static Cache {
 
 pub async fn quality(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>) -> Result<Json<Value>, ApiError> {
     let st2: Arc<AppState> = st.clone();
-    let v = tokio::task::spawn_blocking(move || -> Result<Arc<Value>, ApiError> {
+    let (v, own) = tokio::task::spawn_blocking(move || -> Result<(Arc<Value>, Option<Vec<String>>), ApiError> {
         let l = crate::view::loaded(&st2, &who)?;
-        if let Some((g, v)) = cache().lock().as_ref() {
-            if *g == l.cache_key() {
-                return Ok(v.clone());
+        // Names of the domains and tenants a limited account may see.
+        let own = who.envs.as_ref().map(|ids| {
+            let envs = crate::env::of_loaded(&l);
+            envs.list.iter().filter(|e| ids.iter().any(|i| i.eq_ignore_ascii_case(&e.id))).map(|e| e.name.clone()).collect()
+        });
+        let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
+        let key = (l.cache_key(), day);
+        if let Some((k, v)) = cache().lock().as_ref() {
+            if *k == key {
+                return Ok((v.clone(), own));
             }
         }
         // Views carry no ingest provenance; sources only count toward the
         // domains and tenants of the graph at hand, so the loaded graph's do.
         let sources: Vec<Value> = st2.graph.read_recursive().as_ref().and_then(|f| f.graph.meta().ingest.as_ref()).and_then(|m| m.get("sources")).and_then(Value::as_array).cloned().unwrap_or_default();
         let v = Arc::new(compute(&l.graph, &sources));
-        *cache().lock() = Some((l.cache_key(), v.clone()));
-        Ok(v)
+        *cache().lock() = Some((key, v.clone()));
+        Ok((v, own))
     })
     .await
     .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))??;
     let mut out = (*v).clone();
     if let Some(o) = out.as_object_mut() {
-        o.insert("data_drops".into(), json!(data_drops(&st)));
+        let mut drops = data_drops(&st);
+        if let Some(own) = own {
+            drops.retain(|d| d.domain.as_ref().is_some_and(|d| own.iter().any(|n| n.eq_ignore_ascii_case(d))));
+        }
+        o.insert("data_drops".into(), json!(drops));
     }
     Ok(Json(out))
 }

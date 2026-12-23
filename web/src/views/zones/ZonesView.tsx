@@ -105,7 +105,7 @@ export function ZonesView({ zoneId }: { zoneId: string | null }) {
 function ZoneDetail({ zone, onEdit }: { zone: Zone; onEdit: () => void }) {
   const { generation } = useCatalog();
   const { reload } = useZones();
-  const { loadResult, openInEditor, notify, track, select, store } = useApp();
+  const { loadResult, openInEditor, notify, openNode, track } = useApp();
   const { settings, update } = useSettings();
   const { lock, gate } = useSession();
   const [confirm, confirmDialog] = useConfirm();
@@ -144,8 +144,7 @@ function ZoneDetail({ zone, onEdit }: { zone: Zone; onEdit: () => void }) {
   /** Open the object's details, as Identities does: on the Explore canvas, selected. */
   const show = (n: Node) => {
     navigate("explore");
-    if (store.has(n.id)) select(n.id);
-    else loadResult({ nodes: [n], edges: [], truncated: false, elapsed_ms: 0 }, { forceMerge: true, select: n.id });
+    openNode(n);
   };
   const exposure = useAnalysis(
     () => (zone.id === "tier0" ? api.tier0(25) : api.zoneExposure(zone.id, 25)),

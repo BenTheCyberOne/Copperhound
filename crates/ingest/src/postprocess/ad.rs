@@ -69,10 +69,14 @@ pub fn pass(g: &Graph) -> Vec<Edge> {
     // Targets depend only on the host's domain. Domain nodes have huge
     // out-degree (Contains), so compute each domain's target set once.
     let mut by_domain: AHashMap<u32, Vec<u32>> = AHashMap::new();
+    // Domain controllers always have the flag and must keep it. DCFor leads
+    // from them to their domain, and the domain's own edges go on from there.
+    let dcs: ahash::AHashSet<u32> = dc_for(g).into_iter().map(|(dc, _)| dc).collect();
     for id in 0..g.node_count() as u32 {
         if !matches!(g.kind(id), NodeKind::Computer | NodeKind::User)
             || !g.has_flag(id, flags::UNCONSTRAINED_DELEGATION)
             || !g.has_flag(id, flags::ENABLED)
+            || dcs.contains(&id)
         {
             continue;
         }

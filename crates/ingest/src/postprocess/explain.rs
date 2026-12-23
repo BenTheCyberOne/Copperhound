@@ -1043,27 +1043,34 @@ impl<'g> B<'g> {
     }
 
     fn ms_graph(&mut self, s: u32, d: u32, kind: &str) {
-        let perms: Vec<&str> = azure::MG_POSTS.iter().filter(|(_, posts)| posts.contains(&kind)).map(|(p, _)| *p).collect();
-        let mut found = None;
+        // Which objects a permission covers (see the pass): applications,
+        // service principals' own owners, or groups.
+        let covers = |p: &str| match self.g.kind(d) {
+            NodeKind::AzGroup => !matches!(p, "AZMGApplication_ReadWrite_All" | "AZMGServicePrincipalEndpoint_ReadWrite_All"),
+            NodeKind::AzApp => p == "AZMGApplication_ReadWrite_All",
+            NodeKind::AzServicePrincipal => matches!(p, "AZMGApplication_ReadWrite_All" | "AZMGServicePrincipalEndpoint_ReadWrite_All"),
+            _ => true,
+        };
+        let perms: Vec<&str> = azure::MG_POSTS.iter().filter(|(p, posts)| posts.contains(&kind) && covers(p)).map(|(p, _)| *p).collect();
+        let mut found: Vec<&str> = Vec::new();
         for p in &perms {
             if let Some(res) = self.targets(s, p).into_iter().next() {
                 self.edge_if(s, res, p);
-                found = Some(*p);
-                break;
+                found.push(p);
             }
         }
-        match found {
-            Some(p) => {
+        match found.is_empty() {
+            false => {
                 if let Some(t) = self.tenant_of(d).or_else(|| (self.g.kind(d) == NodeKind::AzTenant).then_some(d)) {
                     if t != d {
                         self.edge_if(t, d, "AZContains");
                     }
                 }
-                let perm = p.trim_start_matches("AZMG").replace('_', ".");
-                let msg = format!("{} holds the Microsoft Graph application permission {perm}.", self.name(s));
+                let perm: Vec<String> = found.iter().map(|p| p.trim_start_matches("AZMG").replace('_', ".")).collect();
+                let msg = format!("{} holds the Microsoft Graph application permission{} {}.", self.name(s), if perm.len() > 1 { "s" } else { "" }, perm.join(" and "));
                 self.note(msg);
             }
-            None => {
+            true => {
                 let msg = format!("a Microsoft Graph permission ({}) held by {}", perms.join(", "), self.name(s));
                 self.missing(msg);
             }
@@ -1162,9 +1169,8 @@ impl<'g> B<'g> {
                 return;
             }
         }
-        let guest = prop_text(&props(self.g, u), "userType").is_some_and(|t| t.eq_ignore_ascii_case("Guest"));
-        if guest && self.g.props(pol).to_ascii_lowercase().contains("guestsorexternalusers") {
-            let msg = format!("The policy includes guests and external users; {} is a guest.", self.name(u));
+        if super::ca::includes_guest(self.g, pol, u) {
+            let msg = format!("The policy includes guests and external users; {} is one.", self.name(u));
             self.note(msg);
             return;
         }

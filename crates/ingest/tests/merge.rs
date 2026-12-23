@@ -590,3 +590,77 @@ fn session_loop_with_empty_lists_keeps_older_edges_and_flags() {
     assert!(!has_edge(g, &sid(1103), &sid(3001), "AllowedToAct"));
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The files' names do not matter, only their collection times: flags,
+/// properties and names come out the same in every order.
+#[test]
+fn dated_sources_merge_by_time_not_by_file_name() {
+    let rec = |extra: Value| {
+        let mut p = json!({"name": "C3001.CORP.LOCAL"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!([{"ObjectIdentifier": sid(3001), "Properties": p}])
+    };
+    let jan = rec(json!({"enabled": true, "unconstraineddelegation": true, "hasspn": true, "description": "january", "pwdlastset": 1, "only_jan": true}));
+    let feb = rec(json!({"enabled": false, "hasspn": true, "description": "february", "pwdlastset": 2}));
+    let mar = rec(json!({}));
+    for (i, order) in [["a", "b", "c"], ["a", "c", "b"], ["b", "a", "c"], ["b", "c", "a"], ["c", "a", "b"], ["c", "b", "a"]].iter().enumerate() {
+        let root = tmp(&format!("by-time-{i}"));
+        for (dir, (stamp, data)) in order.iter().zip([("20240101000000", &jan), ("20240201000000", &feb), ("20240301000000", &mar)]) {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            write(&root.join(dir), &format!("{stamp}_computers.json"), "computers", data.clone());
+        }
+        let b = build(std::slice::from_ref(&root), MergePolicy::Newest, 0);
+        let g = &b.graph;
+        let c = id(g, &sid(3001));
+        assert!(g.has_flag(c, flags::DISABLED) && !g.has_flag(c, flags::ENABLED), "{order:?}: February said disabled");
+        assert!(g.has_flag(c, flags::UNCONSTRAINED_DELEGATION) && g.has_flag(c, flags::HAS_SPN), "{order:?}");
+        let p = props(g, &sid(3001));
+        assert_eq!((&p["description"], &p["pwdlastset"], &p["only_jan"]), (&json!("february"), &json!(2), &json!(true)), "{order:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// An OpenGraph record that only adds a property to a collected account does
+/// not clear what the collector found, however new it is.
+#[test]
+fn dated_opengraph_enrichment_keeps_flags() {
+    let root = tmp("og-flags");
+    let mut c = computer(3001, json!({}));
+    c["Properties"]["unconstraineddelegation"] = json!(true);
+    write(&root, "20260201000000_computers.json", "computers", json!([c]));
+    let og = |p: Value| fs::write(root.join("20260210120000_github.json"), json!({"graph": {"nodes": [{"id": sid(3001), "kinds": ["Computer"], "properties": p}], "edges": []}}).to_string()).unwrap();
+    let flags_of = || {
+        let b = build(std::slice::from_ref(&root), MergePolicy::Newest, 0);
+        let c = id(&b.graph, &sid(3001));
+        [flags::ENABLED, flags::DISABLED, flags::UNCONSTRAINED_DELEGATION].map(|f| b.graph.has_flag(c, f))
+    };
+    og(json!({"githubid": "x"}));
+    assert_eq!(flags_of(), [true, false, true]);
+    // What it does state still counts.
+    og(json!({"enabled": false}));
+    assert_eq!(flags_of(), [false, true, true]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Tier Zero from an OpenGraph export goes when a newer export no longer says
+/// so.
+#[test]
+fn dated_opengraph_marks_can_be_taken_back() {
+    let root = tmp("og-marks");
+    let og = |day: &str, kinds: Value, p: Value| {
+        let f = json!({"graph": {"nodes": [{"id": sid(3101), "kinds": kinds, "properties": p}], "edges": []}});
+        fs::write(root.join(format!("{day}120000_github.json")), f.to_string()).unwrap();
+    };
+    let tier0 = || {
+        let b = build(std::slice::from_ref(&root), MergePolicy::Newest, 0);
+        b.graph.has_flag(id(&b.graph, &sid(3101)), flags::TIER0)
+    };
+    og("20260101", json!(["Computer", "Tag_Tier_Zero"]), json!({}));
+    assert!(tier0());
+    og("20260201", json!(["Computer"]), json!({"githubid": "x"}));
+    assert!(!tier0(), "the tag is gone");
+    og("20260201", json!(["Computer", "Tag_Tier_Zero"]), json!({}));
+    og("20260301", json!(["Computer"]), json!({}));
+    assert!(!tier0(), "given twice, then gone");
+    let _ = fs::remove_dir_all(&root);
+}

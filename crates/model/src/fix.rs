@@ -349,6 +349,27 @@ fn command(kind: &str, src: FixEnd, dst: FixEnd) -> Option<String> {
     match kind {
         "MemberOf" if dst.kind == "Group" => {
             let (s, d) = (sid(src.oid)?, sid(dst.oid)?);
+            // Remove-ADGroupMember looks the member up in the group's domain
+            // only. A member from elsewhere is listed by its own DN (same
+            // forest) or as a foreign security principal.
+            if let (Some(sd), Some(dd)) = (domain_of(src), server.as_deref()) {
+                if !sd.eq_ignore_ascii_case(dd) {
+                    return Some(format!(
+                        "{hdr}
+# Remove {} (of {sd}) from {}
+$group = Get-ADGroup -Identity {} -Properties member
+$member = @($group.member | Where-Object {{ $_ -like {} }})
+if (-not $member) {{ $member = @(Get-ADObject -Server {} -Filter {} | ForEach-Object DistinguishedName | Where-Object {{ $group.member -contains $_ }}) }}
+if ($member) {{ Set-ADObject -Identity $group.DistinguishedName -Remove @{{member = [string[]]$member}} }} else {{ Write-Warning 'The member was not found in the group.' }}",
+                        src.name,
+                        dst.name,
+                        q(d),
+                        q(&format!("CN={s},CN=ForeignSecurityPrincipals,*")),
+                        q(&sd),
+                        q(&format!("objectSid -eq '{s}'")),
+                    ));
+                }
+            }
             Some(format!(
                 "{hdr}
 # Remove {} from {}
@@ -395,6 +416,8 @@ if ($spns.Count) {{ Set-ADObject -Identity $o.DistinguishedName -Remove @{{'msDS
                 "{hdr}
 # Stop trusting {} for unconstrained delegation (it can capture the TGT of anyone who connects, {} included)
 $o = {obj} -Properties userAccountControl
+# Domain controllers need this setting: without it replication fails.
+if ($o.userAccountControl -band 0x4002000) {{ throw 'This is a domain controller: leave it trusted for delegation.' }}
 Set-ADAccountControl -Identity $o.DistinguishedName -TrustedForDelegation $false
 # A service that needs delegation should get constrained (or resource-based) delegation to the services it calls instead.",
                 src.name, dst.name
@@ -575,11 +598,11 @@ if ($t.ForestTransitive) {{
             ))
         }
         "AbuseTGTDelegation" if dst.kind == "Domain" && src.kind == "Domain" => {
-            let (trusting, trusted) = (domain_of(dst)?, domain_of(src)?);
+            let (trusting, trusted) = (domain_of(src)?, domain_of(dst)?);
             Some(format!(
-                "# {trusting} trusts {trusted} with TGT delegation. On a DC of {trusting}:
+                "# {trusting} trusts {trusted}, and {trusted} lets its users' TGTs be delegated there. On a DC of {trusted}:
 {}",
-                native(&format!("netdom trust {trusting} /domain:{trusted} /EnableTGTDelegation:No"))
+                native(&format!("netdom trust {trusted} /domain:{trusting} /EnableTGTDelegation:No"))
             ))
         }
 
@@ -774,6 +797,13 @@ mod tests {
         let ga = fix_command("GenericAll", u, g).unwrap();
         assert!(ga.contains("$PSDefaultParameterValues = @{ '*-AD*:Server' = 'child.corp.local'; '*-GP*:Server' = 'child.corp.local' }"), "{ga}");
         assert!(ga.contains("-Server 'child.corp.local' -WhatIf:$false\n$path = \"CHAD:$($target.DistinguishedName)\""), "{ga}");
+        // A member of another domain is removed by its DN or its foreign
+        // security principal; Remove-ADGroupMember only finds local members.
+        let m = fix_command("MemberOf", u, g).unwrap();
+        assert!(m.contains("CN=S-1-5-21-1-2-3-1105,CN=ForeignSecurityPrincipals,*") && m.contains("Get-ADObject -Server 'corp.local' -Filter 'objectSid -eq ") && m.contains("S-1-5-21-1-2-3-1105"), "{m}");
+        assert!(!m.contains("Remove-ADGroupMember"), "{m}");
+        let own = end("S-1-5-21-1-2-3-512", "DOMAIN ADMINS@CORP.LOCAL", "Group");
+        assert!(fix_command("MemberOf", u, own).unwrap().contains("Remove-ADGroupMember"));
         // The undo hint is single-quoted text: `$a` is printed, not expanded.
         assert!(ga.contains("'To undo: {2}$a = Get-Acl -Path ''{0}''"), "{ga}");
         assert!(!ga.contains("(undo: $a"), "{ga}");
@@ -802,6 +832,7 @@ mod tests {
         let dom = end("S-1-5-21-1-2-3", "CORP.LOCAL", "Domain");
         let t = fix_command("CoerceToTGT", c, dom).unwrap();
         assert!(t.contains("Set-ADAccountControl -Identity $o.DistinguishedName -TrustedForDelegation $false") && t.contains("'*-AD*:Server' = 'corp.local'"), "{t}");
+        assert!(t.find("0x4002000").unwrap() < t.find("Set-ADAccountControl").unwrap(), "never on a domain controller: {t}");
         let p = fix_command(FIX_NO_PREAUTH, u, u).unwrap();
         assert!(p.contains("-DoesNotRequirePreAuth $false"), "{p}");
         let s = fix_command(FIX_SPN, u, u).unwrap();

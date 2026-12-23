@@ -96,7 +96,25 @@ async fn scim_provisioning() {
     assert_eq!(s, StatusCode::CONFLICT, "local accounts are never taken over");
     let (_, v, _) = call(&app, "GET", "/scim/v2/Users", t, Value::Null).await;
     assert_eq!(v["totalResults"], 1, "SCIM lists only its own accounts: {v}");
-    // An existing single sign-on account is adopted.
+    // An existing single sign-on account is adopted, with its fix list, in any letter case.
+    st.auth.upsert_oidc_user("https://idp.example", "sub-eve", "Eve@corp.example", Role::Viewer).unwrap();
+    let (eve, _) = st.auth.start_session("Eve@corp.example").unwrap();
+    assert_eq!(call(&app, "PUT", "/api/v1/me/fixlist", &eve, json!({"kinds": ["AdminTo"]})).await.0, StatusCode::OK);
+    // A save that does not build on the stored list is refused; one without revisions replaces it.
+    for (body, want) in [
+        (json!({"revs": ["a"]}), StatusCode::OK),
+        (json!({"revs": ["a", "b"]}), StatusCode::OK),
+        (json!({"revs": ["a", "c"]}), StatusCode::CONFLICT),
+        (json!({"revs": []}), StatusCode::CONFLICT),
+        (json!({"revs": ["a", "b", "c"]}), StatusCode::OK),
+        (json!({"kinds": ["AdminTo"]}), StatusCode::OK),
+    ] {
+        assert_eq!(call(&app, "PUT", "/api/v1/me/fixlist", &eve, body.clone()).await.0, want, "{body}");
+    }
+    let (s, v, _) = call(&app, "POST", "/scim/v2/Users", t, user("eve@corp.example", "oid-9", json!([]))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(call(&app, "GET", "/api/v1/me/fixlist", &eve, Value::Null).await.1, json!({"kinds": ["AdminTo"]}));
+    assert_eq!(call(&app, "DELETE", &format!("/scim/v2/Users/{}", v["id"].as_str().unwrap()), t, Value::Null).await.0, StatusCode::NO_CONTENT);
     st.auth.upsert_oidc_user("https://idp.example", "sub-bob", "bob@corp.example", Role::Viewer).unwrap();
     let (s, v, _) = call(&app, "POST", "/scim/v2/Users", t, user("bob@corp.example", "oid-3", json!([]))).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
@@ -132,6 +150,24 @@ async fn scim_provisioning() {
     assert_eq!(s, StatusCode::BAD_REQUEST, "PatchOp schema required");
     let (s, v, _) = call(&app, "PATCH", &format!("/scim/v2/Users/{id}"), t, patch(json!([{"op": "replace", "path": "active", "value": "maybe"}]))).await;
     assert_eq!((s, v["scimType"].clone()), (StatusCode::BAD_REQUEST, json!("invalidValue")));
+
+    // A renamed account keeps its fix list; a later account of the old name starts without one.
+    let (s, v, _) = call(&app, "POST", "/scim/v2/Users", t, user("jsmith@corp.example", "oid-9", json!([]))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let js = v["id"].as_str().unwrap().to_string();
+    let (sess, _) = st.auth.start_session("jsmith@corp.example").unwrap();
+    assert_eq!(call(&app, "PUT", "/api/v1/me/fixlist", &sess, json!({"nodes": ["DC01"]})).await.0, StatusCode::OK);
+    let (s, v, _) = call(&app, "PATCH", &format!("/scim/v2/Users/{js}"), t, patch(json!([{"op": "replace", "path": "userName", "value": "jdoe@corp.example"}]))).await;
+    assert_eq!((s, v["userName"].clone()), (StatusCode::OK, json!("jdoe@corp.example")), "{v}");
+    let (sess, _) = st.auth.start_session("jdoe@corp.example").unwrap();
+    assert_eq!(call(&app, "GET", "/api/v1/me/fixlist", &sess, Value::Null).await.1, json!({"nodes": ["DC01"]}));
+    let (s, v2, _) = call(&app, "POST", "/scim/v2/Users", t, user("jsmith@corp.example", "oid-10", json!([]))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v2}");
+    let (sess, _) = st.auth.start_session("jsmith@corp.example").unwrap();
+    assert_eq!(call(&app, "GET", "/api/v1/me/fixlist", &sess, Value::Null).await.1, Value::Null);
+    for id in [&js, &v2["id"].as_str().unwrap().to_string()] {
+        assert_eq!(call(&app, "DELETE", &format!("/scim/v2/Users/{id}"), t, Value::Null).await.0, StatusCode::NO_CONTENT);
+    }
 
     // An account provisioned inactive cannot be claimed by a first sign-in.
     let mut body = user("carol@corp.example", "oid-4", json!([]));

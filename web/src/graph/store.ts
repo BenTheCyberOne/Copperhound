@@ -293,9 +293,16 @@ export class GraphStore {
     this.emit();
   }
 
-  updateNode(n: Node): void {
+  /** The canvas holds another object under this id: the ids are from two graph generations. */
+  isOther(n: Node): boolean {
     const k = nodeKey(n.id);
-    if (!this.graph.hasNode(k)) return;
+    return this.graph.hasNode(k) && this.graph.getNodeAttribute(k, "node").objectid.toUpperCase() !== n.objectid.toUpperCase();
+  }
+
+  /** New flags or name of a drawn node. Ignored when the id now names another object (rebuilt graph). */
+  updateNode(n: Node): void {
+    if (!this.has(n.id) || this.isOther(n)) return;
+    const k = nodeKey(n.id);
     this.applyNode(k, n);
     this.emit();
   }

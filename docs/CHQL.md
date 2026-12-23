@@ -120,11 +120,14 @@ Relationship type rules:
 * **Variable-length hops** use *reachability* semantics: each reachable end node is
   produced once (with one shortest witness path), not once per distinct path,
   which keeps `*1..` bounded on large graphs. A bound end node stops the BFS
-  when reached.
+  when reached. Undirected hops with a minimum of 2 or more never reuse a
+  relationship; in rare shapes they miss a node that only a third route reaches.
 * **shortestPath** with both endpoints bound per row (from earlier patterns or
   clauses) returns the shortest path for that pair. With a set of end nodes it
   returns, for each start node, a shortest path to the *nearest* end node (one row
-  per start node). Undirected and bounded (`*1..4`) forms are supported.
+  per start node). Undirected and bounded (`*1..4`) forms are supported. The two
+  ends must be different variables.
+* **Comparison chains** work as in Cypher: `1 < x < 5` means `1 < x AND x < 5`.
 * **cheapestPath** / **stealthiestPath** return, for each start node, the path to
   the end node that is cheapest to reach under the *effort* / *stealth* cost
   profile (the Path tab's "Least effort" / "Stealthiest"; costs per edge kind, a
@@ -207,6 +210,8 @@ safety bound was hit.
 | Rows buffered by `ORDER BY` without `LIMIT` / by `DISTINCT` | 5 000 000 (error) |
 | `allShortestPaths` subgraph edges | the result limit (then `truncated`) |
 | Query text | 256 KiB; nesting depth 200 |
+| Clauses per query, relationships per pattern, patterns per `MATCH` | 256 each (error) |
+| Rows held at once by one `MATCH` step | 10 000 000 (error) |
 
 Execution streams in waves: a `LIMIT` stops the producers early, aggregation
 keeps only per-group state (built per thread and merged), and `ORDER BY … LIMIT`

@@ -6,8 +6,35 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- CHQL: a query with thousands of relationships, patterns or clauses is refused (256 of each). It could
+  overflow the stack and stop the server; a signed-in account was needed.
+- CHQL: memory is bounded when a `MATCH` step yields very many rows and when a collected list is unwound.
+- SAML: the work done before a response's signature is checked is bounded (elements, namespaces, prefixes) and
+  no longer blocks other requests (SAML enabled only).
+- Sign-in behind a reverse proxy: set the new `COPPERHOUND_TRUSTED_PROXIES` to the proxy's address, so lockouts
+  and the audit log use the real client address. Without it all clients share the proxy's address, and the
+  per-address lockout of 1.0.2 does not protect accounts there.
+- A flood of sign-ins gets `503` instead of holding up every other request.
+- A deleted built-in `admin` no longer comes back at the next restart while another administrator is enabled,
+  and `admin_password` is removed once it is out of date. `COPPERHOUND_SSO_BREAK_GLASS=1` brings it back with a
+  new password when single sign-on is down.
+- Accounts limited to environments no longer see acceptance reasons, authors and counts, or data-drop counts,
+  of other environments.
+- Renaming a SCIM user moves the fix list too; a later account with the old name could inherit it.
+
 ### Changed
 
+- `AbuseTGTDelegation` points from the trusting to the trusted domain. It was reversed, which mattered for
+  one-way trusts. Rebuild the graph to apply this and the other edge changes below.
+- Domain controllers no longer get `CoerceToTGT`: they have unconstrained delegation by design. The fix script
+  for `CoerceToTGT` refuses to run against one; the 1.0.2 script did not.
+- ESC9: a domain controller counts as weakly bound only when `StrongCertificateBindingEnforcement` is 0 or 1.
+  Not set means enforced since the February 2025 updates.
+- SYSVOL exports: the newest export of a domain replaces the older ones, so a fixed policy clears its finding.
+- `POST /nodes/resolve` refuses more than 5,000 ids instead of ignoring the rest.
+- Reports leave accepted risks out on both sides when they compare with an earlier snapshot.
 - CHQL: in `WITH … ORDER BY … LIMIT n WHERE cond` the condition filters the rows `LIMIT` leaves, as in Cypher.
   It was applied first, so "the enabled ones among the 10 oldest" gave the 10 oldest enabled ones.
 - Remediation plans list only the edges that need removing. A step also listed edges into objects that reach
@@ -21,6 +48,39 @@ Notable changes to CopperHound. The format follows
 
 ### Fixed
 
+- CHQL: `1 < x < 5` compares both sides (it was always true); `shortestPath` with one variable at both ends is
+  an error instead of wrong rows (since 1.0.2); undirected `*2..` hops do not reuse a relationship;
+  `collect(DISTINCT x)` keeps its order; found paths show the strongest edge of each hop at any size.
+- Merging: the newest value wins whatever order files are read in, also between more than two sources, and
+  OpenGraph records that only add properties no longer clear an object's AD flags.
+- ADCS: ESC4 checks the right write permissions, and relay, ESC9 and ESC10 edges are found when only broad
+  groups such as Authenticated Users can enroll.
+- Entra ID: `AZAddMembers`, `AZMGAddMember` and `AZMGAddOwner` are kept when a group does not say whether it is
+  role-assignable; guest conditions in Conditional Access are read as guests only; the explanation of an edge
+  names the permission that grants it.
+- A collector file that mentions the SYSVOL export type in a text is no longer refused as one.
+- The `MemberOf` fix script works for members from another domain.
+- Remediation plans no longer treat everyone as protected when a broad group is nested in a Tier Zero group.
+- Reports: an environment's report is not compared with whole-graph history; the message of a scheduled report
+  matches its attachment; wording for OT controllers, keys and empty plans corrected.
+- Alerts: one is no longer lost when a Tier Zero mark arrives as the analysis ends, and turning unified Tier
+  Zero on does not raise "gained an attack path".
+- A scheduled report due while the analysis runs waits for it instead of being skipped.
+- Graphs are written completely or not at all, leftovers of failed writes are removed, and the server opens an
+  older kept graph when the newest one cannot be read. Marks made while a graph is installed are kept.
+- Installing an extension while an ingest finishes no longer brings back the old graph.
+- Retention goes on when a file cannot be deleted and says which (`errors`).
+- High availability: a half-sent request to the standby no longer blocks failover.
+- Uploads whose names have non-ASCII letters no longer overwrite each other; renaming a collection target while
+  it runs leaves no old file behind.
+- The data-quality page updates the age of the data daily; risk scores and zone reviews are recomputed after
+  every change.
+- Web UI, after the data was rebuilt while a page is open: plans and searches ask to be run again, new results
+  replace the old canvas, and the fix list looks its objects up again. Old ids could name other objects.
+- Web UI: fix lists with more than 5,000 objects no longer lose items after a rebuild.
+- Web UI: saving agent settings or node styles keeps what others changed since the page was opened.
+- Web UI: zone counts and rings follow Tier Zero marks at once; the unmark dialog keeps the reason on errors;
+  large result tables show 500 rows at a time; upload-only accounts can pick `.csv` and `.txt` files.
 - DCSync and SyncLAPSPassword were missed when the two rights came together inside a membership cycle (two
   groups that are members of each other, each holding one right).
 - AzureHound: Key Vault access policies grant `AZGetKeys`, `AZGetSecrets` and `AZGetCertificates` whatever the
@@ -30,8 +90,9 @@ Notable changes to CopperHound. The format follows
 - CHQL: `ORDER BY` with a very large `LIMIT` no longer buffers more than 5 million rows.
 - BloodHound-compatible uploads get file names of their own: names started again after a server restart and
   overwrote earlier uploads, and two files sent to one job at the same time could overwrite each other.
-- Web UI: large fix lists are saved (up to 8 MiB, was 1 MiB). When saving fails the page says so, and the
-  browser's list is no longer replaced by the server's older one at the next sign-in.
+- Web UI: large fix lists are saved (up to 8 MiB, was 1 MiB), and when saving fails the page says so. A change
+  is kept when the tab closes before it is saved, and changes made in two browsers are combined instead of one
+  replacing the other.
 - Web UI: "Re-layout" no longer stays on "Laying out…" when a node is moved while the layout runs.
 - Web UI: when a changed filter or environment cannot be loaded, the error is shown instead of the previous
   results, and a failed refresh says so.

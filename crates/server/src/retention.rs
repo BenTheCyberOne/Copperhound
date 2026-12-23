@@ -72,6 +72,9 @@ pub struct Report {
     pub audit_entries: u64,
     pub alert_entries: u64,
     pub siem_events: u64,
+    /// What could not be removed, and why; the next pass tries again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
 }
 
 impl Report {
@@ -175,7 +178,10 @@ pub fn pass(st: &AppState, r: &RetentionSettings, now: SystemTime, apply: bool) 
             dirs.sort();
             for d in dirs {
                 if apply {
-                    std::fs::remove_dir_all(&d)?;
+                    if let Err(e) = std::fs::remove_dir_all(&d) {
+                        rep.errors.push(format!("{}: {e}", d.display()));
+                        continue;
+                    }
                 }
                 rep.archives.push(d.file_name().unwrap_or_default().to_string_lossy().into_owned());
             }
@@ -192,16 +198,26 @@ pub fn pass(st: &AppState, r: &RetentionSettings, now: SystemTime, apply: bool) 
             files.sort();
             for f in files {
                 if apply {
-                    std::fs::remove_file(&f)?;
+                    if let Err(e) = std::fs::remove_file(&f) {
+                        rep.errors.push(format!("{}: {e}", f.display()));
+                        continue;
+                    }
                 }
                 rep.uploads.push(f.file_name().unwrap_or_default().to_string_lossy().into_owned());
             }
         }
     }
     if let Some(before) = cutoff(now, r.audit_days) {
-        rep.audit_entries = st.audit.prune(before, apply)?;
-        rep.alert_entries = st.notify.alert_log.prune(before, apply)?;
-        rep.siem_events = st.siem.prune(before, apply)?;
+        let mut count = |what: &str, r: std::io::Result<u64>| {
+            r.unwrap_or_else(|e| {
+                rep.errors.push(format!("{what}: {e}"));
+                0
+            })
+        };
+        let audit = count("audit log", st.audit.prune(before, apply));
+        let alerts = count("alert log", st.notify.alert_log.prune(before, apply));
+        let siem = count("SIEM queue", st.siem.prune(before, apply));
+        (rep.audit_entries, rep.alert_entries, rep.siem_events) = (audit, alerts, siem);
     }
     Ok(rep)
 }
@@ -211,6 +227,9 @@ pub fn pass(st: &AppState, r: &RetentionSettings, now: SystemTime, apply: bool) 
 pub fn run(st: &Arc<AppState>, who: &str) -> anyhow::Result<Report> {
     let r = st.settings.lock().retention.clone();
     let rep = pass(st, &r, SystemTime::now(), true)?;
+    for e in &rep.errors {
+        tracing::warn!("retention: could not remove {e}");
+    }
     if !rep.is_empty() {
         tracing::info!(
             "retention: {} snapshots, {} graphs, {} archives, {} uploads, {} audit, {} alert and {} SIEM entries removed",

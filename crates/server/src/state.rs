@@ -80,7 +80,7 @@ pub fn key_generation(key: u64) -> u64 {
 }
 
 /// Operator marks, keyed by object id so they survive re-ingest.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Marks {
     #[serde(default)]
     pub owned: Vec<String>,
@@ -363,12 +363,15 @@ impl AppState {
             identity_cache: Default::default(),
             graph_write: Mutex::new(()),
         });
-        if let Some(dir) = latest_graph_dir(&st.graphs_dir()) {
+        crate::history::sweep(&st);
+        // The newest graph that opens: a crash can leave a damaged one.
+        for dir in graph_dirs(&st.graphs_dir()) {
             match Graph::open(&dir) {
                 Ok(g) => {
                     st.install(g, dir);
                     warm_columns(&st);
                     crate::analysis::start_analysis(&st, true);
+                    break;
                 }
                 Err(e) => tracing::warn!("could not open {}: {e:#}", dir.display()),
             }
@@ -381,14 +384,15 @@ impl AppState {
     /// ([`crate::history::prune`]).
     pub fn install(&self, mut g: Graph, dir: PathBuf) {
         // Remember which nodes ingest made Tier Zero by their own rule, before any mark.
-        let marks = self.marks.lock().clone();
+        let mut marks = self.marks.lock().clone();
+        let ingested: Vec<u32> = g.flags_column().to_vec();
         let mut base = vec![0u64; g.node_count().div_ceil(64)];
         for (i, &f) in g.flags_column().iter().enumerate() {
             if f & flags::TIER0 != 0 && f & flags::TIER0_DERIVED == 0 {
                 base[i / 64] |= 1 << (i % 64);
             }
         }
-        let legacy = apply_marks(&mut g, &marks);
+        let mut legacy = apply_marks(&mut g, &marks);
         if legacy {
             tracing::warn!(
                 "{}: graph built before 1.0; rebuild it (Data → Rebuild graph) to apply the 1.0 Tier Zero rules",
@@ -396,10 +400,25 @@ impl AppState {
             );
         }
         crate::extensions::apply(self, &mut g);
+        // Marks are changed under the graph's write lock: from here on they go
+        // to the new graph. Those made since the copy above are applied now.
+        let mut active = self.graph.write();
+        let now = self.marks.lock().clone();
+        if now != marks {
+            marks = now;
+            for (i, &f) in ingested.iter().enumerate() {
+                if g.flags_column()[i] != f {
+                    g.set_flag(i as u32, !f, false);
+                    g.set_flag(i as u32, f, true);
+                }
+            }
+            legacy = apply_marks(&mut g, &marks);
+        }
         *self.ingest_tier0_roots.write() = base;
         self.legacy_tier0.store(legacy, Ordering::SeqCst);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let old = self.graph.write().replace(Loaded::new(g, dir.clone(), generation));
+        let old = active.replace(Loaded::new(g, dir.clone(), generation));
+        drop(active);
         drop(old); // unmap before pruning
         crate::history::prune(self);
         tracing::info!("graph loaded from {}", dir.display());
@@ -453,10 +472,12 @@ pub fn warm_columns(st: &Arc<AppState>) {
     });
 }
 
-fn latest_graph_dir(graphs: &Path) -> Option<PathBuf> {
+/// Stored graphs, newest first.
+fn graph_dirs(graphs: &Path) -> Vec<PathBuf> {
     // Graph directories only (`g-<ms>`), not ones being deleted.
     let mut dirs: Vec<(u64, PathBuf)> = std::fs::read_dir(graphs)
-        .ok()?
+        .into_iter()
+        .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.join("meta.json").exists())
         .filter_map(|p| {
@@ -465,7 +486,7 @@ fn latest_graph_dir(graphs: &Path) -> Option<PathBuf> {
         })
         .collect();
     dirs.sort();
-    dirs.pop().map(|d| d.1)
+    dirs.into_iter().rev().map(|d| d.1).collect()
 }
 
 #[cfg(test)]

@@ -71,7 +71,7 @@ export function FactorList({ factors }: { factors: IdentityFactor[] }) {
 /** Identities ranked by risk score (GET /identities). */
 export function IdentitiesView() {
   const { generation } = useCatalog();
-  const { loadResult, select, store } = useApp();
+  const { openNode } = useApp();
   const [env, setEnv, envs] = useEnvironment(generation);
   // High and critical first: any path to Tier Zero makes an identity at least
   // medium, so in most environments nearly everyone is medium.
@@ -93,8 +93,7 @@ export function IdentitiesView() {
 
   const show = (n: Node) => {
     navigate("explore");
-    if (store.has(n.id)) select(n.id);
-    else loadResult({ nodes: [n], edges: [], truncated: false, elapsed_ms: 0 }, { forceMerge: true, select: n.id });
+    openNode(n);
   };
   const toggle = (id: number) =>
     setOpen((cur) => {

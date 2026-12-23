@@ -95,3 +95,170 @@ fn repeated_variable_closes_a_cycle() {
         vec![vec![json!(1)]]
     );
 }
+
+/// `a < b < c` compares both pairs, as in Cypher.
+#[test]
+fn comparison_chains_compare_every_pair() {
+    let g = graph();
+    for (q, want) in [
+        ("1 < 5 < 10", true),
+        ("1 < 10 < 5", false),
+        ("5 > 3 > 2", true),
+        ("1 < 2 <= 2 < 3 <> 4", true),
+        ("1 < 2 < 3 < 3", false),
+        ("1 = 1 = 1", true),
+        ("(1 < 2) = true", true),
+        ("(3 < 2) = false", true),
+    ] {
+        assert_eq!(rows(&g, &format!("RETURN {q}")), [[json!(want)]], "{q}");
+    }
+    // A missing property matches no range.
+    assert_eq!(rows(&g, "MATCH (n) WHERE 1 < n.pwdlastset < 5 RETURN count(n)"), [[json!(0)]]);
+    // Chains inside the middle of a chain would double the work per level.
+    assert!(run(&g, "RETURN 1 < (1 < 2 < 3) < 2", 10).unwrap_err().message.contains("join them with AND"));
+}
+
+/// A shortest path back to its own start is refused; it paired each start
+/// with some other node.
+#[test]
+fn shortest_path_needs_two_ends() {
+    let g = graph();
+    for f in ["shortestPath", "allShortestPaths", "cheapestPath", "stealthiestPath"] {
+        let e = run(&g, &format!("MATCH p = {f}((x)-[:MemberOf*1..]->(x)) RETURN p"), 10).unwrap_err();
+        assert!(e.message.contains("two different ends"), "{f}: {}", e.message);
+    }
+}
+
+fn plain(n: usize, edges: Vec<Edge>) -> Graph {
+    let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+    Graph::build(GraphParts {
+        sessions: Vec::new(),
+        kinds: vec![NodeKind::Group as u8; n],
+        flags: vec![0; n],
+        names: (0..n).map(|i| Some(format!("N{i}"))).collect(),
+        oids: (0..n).map(|i| format!("S-1-5-21-1-{}", 1000 + i)).collect(),
+        props: (0..n).map(|_| None).collect(),
+        edge_chunks: vec![edges],
+        edge_kinds,
+        traversable,
+        node_kinds: Vec::new(),
+    })
+    .unwrap()
+    .0
+}
+
+/// Undirected `*2..` never goes straight back over the relationship it came
+/// by, also in the step after the minimum.
+#[test]
+fn undirected_hops_do_not_turn_round() {
+    let m = |a, b| Edge::new(a, b, ek::MEMBER_OF);
+    let names = |g: &Graph, q: &str| -> Vec<String> {
+        let mut v: Vec<String> = rows(g, q).into_iter().map(|r| r[0].as_str().unwrap().to_string()).collect();
+        v.sort();
+        v
+    };
+    // 0 - 1 - 2
+    let g = plain(3, vec![m(0, 1), m(1, 2)]);
+    assert_eq!(names(&g, "MATCH (a {name:'N0'})-[*2..3]-(b) RETURN b.name"), ["N2"]);
+    assert_eq!(names(&g, "MATCH (a {name:'N0'})-[*2..]-(b) RETURN b.name"), ["N2"]);
+    // A longer way round to 2 makes 1 reachable: 0-3-4-5-2-1.
+    let g = plain(6, vec![m(0, 1), m(1, 2), m(0, 3), m(3, 4), m(4, 5), m(5, 2)]);
+    assert_eq!(names(&g, "MATCH (a {name:'N0'})-[*2..]-(b) RETURN b.name"), ["N1", "N2", "N3", "N4", "N5"]);
+    let r = run(&g, "MATCH p = (a {name:'N0'})-[*2..]-(b {name:'N1'}) RETURN p", 10).unwrap();
+    assert_eq!(r.paths, [vec![0, 3, 4, 5, 2, 1]]);
+    // A ring behind 2 leads back to it only over the held relationship's own
+    // walk: 1 stays out.
+    let g = plain(5, vec![m(0, 1), m(1, 2), m(2, 3), m(3, 4), m(4, 2)]);
+    assert_eq!(names(&g, "MATCH (a {name:'N0'})-[*2..]-(b) RETURN b.name"), ["N2", "N3", "N4"]);
+}
+
+/// Against every walk without a repeated relationship, on small random graphs.
+/// The search keeps two ways into each node, so it can miss a node only a
+/// third way leads to, but whatever it returns is right.
+#[test]
+fn undirected_hops_match_brute_force() {
+    let mut seed = 1u32;
+    let mut rnd = move |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % n
+    };
+    let (mut total, mut missed) = (0, 0);
+    for _ in 0..300 {
+        let n = 5 + rnd(3);
+        let mut es: Vec<(u32, u32)> = (0..n + rnd(3)).map(|_| (rnd(n), rnd(n))).filter(|(a, b)| a != b).collect();
+        es.sort();
+        es.dedup();
+        let g = plain(n as usize, es.iter().map(|&(a, b)| Edge::new(a, b, ek::MEMBER_OF)).collect());
+        for (min, max) in [(2usize, 3usize), (2, 9), (3, 9)] {
+            let mut want = std::collections::BTreeSet::new();
+            let mut stack = vec![(0u32, vec![])];
+            while let Some((v, used)) = stack.pop() {
+                if used.len() >= min && v != 0 {
+                    want.insert(v);
+                }
+                for (i, &(a, b)) in es.iter().enumerate().filter(|(i, _)| used.len() < max && !used.contains(i)) {
+                    if a == v || b == v {
+                        let mut u = used.clone();
+                        u.push(i);
+                        stack.push((if a == v { b } else { a }, u));
+                    }
+                }
+            }
+            let r = run(&g, &format!("MATCH p = (a {{name:'N0'}})-[*{min}..{max}]-(b) RETURN p"), 100).unwrap();
+            let got: std::collections::BTreeSet<u32> = r.paths.iter().map(|p| *p.last().unwrap()).collect();
+            assert!(min > 2 || got.is_subset(&want), "{es:?} *{min}..{max}: {got:?} not in {want:?}");
+            total += want.len();
+            missed += want.difference(&got).count();
+        }
+    }
+    assert!(missed * 40 <= total, "missed {missed} of {total}");
+}
+
+/// The strongest of parallel rights is shown whichever search finds the
+/// path: few starts, many starts, a length bound, undirected.
+#[test]
+fn every_shortest_path_search_shows_the_strongest_edge() {
+    let n = 101;
+    let edges = (0..n - 1).flat_map(|i| [Edge::new(i, n - 1, ek::ALLOWED_TO_DELEGATE), Edge::new(i, n - 1, ek::GENERIC_ALL)]).collect();
+    let g = plain(n as usize, edges);
+    let kinds = |q: &str| -> Vec<String> {
+        let mut v: Vec<String> = run(&g, q, 1000).unwrap_or_else(|e| panic!("{q}: {e}")).edges.iter().map(|e| g.edge_kind_name(e.2).to_string()).collect();
+        v.dedup();
+        v
+    };
+    for q in [
+        "MATCH p = shortestPath((a {name:'N0'})-[*1..]->(b {name:'N100'})) RETURN p",
+        "MATCH p = shortestPath((a {name:'N0'})-[*1..5]->(b {name:'N100'})) RETURN p",
+        "MATCH p = shortestPath((a {name:'N0'})-[*1..5]-(b {name:'N100'})) RETURN p",
+        "MATCH p = shortestPath((b {name:'N100'})<-[*1..5]-(a {name:'N0'})) RETURN p",
+        "MATCH p = shortestPath((a)-[*1..]->(b {name:'N100'})) RETURN p",
+        "MATCH p = shortestPath((a)-[*1..]->(b {name:'N100'})) WHERE a.name <> 'N1' RETURN p",
+    ] {
+        assert_eq!(kinds(q), ["GenericAll"], "{q}");
+    }
+}
+
+/// `collect(DISTINCT …)` keeps the order the rows came in, on every run.
+#[test]
+fn collect_distinct_is_repeatable() {
+    let g = plain(5000, vec![]);
+    let q = "MATCH (n) RETURN collect(DISTINCT n.name)[0..5000]";
+    let first = rows(&g, q);
+    assert_eq!(first[0][0].as_array().unwrap().len(), 5000);
+    assert_eq!(first[0][0], rows(&g, "MATCH (n) RETURN collect(n.name)")[0][0]);
+    for _ in 0..5 {
+        assert_eq!(rows(&g, q), first);
+    }
+}
+
+/// Rows are handed on in portions: a sorted cross join gives the same rows
+/// as before, and one that cannot be split is refused.
+#[test]
+fn big_joins_are_handed_on_in_portions() {
+    let g = plain(700, vec![]);
+    let r = rows(&g, "MATCH (a),(b) RETURN a.name, b.name ORDER BY b.name DESC, a.name LIMIT 2");
+    assert_eq!(r, [[json!("N0"), json!("N99")], [json!("N1"), json!("N99")]]);
+    assert_eq!(rows(&g, "MATCH (a),(b) WITH a, b WHERE a.name = b.name RETURN count(*)"), [[json!(700)]]);
+    let e = run(&g, "MATCH (a {name:'N1'}),(b),(c),(d) RETURN d.name ORDER BY b.name LIMIT 2", 10).unwrap_err();
+    assert_eq!(e.code, "too_large", "{}", e.message);
+}

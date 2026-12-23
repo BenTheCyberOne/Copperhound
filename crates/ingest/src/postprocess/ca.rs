@@ -12,7 +12,8 @@
 //! * holders of a listed role: active (`AZHasRole`) and eligible
 //!   (`AZRoleEligible`, covered once they activate), directly or through a
 //!   role-assignable group;
-//! * guests (`userType` Guest) when `includeGuestsOrExternalUsers` is set.
+//! * guests and external users of the types `includeGuestsOrExternalUsers`
+//!   lists, when it covers every tenant.
 //!
 //! Exclusions are resolved the same way and always win.
 
@@ -33,6 +34,39 @@ fn is_guest(g: &Graph, u: u32) -> bool {
     get(&props(g, u), "userType").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("Guest"))
 }
 
+/// The `guestOrExternalUserTypes` value for a user: external accounts carry
+/// `#EXT#` in their user principal name. A guest without that name in the data
+/// counts as an invited one, by far the usual kind. None for ordinary members.
+fn guest_type(g: &Graph, u: u32) -> Option<&'static str> {
+    let guest = is_guest(g, u);
+    let external = match get(&props(g, u), "userPrincipalName").and_then(Value::as_str) {
+        Some(n) => n.to_ascii_uppercase().contains("#EXT#"),
+        None => guest,
+    };
+    match (guest, external) {
+        (true, true) => Some("b2bCollaborationGuest"),
+        (true, false) => Some("internalGuest"),
+        (false, true) => Some("b2bCollaborationMember"),
+        (false, false) => None,
+    }
+}
+
+/// Guests and external users a policy names in one list.
+#[derive(Default)]
+struct Guests {
+    /// `GuestsOrExternalUsers` in the user list: every guest.
+    all: bool,
+    /// Types in the `…GuestsOrExternalUsers` object, lower case.
+    types: Vec<String>,
+}
+
+impl Guests {
+    fn covers(&self, g: &Graph, u: u32) -> bool {
+        (self.all && is_guest(g, u))
+            || (!self.types.is_empty() && guest_type(g, u).is_some_and(|t| self.types.iter().any(|x| x.eq_ignore_ascii_case(t))))
+    }
+}
+
 struct Kinds {
     includes: u16,
     excludes: u16,
@@ -42,8 +76,13 @@ struct Kinds {
     contains: Option<u16>,
 }
 
-/// Users reached by the policy's `edge` targets (plus guests when `guests`).
-fn reached(g: &Graph, k: &Kinds, policy: u32, edge: u16, guests: bool, tenant: Option<u32>) -> AHashSet<u32> {
+/// Whether the policy names `u` as a guest or external user it includes.
+pub(crate) fn includes_guest(g: &Graph, policy: u32, u: u32) -> bool {
+    targets_guests(&props(g, policy), "include").covers(g, u)
+}
+
+/// Users reached by the policy's `edge` targets (plus the `guests` it names).
+fn reached(g: &Graph, k: &Kinds, policy: u32, edge: u16, guests: &Guests, tenant: Option<u32>) -> AHashSet<u32> {
     let mut users = AHashSet::new();
     // Groups whose transitive members count.
     let mut groups: Vec<u32> = Vec::new();
@@ -94,9 +133,9 @@ fn reached(g: &Graph, k: &Kinds, policy: u32, edge: u16, guests: bool, tenant: O
             }
         }
     }
-    if guests {
+    if guests.all || !guests.types.is_empty() {
         if let Some(t) = tenant {
-            users.extend(tenant_users(g, k, t).into_iter().filter(|&u| is_guest(g, u)));
+            users.extend(tenant_users(g, k, t).into_iter().filter(|&u| guests.covers(g, u)));
         }
     }
     users
@@ -108,15 +147,31 @@ fn tenant_users(g: &Graph, k: &Kinds, t: u32) -> Vec<u32> {
     ds.iter().zip(ks).filter(|(&u, &kk)| kk == c && g.kind(u) == NodeKind::AzUser).map(|(&u, _)| u).collect()
 }
 
-/// Whether the policy targets guests in its `dir` (`include` / `exclude`) list.
-fn targets_guests(p: &Map<String, Value>, dir: &str) -> bool {
+/// The guests the policy targets in its `dir` (`include` / `exclude`) list. An
+/// include of single tenants counts nobody (a guest's tenant is not known), an
+/// exclude of them everybody: a user is only covered when that is certain.
+fn targets_guests(p: &Map<String, Value>, dir: &str) -> Guests {
     let users = get(p, "conditions").and_then(|c| c.as_object()).and_then(|c| get(c, "users")).and_then(Value::as_object);
-    let Some(u) = users else { return false };
-    let listed = get(u, &format!("{dir}Users"))
+    let Some(u) = users else { return Guests::default() };
+    let all = get(u, &format!("{dir}Users"))
         .and_then(Value::as_array)
         .is_some_and(|a| a.iter().any(|x| x.as_str().is_some_and(|s| s.eq_ignore_ascii_case("GuestsOrExternalUsers"))));
-    let object = get(u, &format!("{dir}GuestsOrExternalUsers")).is_some_and(|v| !v.is_null());
-    listed || object
+    let mut types = Vec::new();
+    if let Some(o) = get(u, &format!("{dir}GuestsOrExternalUsers")).and_then(Value::as_object) {
+        let one_tenant = get(o, "externalTenants")
+            .and_then(Value::as_object)
+            .is_some_and(|t| !get(t, "membershipKind").and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case("all")));
+        match get(o, "guestOrExternalUserTypes").and_then(Value::as_str) {
+            Some(t) if dir == "exclude" || !one_tenant => types.extend(t.split(',').map(|x| x.trim().to_string())),
+            None if dir == "exclude" => types.extend(["b2bCollaborationGuest", "internalGuest", "b2bCollaborationMember"].map(String::from)),
+            _ => {}
+        }
+        // The two kinds of guest cannot be told apart for certain.
+        if dir == "exclude" && types.iter().any(|t| t.eq_ignore_ascii_case("b2bCollaborationGuest") || t.eq_ignore_ascii_case("internalGuest")) {
+            types.extend(["b2bCollaborationGuest", "internalGuest"].map(String::from));
+        }
+    }
+    Guests { all, types }
 }
 
 pub fn pass(g: &Graph) -> Vec<Edge> {
@@ -138,8 +193,8 @@ pub fn pass(g: &Graph) -> Vec<Edge> {
             continue;
         }
         let tenant = get(&p, "tenantid").and_then(Value::as_str).and_then(|t| g.lookup(t)).filter(|&t| g.kind(t) == NodeKind::AzTenant);
-        let inc = reached(g, &k, pol, k.includes, targets_guests(&p, "include"), tenant);
-        let exc = reached(g, &k, pol, k.excludes, targets_guests(&p, "exclude"), tenant);
+        let inc = reached(g, &k, pol, k.includes, &targets_guests(&p, "include"), tenant);
+        let exc = reached(g, &k, pol, k.excludes, &targets_guests(&p, "exclude"), tenant);
         let mut users: Vec<u32> = inc.difference(&exc).copied().collect();
         users.sort_unstable();
         out.extend(users.into_iter().map(|u| Edge::new(pol, u, enforced)));

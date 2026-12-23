@@ -96,6 +96,7 @@ fn pqc_readiness() {
     assert!(html.contains("2 stay valid past their NIST IR 8547 deadline (1 after 2035, 1 after 2030)"));
     assert!(html.contains("2052-02-10") && html.contains("Too weak now"));
     assert!(html.contains("1 already falls below 112-bit security."));
+    assert!(!html.contains("before its deadline"), "none does");
     let md = render_markdown(&input);
     assert!(md.contains("## Post-quantum readiness") && md.contains("| LONG-ROOT@CORP6.LOCAL _(RootCA, AIACA)_ | RSA 2048 | SHA-256 | 2052-02-10 | Valid after 2035 |"), "{md}");
     let pdf: String = ch_analysis::pdf::extract_text(&render_pdf(&input)).join("\n").chars().filter(|c| !c.is_whitespace()).collect();

@@ -450,7 +450,18 @@ async fn acs(State(st): St, req: Request) -> Response {
     };
     let base = base_path(&p.acs_url);
     let res = match form.get("SAMLResponse") {
-        Some(r) => complete(&st.sso, &st.auth, p, cookie_v, r),
+        Some(r) => {
+            // Checking a message is CPU work, a few at a time, off the async workers.
+            static CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+            let slot = CHECKS.acquire().await.expect("never closed");
+            let (st2, r) = (st.clone(), r.clone());
+            tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                complete(&st2.sso, &st2.auth, p, cookie_v, &r)
+            })
+            .await
+            .unwrap_or_else(|_| Err(fail("token", "checking the SAML response failed")))
+        }
         None => Err(fail("idp_error", "no SAMLResponse in the POST")),
     };
     match res {

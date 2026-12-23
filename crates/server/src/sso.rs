@@ -185,6 +185,11 @@ fn split_groups(s: &str) -> Vec<String> {
     s.split([',', ';']).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
 }
 
+/// `COPPERHOUND_SSO_BREAK_GLASS`
+pub(crate) fn break_glass_env() -> bool {
+    std::env::var("COPPERHOUND_SSO_BREAK_GLASS").ok().as_deref().and_then(parse_bool).unwrap_or(false)
+}
+
 fn parse_bool(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
@@ -558,7 +563,7 @@ impl Sso {
         };
         let env: AHashMap<String, String> = std::env::vars().filter(|(k, _)| k.starts_with(ENV_PREFIX)).collect();
         let public_url = std::env::var("COPPERHOUND_PUBLIC_URL").ok().map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty());
-        let break_glass_env = std::env::var("COPPERHOUND_SSO_BREAK_GLASS").ok().as_deref().and_then(parse_bool).unwrap_or(false);
+        let break_glass_env = break_glass_env();
         let http = http_client(env.get("COPPERHOUND_OIDC_CA_FILE").map(String::as_str))?;
         let mut s = Sso::from_parts(path, file, env, public_url, break_glass_env, http);
         s.saml = crate::saml::Saml::init(data_dir)?;

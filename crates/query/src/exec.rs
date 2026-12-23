@@ -48,7 +48,7 @@ type Row = Vec<Val>;
 
 /// Rows produced by MATCH stages before the query stops (and reports
 /// `truncated`), so aggregations over huge expansions stay bounded.
-const MAX_PRODUCED_ROWS: usize = 50_000_000;
+const MAX_PRODUCED_ROWS: usize = if cfg!(test) { 100_000 } else { 50_000_000 };
 /// Groups kept by one aggregation.
 const MAX_GROUPS: usize = 2_000_000;
 /// Rows buffered by one ORDER BY without LIMIT / DISTINCT set size.
@@ -499,6 +499,9 @@ impl PatPred {
         let mut w = Walker::new(env.cx, &self.m, &count, &stop, MAX_PATTERN_COUNT);
         w.count_only = true;
         w.run_pattern(0, &mut row);
+        if w.emitted >= MAX_PATTERN_COUNT {
+            env.cx.truncated.store(true, Ordering::Relaxed);
+        }
         w.emitted.min(MAX_PATTERN_COUNT)
     }
 }
@@ -550,6 +553,23 @@ fn hidden(prefix: &str, scope: &[String]) -> String {
     format!(" {prefix}{}", scope.len())
 }
 
+/// Scope name of an `allShortestPaths` end (or relationship) that nothing else
+/// binds. The function returns one subgraph for all starts, so the variable has
+/// no value of its own: `RETURN *` skips it and using it is an error.
+fn hidden_end(var: &str) -> String {
+    format!(" allShortestPaths {var}")
+}
+
+/// The error for a use of a [`hidden_end`] variable, if `var` is one.
+pub(crate) fn unbound_end(var: &str, scope: &[String], pos: usize) -> Option<QueryError> {
+    scope.contains(&hidden_end(var)).then(|| {
+        QueryError::sem_at(
+            format!("'{var}' has no single value: allShortestPaths returns one subgraph for all starts. Use nodes(p), bind '{var}' in an earlier MATCH, or use shortestPath for one row per start"),
+            pos,
+        )
+    })
+}
+
 fn slot_for(name: String, scope: &mut Vec<String>) -> usize {
     match scope.iter().position(|s| *s == name) {
         Some(i) => i,
@@ -598,11 +618,15 @@ pub(crate) fn plan_match(g: &Graph, patterns: &[Pattern], filter: Option<&Expr>,
         let earlier: AHashSet<String> = p.nodes.iter().filter_map(|n| n.var.clone()).filter(|v| scope.contains(v)).collect();
         for n in &p.nodes {
             let name = n.var.clone().unwrap_or_else(|| hidden("n", scope));
+            if let Some(e) = unbound_end(&name, scope, n.pos) {
+                return Err(e);
+            }
             if rel_names.contains(&name) {
                 return Err(QueryError::sem_at(format!("variable '{name}' is already bound to a relationship"), n.pos));
             }
             bound_before.push(earlier.contains(&name));
-            node_slots.push(slot_for(name.clone(), scope));
+            let unbound = p.func == PathFn::AllShortest && n.var.is_some() && !earlier.contains(&name);
+            node_slots.push(slot_for(if unbound { hidden_end(&name) } else { name.clone() }, scope));
             node_vars.push(name);
         }
         let need_rel_slots = p.path_var.is_some();
@@ -614,7 +638,7 @@ pub(crate) fn plan_match(g: &Graph, patterns: &[Pattern], filter: Option<&Expr>,
                         return Err(QueryError::sem_at(format!("relationship variable '{v}' is already bound; re-using relationship variables is not supported"), r.pos));
                     }
                     rel_names.insert(v.clone());
-                    Some(slot_for(v.clone(), scope))
+                    Some(slot_for(if p.func == PathFn::AllShortest { hidden_end(v) } else { v.clone() }, scope))
                 }
                 None if need_rel_slots => Some(slot_for(hidden("r", scope), scope)),
                 None => None,
@@ -672,6 +696,17 @@ pub(crate) fn plan_match(g: &Graph, patterns: &[Pattern], filter: Option<&Expr>,
         f.clone().conjuncts(&mut conj);
     }
     conj.extend(extra_conj);
+    // `a <> b` on the two ends always holds for allShortestPaths: a start that
+    // is also a target is measured against the other targets.
+    conj.retain(|c| match c {
+        Expr::Cmp(a, CmpOp::Ne, b) => match (&**a, &**b) {
+            (Expr::Var(a, _), Expr::Var(b, _)) => {
+                !order.iter().zip(&pend).any(|(p, pd)| p.func == PathFn::AllShortest && a != b && pd.node_vars.contains(a) && pd.node_vars.contains(b))
+            }
+            _ => true,
+        },
+        _ => true,
+    });
     for c in conj {
         let mut vars = Vec::new();
         c.vars(&mut vars);
@@ -796,10 +831,11 @@ fn neighbors(g: &Graph, x: u32, dir: Dir, allow: &EdgeFilter, f: &mut impl FnMut
 /// of length in `min..=max` passes through layer `min`, so this is exact
 /// without enumerating walks. A walk never steps straight back over the
 /// relationship it arrived by (Cypher never reuses a relationship), and the
-/// start node itself is not returned unless `min` is 0. `f(v, edges)`
-/// returns false to stop.
+/// start node itself is not returned unless `min` is 0 or `close` is set: then
+/// only a walk back to `u` is wanted (a cycle; directed hops only). `f(v,
+/// edges)` returns false to stop.
 #[allow(clippy::too_many_arguments)]
-fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut dyn FnMut(u32, Vec<E>) -> bool) {
+fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, close: bool, need_edges: bool, f: &mut dyn FnMut(u32, Vec<E>) -> bool) {
     let (min, max) = r.var_len.unwrap_or((1, None));
     let max = max.unwrap_or(u32::MAX);
     if min > max {
@@ -878,7 +914,7 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
         es
     };
     for &y in &layer {
-        if (min == 0 || y != u) && !f(y, walk(y, &parent)) {
+        if (min == 0 || y != u || close) && !f(y, walk(y, &parent)) {
             return;
         }
     }
@@ -888,13 +924,19 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
         return expand_undirected(cx, u, r, &frontier, &layer_parents, max - min, need_edges, f);
     }
     while !frontier.is_empty() && depth < max {
-        if cx.hit() {
+        if cx.cancel.check() {
             return;
         }
         depth += 1;
         let mut next = Vec::new();
+        let mut closed = false;
         for &x in &frontier {
             neighbors(g, x, dir, &r.allow, &mut |y, e| {
+                if close && y == u {
+                    parent.insert(u, e);
+                    closed = true;
+                    return false;
+                }
                 if seen.insert(y) {
                     if need_edges {
                         parent.insert(y, e);
@@ -903,6 +945,10 @@ fn expand_var(cx: &Ctx, u: u32, r: &RelPlan, dir: Dir, need_edges: bool, f: &mut
                 }
                 true
             });
+            if closed {
+                f(u, walk(u, &parent));
+                return;
+            }
         }
         for &y in &next {
             if !f(y, walk(y, &parent)) {
@@ -1222,7 +1268,8 @@ impl<'a, 'g> Walker<'a, 'g> {
         } else {
             let need = r.slot.is_some();
             let mut hits: Vec<(u32, Vec<E>)> = Vec::new();
-            expand_var(cx, u, r, st.dir, need, &mut |v, es| match target {
+            let close = target == Some(u) && st.dir != Dir::Both;
+            expand_var(cx, u, r, st.dir, close, need, &mut |v, es| match target {
                 Some(t) => {
                     if v == t {
                         if filt.matches(cx, v) {
@@ -1391,7 +1438,7 @@ fn bidi(cx: &Ctx, srcs: &[u32], tgts: &[u32], allow: &EdgeFilter, dir: Dir, max:
     }
     let (mut df, mut db) = (0u32, 0u32);
     let meet = loop {
-        if ff.is_empty() || fb.is_empty() || cx.hit() || max.is_some_and(|m| df + db >= m) {
+        if ff.is_empty() || fb.is_empty() || cx.cancel.check() || max.is_some_and(|m| df + db >= m) {
             return None;
         }
         let forward = ff.len() <= fb.len();
@@ -1468,7 +1515,7 @@ fn reverse_bfs(cx: &Ctx, targets: &[u32], allow: &EdgeFilter, dir: Dir, max: Opt
     }
     let mut remaining = stop_when.map(|s| s.iter().filter(|&&a| dist[a as usize] == u32::MAX).count());
     let mut d = 0u32;
-    while !level.is_empty() && !cx.hit() && max.is_none_or(|m| d < m) {
+    while !level.is_empty() && !cx.cancel.check() && max.is_none_or(|m| d < m) {
         if remaining == Some(0) {
             break;
         }
@@ -1555,7 +1602,7 @@ fn shortest_paths(cx: &Ctx, r: &RelPlan, a: &[u32], b: &[u32], f: &mut dyn FnMut
     let without = |s: u32| -> Vec<u32> { b.iter().copied().filter(|&t| t != s).collect() };
     if a.len() <= 64 {
         for &s in a {
-            if cx.hit() {
+            if cx.cancel.check() {
                 return;
             }
             let targets: Vec<u32> = if bset.contains(&s) { without(s) } else { b.to_vec() };
@@ -1582,6 +1629,9 @@ fn shortest_paths(cx: &Ctx, r: &RelPlan, a: &[u32], b: &[u32], f: &mut dyn FnMut
         let d = dist[s as usize];
         if d == 0 {
             // A start inside `b`: search the other targets, as above.
+            if cx.cancel.check() {
+                return;
+            }
             let targets = without(s);
             if let Some((nodes, edges)) = (!targets.is_empty()).then(|| shortest_from(cx, r, s, &targets)).flatten() {
                 if (edges.len() as u32) >= min && !f(nodes, edges) {
@@ -1633,6 +1683,9 @@ fn cheapest_paths(cx: &Ctx, r: &RelPlan, a: &[u32], b: &[u32], profile: ch_engin
                 continue;
             }
         }
+        if cx.cancel.check() {
+            return;
+        }
         let targets: Vec<u32> = if bset.contains(&s) { b.iter().copied().filter(|&t| t != s).collect() } else { b.to_vec() };
         if targets.is_empty() {
             continue;
@@ -1673,7 +1726,7 @@ fn all_shortest(cx: &Ctx, r: &RelPlan, a: &[u32], b: &[u32]) -> Option<PathVal> 
         cx.truncated.store(true, Ordering::Relaxed);
     }
     for &s in inside.iter().take(64) {
-        if cx.hit() {
+        if cx.cancel.check() {
             break;
         }
         let others: Vec<u32> = b.iter().copied().filter(|&t| t != s).collect();
@@ -1871,6 +1924,17 @@ impl MatchStage<'_> {
         }
     }
 
+    /// Whether to stop after a fan-out: nothing more is wanted, or the row
+    /// bound is reached (the result is then marked truncated).
+    fn capped(&mut self, cx: &Ctx, more: bool) -> bool {
+        let over = cx.produced.load(Ordering::Relaxed) >= MAX_PRODUCED_ROWS;
+        if more && over {
+            cx.truncated.store(true, Ordering::Relaxed);
+        }
+        self.done = !more || over;
+        self.done
+    }
+
     fn process(&mut self, cx: &Ctx) -> Result<bool, QueryError> {
         let block = std::mem::take(&mut self.buf);
         if block.is_empty() || self.done {
@@ -1906,8 +1970,7 @@ impl MatchStage<'_> {
                     }
                     let (n, more) = self.fan_out(cx, wave, 256, &block[0], &work)?;
                     emitted += n;
-                    if !more || cx.produced.load(Ordering::Relaxed) >= MAX_PRODUCED_ROWS {
-                        self.done = true;
+                    if self.capped(cx, more) {
                         return Ok(false);
                     }
                 }
@@ -1931,8 +1994,7 @@ impl MatchStage<'_> {
             go || !w.halted()
         };
         let (_, more) = self.fan_out(cx, &block, 8, &Vec::new(), &work)?;
-        if !more || cx.produced.load(Ordering::Relaxed) >= MAX_PRODUCED_ROWS {
-            self.done = true;
+        if self.capped(cx, more) {
             return Ok(false);
         }
         Ok(true)
@@ -1996,6 +2058,9 @@ impl Stage for UnwindStage<'_> {
                 Val::Edges(es) => es.iter().map(|e| Val::Edge(*e)).collect(),
                 other => vec![other],
             };
+            if items.len() > MAX_UNWIND {
+                cx.truncated.store(true, Ordering::Relaxed);
+            }
             let copied = string_units(&r);
             for x in items.into_iter().take(MAX_UNWIND) {
                 if cx.hit() || !cx.cancel.charge(copied) {
@@ -2540,8 +2605,13 @@ pub(crate) fn execute(g: &Graph, q: &Query, default_limit: usize, cap: usize, ca
             let mut seen = AHashSet::new();
             all_rows.retain(|r| seen.insert(Key(r.clone())));
         }
-        if all_rows.len() > cap {
-            all_rows.truncate(cap);
+        // The default limit is for the whole result, not for each part without
+        // a LIMIT of its own.
+        let parts: Vec<Option<usize>> = q.parts.iter().map(|p| p.ret().limit).collect();
+        let default = if parts.contains(&None) { default_limit } else { 0 };
+        let max = parts.iter().flatten().fold(default, |a, &l| a.saturating_add(l)).min(cap);
+        if all_rows.len() > max {
+            all_rows.truncate(max);
             cx.truncated.store(true, Ordering::Relaxed);
         }
     }

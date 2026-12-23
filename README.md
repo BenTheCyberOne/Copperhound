@@ -71,12 +71,12 @@ Check [what you need](docs/REQUIREMENTS.md) first: a small server (2 GB RAM is e
 
 ```sh
 docker compose up -d --build
-docker compose logs copperhound | grep "Initial admin password"
+docker compose exec copperhound cat /data/admin_password; echo
 ```
 
 Open <http://127.0.0.1:8090>, sign in as `admin`, drop your SharpHound /
 AzureHound `.zip` or `.json` files on the **Data** tab and press **Rebuild
-graph**. `COPPERHOUND_ADMIN_PASSWORD` sets the password, and
+graph**. `COPPERHOUND_ADMIN_PASSWORD` sets the password (at every start), and
 `COPPERHOUND_PORT` / `COPPERHOUND_HOST` change the published address (default
 `127.0.0.1:8090`, so it can run next to BloodHound on 8080).
 
@@ -86,8 +86,8 @@ environment (AD, ADCS and Entra ID with deliberate weaknesses) to upload; see
 
 **Ready-made builds:** each [release](https://github.com/BenTheCyberOne/Copperhound/releases/latest) has
 signed Linux and Windows binaries with the web UI built in. Run
-`copperhound serve --listen 127.0.0.1:8090` (data in `./data`; the initial admin password is printed
-once). The signed image is `ghcr.io/benthecyberone/copperhound:<version>`:
+`copperhound serve --listen 127.0.0.1:8090` (data in `./data`; the first admin password is in
+`data/admin_password`). The signed image is `ghcr.io/benthecyberone/copperhound:<version>`:
 `docker run -d -p 127.0.0.1:8090:8080 -v copperhound-data:/data ghcr.io/benthecyberone/copperhound:1.0`.
 
 From source without Docker: `cd web && npm ci && npm run build`, then
@@ -301,12 +301,13 @@ assess.
 | `ch-ingest` | scanner, SharpHound / ldapdomaindump / AzureHound / LDIF / AD Explorer parsers, interner, merge, ADCS + Azure post-processing |
 | `ch-engine` | paths, Tier Zero exposure, choke points, reach |
 | `ch-query` | CHQL parser, planner, executor |
+| `ch-analysis` | findings, remediation planner, what-if simulation, coverage, reports |
 | `ch-server` | REST API (axum), auth, uploads, ingest jobs, static UI |
 | `ch-synth` | synthetic dataset generator |
-| `copperhound` | CLI (`ingest`, `serve`, `query`, `path`, `tier0`, `reach`, `stats`, `synth`) |
+| `copperhound` | CLI (`ingest`, `serve`, `query`, `findings`, `plan`, `report`, `path`, `tier0`, `reach`, `filter`, `search`, `stats`, `quality`, `columns`, `synth`, `mcp`, `healthcheck`) |
 | `ch-agent` | `copperhound-agent`: Windows session and local-group collector |
 | `web/` | React + TypeScript + sigma.js UI |
-| `scripts/` | `demo_data.py`: fabricated demo environment; `accuracy-diff.sh`; `Export-CopperHoundLogons.ps1`: session data from logon events |
+| `scripts/` | `demo_data.py`: fabricated demo environment; `accuracy-diff.sh`; `Export-CopperHoundLogons.ps1`, `-Passwords.ps1`, `-Sysvol.ps1`: data from logon events, a password audit and SYSVOL; `sbom.sh`; `smoke.sh`, `chart-check.sh`, `release-check.sh`: used by CI |
 | `tools/` | helper scripts (`ldap-member-ranges.sh` / `.ps1`: complete large-group `member` ranges for LDIF dumps) |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details and the roadmap.

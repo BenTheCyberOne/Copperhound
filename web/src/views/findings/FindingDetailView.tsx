@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, errorMessage } from "../../api/client";
 import type { FindingDetail, FindingItem, GraphResult } from "../../api/types";
 import { EdgeHelpList, EdgeKindLabel } from "../../components/EdgeHelp";
@@ -13,6 +13,7 @@ import { useApp } from "../../state/AppContext";
 import { useCatalog } from "../../state/CatalogContext";
 import { useFixList, type FixEdge } from "../../state/FixListContext";
 import { downloadCsv } from "../../util/csv";
+import { day } from "../../util/format";
 import { ImpactBar, MitreChips, RichText, SeverityBadge } from "./findingParts";
 import { FindingTrend } from "./FindingTrend";
 import { AcceptItemsDialog, RiskAcceptanceCard } from "./RiskAcceptanceCard";
@@ -54,6 +55,11 @@ export function FindingDetailView({ id }: { id: string }) {
   const [env, , envs] = useEnvironment(generation);
   const envName = envs.find((e) => e.id === env)?.name;
   const state = useAnalysis(() => api.finding(id, offset, PAGE, env), `${id}|${offset}|${generation}|${env}`);
+  // Another graph or environment lists other items (another finding remounts this view).
+  useEffect(() => {
+    setOffset(0);
+    setPicked(new Set());
+  }, [generation, env]);
   const f: FindingDetail | null = state.data && state.data.id === id ? state.data : null;
 
   const showOnCanvas = (g: GraphResult) => {
@@ -141,6 +147,22 @@ export function FindingDetailView({ id }: { id: string }) {
           “{id}” is not among the findings of the current data (it may have been fixed, or the link is old).{" "}
           <a href={routeHref("findings")}>All findings</a>
         </EmptyState>
+      ) : state.error && !state.data && /could not be evaluated/i.test(state.error) ? (
+        <>
+          <EmptyState
+            title="This finding could not be checked"
+            icon="missing"
+            action={
+              <button type="button" onClick={state.reload}>
+                Retry
+              </button>
+            }
+          >
+            It is unknown, not fixed; Posture and alerts use its last known result. It is checked again when the graph is rebuilt. Reason:{" "}
+            {state.error.replace(/^.*?could not be evaluated: /, "")}
+          </EmptyState>
+          <FindingTrend id={id} generation={generation} />
+        </>
       ) : (
         <StatusView state={state} what="this finding" />
       )}
@@ -302,7 +324,7 @@ export function FindingDetailView({ id }: { id: string }) {
                           {i.accepted && (
                             <span
                               className="tag off small-tag"
-                              title={`Accepted by ${i.accepted.accepted_by} on ${i.accepted.accepted_at.slice(0, 10)}${i.accepted.expires_at ? `, until ${i.accepted.expires_at.slice(0, 10)}` : ""}: ${i.accepted.reason}`}
+                              title={`Accepted by ${i.accepted.accepted_by} on ${day(i.accepted.accepted_at)}${i.accepted.expires_at ? `, until ${day(i.accepted.expires_at)}` : ""}: ${i.accepted.reason}`}
                             >
                               accepted
                             </span>

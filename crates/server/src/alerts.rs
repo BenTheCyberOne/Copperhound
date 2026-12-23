@@ -10,7 +10,7 @@
 
 use crate::api::{ApiError, St};
 use crate::notify::{public_url, send_to, Delivery, Message};
-use crate::state::{load_json, now_rfc3339, store_json, AppState};
+use crate::state::{now_rfc3339, store_json, AppState};
 use axum::extract::{Query, State};
 use axum::Json;
 use parking_lot::Mutex;
@@ -100,6 +100,10 @@ pub struct PostureView {
     /// are not compared.
     #[serde(default)]
     pub unified_tier0: Option<bool>,
+    /// How many choke points were asked for: with that many stored there may
+    /// be more (`None`: 10 or more, not recorded before 1.0.3).
+    #[serde(default)]
+    pub choke_top: Option<usize>,
 }
 
 impl PostureView {
@@ -116,6 +120,7 @@ impl PostureView {
             watched_known: None,
             watched_exposed: None,
             unified_tier0: None,
+            choke_top: None,
         }
     }
 }
@@ -155,7 +160,9 @@ fn new_in(before: &[u64], after: &[u64]) -> u64 {
 /// Evaluate `rules` on a before/after pair (pure; ignores `enabled`).
 pub fn evaluate(rules: &AlertRules, before: &PostureView, after: &PostureView) -> Evaluation {
     let mut ev = Evaluation::default();
-    if rules.grade_worse && after.grade > before.grade {
+    // Without Tier Zero in the data there is no grade ('-'), so nothing to compare.
+    let graded = before.grade.is_ascii_alphabetic() && after.grade.is_ascii_alphabetic();
+    if rules.grade_worse && graded && after.grade > before.grade {
         ev.triggers.push(Trigger { rule: "grade_worse".into(), message: format!("Grade got worse: {} → {}.", before.grade, after.grade) });
     }
     if let Some(points) = rules.exposure_increase_points {
@@ -201,7 +208,10 @@ pub fn evaluate(rules: &AlertRules, before: &PostureView, after: &PostureView) -
     }
     if rules.choke_points_changed {
         if let (Some(b), Some(a)) = (&before.choke_points, &after.choke_points) {
-            let top = rules.choke_points_top.max(1);
+            // After the setting was raised, the stored list is shorter than it
+            // asks for: compare as far as both go.
+            let cut = b.len() >= before.choke_top.unwrap_or(10);
+            let top = rules.choke_points_top.max(1).min(if cut { b.len() } else { usize::MAX });
             let (b, a) = (&b[..b.len().min(top)], &a[..a.len().min(top)]);
             ev.choke_points_added = a.iter().filter(|x| !b.iter().any(|y| y.0 == x.0)).map(|x| x.1.clone()).collect();
             ev.choke_points_removed = b.iter().filter(|x| !a.iter().any(|y| y.0 == x.0)).map(|x| x.1.clone()).collect();
@@ -240,7 +250,9 @@ fn hashes(g: &Graph, nodes: impl Iterator<Item = u32>) -> Vec<u64> {
 
 /// Compute the view of the current graph: exposed set and top choke points.
 /// Returns the view, the exposed principals and the exposed watched nodes
-/// (of any kind, e.g. groups).
+/// (of any kind, e.g. groups). `unknown`: findings that could not be evaluated,
+/// with their last known item counts; they count as unchanged.
+#[allow(clippy::too_many_arguments)]
 fn current_view(
     g: &Graph,
     f: &EdgeFilter,
@@ -249,6 +261,7 @@ fn current_view(
     findings: &[FindingResult],
     top: usize,
     watch: &ahash::AHashSet<u32>,
+    unknown: &BTreeMap<String, u64>,
 ) -> (PostureView, Vec<u32>, Vec<u32>) {
     let bfs = par_bfs(g, tier0, Dir::Reverse, &|s, d, k| f.permits(g, s, d, k));
     let t0 = bfs.levels.get(1).copied().unwrap_or(bfs.order.len());
@@ -269,17 +282,21 @@ fn current_view(
     for f in findings {
         by_sev[f.def.severity as usize] += 1;
     }
+    for d in CATALOG.iter().filter(|d| unknown.contains_key(d.id)) {
+        by_sev[d.severity as usize] += 1;
+    }
     let view = PostureView {
         snapshot_id: snapshot_id.to_string(),
-        grade: ch_analysis::report::grade(exposure_percent, by_sev[0], by_sev[1]).0,
+        grade: ch_analysis::report::grade_for(tier0.len() as u64, exposure_percent, by_sev[0], by_sev[1]).0,
         exposure_percent,
         exposed_principals: rep.exposed_principals,
-        finding_counts: findings.iter().map(|f| (f.def.id.to_string(), f.items.len() as u64)).collect(),
+        finding_counts: findings.iter().map(|f| (f.def.id.to_string(), f.items.len() as u64)).chain(unknown.clone()).collect(),
         exposed: Some(exposed),
         choke_points: Some(choke),
         watched_known: Some(hashes(g, watch.iter().copied())),
         watched_exposed: Some(hashes(g, watched_exposed.iter().copied())),
         unified_tier0: Some(f.is_unified()),
+        choke_top: Some(top.max(1)),
     };
     (view, exposed_nodes, watched_exposed)
 }
@@ -372,16 +389,25 @@ pub fn after_snapshot(st: &Arc<AppState>, g: &Graph, snapshot_id: &str, tier0: &
         return;
     }
     let filter = crate::analysis::attack_filter(st, g);
+    let history = crate::posture::history(st);
     if before.is_none() {
         // First run with alerts: fall back to the previous posture snapshot.
-        let history: Vec<Snapshot> = load_json(&st.posture_path());
-        before = history.iter().rev().find(|s| s.snapshot_id != snapshot_id).map(PostureView::from_snapshot);
+        before = history.iter().rev().find(|s| s.snapshot_id != snapshot_id).map(|s| PostureView::from_snapshot(s));
     }
     // Accepted risks do not raise new-finding alerts.
     let accepted = crate::risk::active_for(st, findings, g);
     let open: Vec<FindingResult> = findings.iter().filter(|f| !accepted.contains_key(f.def.id)).cloned().collect();
+    let last_known = |id: &String| before.as_ref()?.finding_counts.get(id).copied().filter(|&n| n > 0);
+    let unknown: BTreeMap<String, u64> = history
+        .iter()
+        .find(|s| s.snapshot_id == snapshot_id)
+        .into_iter()
+        .flat_map(|s| &s.not_evaluated)
+        .filter(|id| !accepted.contains_key(*id))
+        .filter_map(|id| Some((id.clone(), last_known(id)?)))
+        .collect();
     let watch: ahash::AHashSet<u32> = rules.watch.iter().filter_map(|w| g.lookup(w)).collect();
-    let (after, exposed_nodes, watched_exposed) = current_view(g, &filter, snapshot_id, tier0, &open, rules.choke_points_top.max(10), &watch);
+    let (after, exposed_nodes, watched_exposed) = current_view(g, &filter, snapshot_id, tier0, &open, rules.choke_points_top.max(10), &watch, &unknown);
     if let Err(e) = store_json(&state_path, &after) {
         tracing::warn!("saving alert state: {e:#}");
     }
@@ -438,13 +464,14 @@ pub fn after_snapshot(st: &Arc<AppState>, g: &Graph, snapshot_id: &str, tier0: &
         new_paths,
         deliveries: Vec::new(),
     };
+    // Before delivery, which can take a while: the comparison state has moved
+    // on already, so an alert lost to a shutdown would not come back.
+    st.notify.alert_log.append(&alert);
     crate::siem::alert_event(&st.siem, &alert);
     let st = st.clone();
     crate::notify::spawn_detached("copperhound-alert", async move {
-        let mut alert = alert;
-        let msg = alert_message(&alert);
-        alert.deliveries = send_to(&st, &rules.channels, &msg).await;
-        st.notify.alert_log.append(&alert);
+        let deliveries = send_to(&st, &rules.channels, &alert_message(&alert)).await;
+        st.notify.alert_log.set_deliveries(&alert.id, deliveries);
     });
 }
 
@@ -528,6 +555,37 @@ impl AlertLog {
                 }
             }
             Err(e) => tracing::warn!("opening alert history: {e}"),
+        }
+    }
+
+    /// Add the outcome of the deliveries to a stored alert.
+    pub fn set_deliveries(&self, id: &str, deliveries: Vec<Delivery>) {
+        if deliveries.is_empty() {
+            return;
+        }
+        let _g = self.lock.lock();
+        for p in crate::retention::rotated(&self.path) {
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            let mut found = false;
+            let mut out = String::with_capacity(text.len() + 256);
+            for l in text.lines() {
+                match serde_json::from_str::<Alert>(l) {
+                    Ok(mut a) if a.id == id => {
+                        found = true;
+                        a.deliveries = deliveries.clone();
+                        out.push_str(&serde_json::to_string(&a).unwrap_or_else(|_| l.to_string()));
+                    }
+                    _ => out.push_str(l),
+                }
+                out.push('\n');
+            }
+            if found {
+                let tmp = p.with_extension("jsonl.tmp");
+                if let Err(e) = std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &p)) {
+                    tracing::warn!("writing alert history: {e}");
+                }
+                return;
+            }
         }
     }
 
@@ -690,12 +748,8 @@ mod tests {
         // was saved before the setting was recorded in it.
         store_json(&st.notify.alert_state_path(), &PostureView { unified_tier0: None, ..old }).unwrap();
         after_snapshot(&st, &g, "s3", &[4], &[]);
-        // Delivered and logged on a thread of its own.
-        let t = std::time::Instant::now();
-        while st.notify.alert_log.recent(10).is_empty() {
-            assert!(t.elapsed().as_secs() < 10, "no alert");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // In the history at once, whatever happens to the delivery.
+        assert_eq!(st.notify.alert_log.recent(10).len(), 1);
         assert!(serde_json::from_str::<PostureView>(r#"{"snapshot_id":"s","grade":"A","exposure_percent":0.0,"exposed_principals":0,"finding_counts":{}}"#).unwrap().unified_tier0.is_none());
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -706,7 +760,7 @@ mod tests {
         let tier0 = [4u32];
         // Watch carol (user), helpdesk (group) and bob.
         let watch: ahash::AHashSet<u32> = [5u32, 1, 3].into_iter().collect();
-        let (view, exposed, watched_exposed) = current_view(&g, &EdgeFilter::traversable(&g), "s2", &tier0, &[], 5, &watch);
+        let (view, exposed, watched_exposed) = current_view(&g, &EdgeFilter::traversable(&g), "s2", &tier0, &[], 5, &watch, &BTreeMap::new());
         let mut e = exposed.clone();
         e.sort_unstable();
         assert_eq!(e, vec![0, 2, 3, 5], "principals (users, computers) that reach DA");
@@ -762,6 +816,31 @@ mod tests {
         assert_eq!(ev.choke_points_removed, vec!["label e2".to_string()]);
     }
 
+    /// No grade (no Tier Zero in the data) is neither better nor worse.
+    #[test]
+    fn a_missing_grade_is_not_a_change() {
+        let rules = AlertRules { enabled: true, exposure_increase_points: None, ..Default::default() };
+        for (b, a) in [('-', 'F'), ('A', '-'), ('-', '-')] {
+            assert!(evaluate(&rules, &view("g-1", b, 0.0, &[], None, None), &view("g-2", a, 0.0, &[], None, None)).triggers.is_empty(), "{b} {a}");
+        }
+        let (v, _, _) = current_view(&small(), &EdgeFilter::traversable(&small()), "s", &[], &[], 5, &Default::default(), &BTreeMap::new());
+        assert_eq!(v.grade, '-');
+    }
+
+    #[test]
+    fn raising_the_number_of_choke_points_is_not_a_change() {
+        let keys: Vec<String> = (0..15).map(|i| format!("e{i}")).collect();
+        let first = |n: usize| Some(keys[..n].iter().map(String::as_str).collect::<Vec<_>>());
+        let rules = AlertRules { enabled: true, choke_points_changed: true, choke_points_top: 15, ..Default::default() };
+        for recorded in [None, Some(10)] {
+            let before = PostureView { choke_top: recorded, ..view("g-1", 'B', 1.0, &[], None, first(10)) };
+            assert!(evaluate(&rules, &before, &view("g-2", 'B', 1.0, &[], None, first(15))).triggers.is_empty());
+        }
+        // There were only 5: the others are new.
+        let before = PostureView { choke_top: Some(10), ..view("g-1", 'B', 1.0, &[], None, first(5)) };
+        assert_eq!(evaluate(&rules, &before, &view("g-2", 'B', 1.0, &[], None, first(8))).choke_points_added.len(), 3);
+    }
+
     #[test]
     fn rules_quiet_when_better_or_below_threshold() {
         let rules = AlertRules { enabled: true, choke_points_changed: true, ..Default::default() };
@@ -813,6 +892,11 @@ mod tests {
         log.append(&mk(5));
         assert_eq!(log.recent(10).len(), 6);
         assert_eq!(log.recent(10)[0].id, "a-5");
+        // Deliveries are added to the alert, also after a rotation.
+        let sent: Vec<Delivery> = serde_json::from_value(json!([{"channel": "c-1", "name": "ops", "ok": true, "attempts": 1}])).unwrap();
+        log.set_deliveries("a-3", sent);
+        let r = log.recent(10);
+        assert_eq!(r.iter().map(|a| (a.id.as_str(), a.deliveries.len())).collect::<Vec<_>>(), [("a-5", 0), ("a-4", 0), ("a-3", 1), ("a-2", 0), ("a-1", 0), ("a-0", 0)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

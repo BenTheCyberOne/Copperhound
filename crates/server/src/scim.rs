@@ -59,6 +59,10 @@ fn path(st: &AppState) -> std::path::PathBuf {
     st.data_dir.join("scim.json")
 }
 
+/// Held while the configuration is read, changed and written, so that saving
+/// the settings cannot bring back a token replaced meanwhile.
+static CHANGE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 pub fn load(st: &AppState) -> ScimConfig {
     load_json(&path(st))
 }
@@ -262,6 +266,12 @@ fn apply(c: &ScimConfig, u: &mut User, path: &str, value: &Value) -> Result<(), 
     Ok(())
 }
 
+impl From<String> for ScimError {
+    fn from(e: String) -> Self {
+        update_err(e)
+    }
+}
+
 fn update_err(e: String) -> ScimError {
     if e == "no such user" {
         ScimError::new(StatusCode::NOT_FOUND, e)
@@ -274,25 +284,17 @@ fn update_err(e: String) -> ScimError {
 
 pub async fn replace_user(State(st): St, Path(id): Path<String>, Json(body): Json<Value>) -> Result<Response, ScimError> {
     let c = load(&st);
-    let mut err = None;
     let before = st.auth.scim_user(&id).map(|u| u.username);
-    let u = st
-        .auth
-        .scim_update(&id, |u| {
-            for k in ["userName", "externalId", "displayName", "active", "roles"] {
-                if let Some(v) = field(&body, k) {
-                    if let Err(e) = apply(&c, u, k, v) {
-                        err = Some(e);
-                    }
-                }
+    let u = st.auth.scim_update(&id, |u| {
+        for k in ["userName", "externalId", "displayName", "active", "roles"] {
+            if let Some(v) = field(&body, k) {
+                apply(&c, u, k, v)?;
             }
-        })
-        .map_err(update_err)?;
+        }
+        Ok::<_, ScimError>(())
+    })?;
     if let Some(old) = before {
         crate::fixlist::rename(&st, &old, &u.username);
-    }
-    if let Some(e) = err {
-        return Err(e);
     }
     audit(&st, "scim-user-replaced", 200, u.username.clone());
     Ok(scim_json(StatusCode::OK, user_json(&u)))
@@ -304,34 +306,25 @@ pub async fn patch_user(State(st): St, Path(id): Path<String>, Json(body): Json<
     if !field(&body, "schemas").and_then(Value::as_array).is_some_and(|s| s.iter().any(|x| x == PATCH_SCHEMA)) {
         return Err(ScimError::typed(StatusCode::BAD_REQUEST, "invalidSyntax", "not a PatchOp"));
     }
-    let mut err = None;
     let before = st.auth.scim_user(&id).map(|u| u.username);
-    let u = st
-        .auth
-        .scim_update(&id, |u| {
-            for op in &ops {
-                let kind = str_field(op, "op").unwrap_or("").to_ascii_lowercase();
-                if kind != "replace" && kind != "add" {
-                    // `remove` of optional attributes we do not keep is a no-op.
-                    continue;
-                }
-                let value = field(op, "value").cloned().unwrap_or(Value::Null);
-                let res = match str_field(op, "path") {
-                    Some(p) => apply(&c, u, p, &value),
-                    // No path: the value is an object of attributes.
-                    None => value.as_object().map_or(Ok(()), |m| m.iter().try_for_each(|(k, v)| apply(&c, u, k, v))),
-                };
-                if let Err(e) = res {
-                    err = Some(e);
-                }
+    let u = st.auth.scim_update(&id, |u| {
+        for op in &ops {
+            let kind = str_field(op, "op").unwrap_or("").to_ascii_lowercase();
+            if kind != "replace" && kind != "add" {
+                // `remove` of optional attributes we do not keep is a no-op.
+                continue;
             }
-        })
-        .map_err(update_err)?;
+            let value = field(op, "value").cloned().unwrap_or(Value::Null);
+            match str_field(op, "path") {
+                Some(p) => apply(&c, u, p, &value)?,
+                // No path: the value is an object of attributes.
+                None => value.as_object().map_or(Ok(()), |m| m.iter().try_for_each(|(k, v)| apply(&c, u, k, v)))?,
+            }
+        }
+        Ok::<_, ScimError>(())
+    })?;
     if let Some(old) = before {
         crate::fixlist::rename(&st, &old, &u.username);
-    }
-    if let Some(e) = err {
-        return Err(e);
     }
     audit(&st, "scim-user-updated", 200, format!("{} ({}, {})", u.username, u.role.as_str(), if u.disabled { "inactive" } else { "active" }));
     Ok(scim_json(StatusCode::OK, user_json(&u)))
@@ -421,6 +414,7 @@ pub struct ConfigIn {
 
 /// `PUT /api/v1/scim`
 pub async fn put_config(State(st): St, Json(r): Json<ConfigIn>) -> Result<Json<Value>, ApiError> {
+    let _one = CHANGE.lock();
     let mut c = load(&st);
     let role = r.default_role.unwrap_or(c.default_role);
     if !matches!(role, Role::Viewer | Role::Analyst) {
@@ -435,6 +429,7 @@ pub async fn put_config(State(st): St, Json(r): Json<ConfigIn>) -> Result<Json<V
 
 /// `POST /api/v1/scim/token`: a new token (shown once); the old one stops working.
 pub async fn new_token(State(st): St, Extension(who): Extension<Principal>) -> Result<Json<Value>, ApiError> {
+    let _one = CHANGE.lock();
     let mut c = load(&st);
     let token = format!("chscim_{}", crate::auth::random_hex(32));
     c.token_hash = sha256(&token);

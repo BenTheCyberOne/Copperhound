@@ -398,19 +398,23 @@ impl Columns {
                         _ => 8,
                     };
                     ensure!(matches!(w, 1 | 2 | 4 | 8), "column {}: code width", c.key);
-                    ensure!(c.values.is_some_and(|s| s.len as usize == p * w), "column {}: values length", c.key);
+                    ensure!(c.values.is_some_and(|s| Some(s.len as usize) == p.checked_mul(w)), "column {}: values length", c.key);
                     match c.ids {
-                        Some(s) => ensure!(s.len as usize == p * 4, "column {}: ids length", c.key),
+                        Some(s) => ensure!(Some(s.len as usize) == p.checked_mul(4), "column {}: ids length", c.key),
                         None => ensure!(p == n, "column {}: dense column without all nodes", c.key),
                     }
                     if c.ty == ColType::Str {
                         let off = c.dict_off.context("dict_off")?;
-                        ensure!(off.len == (c.dict_len + 1) * 8, "column {}: dictionary length", c.key);
+                        let want = c.dict_len.checked_add(1).and_then(|l| l.checked_mul(8));
+                        ensure!(Some(off.len) == want, "column {}: dictionary length", c.key);
+                        ensure!(c.dict_blob.is_some(), "column {}: dictionary blob", c.key);
+                        ensure!(c.eq_offs.is_none_or(|s| Some(s.len) == want), "column {}: equality index length", c.key);
                     }
                 }
                 _ => {}
             }
         }
+        ensure!(man.nameless.len.is_multiple_of(4), "nameless length");
         let k = man.columns.len();
         let by_key = man.columns.iter().enumerate().map(|(i, c)| (c.key.clone(), i)).collect();
         let mut cols = Columns {
@@ -436,7 +440,6 @@ impl Columns {
             }
             if let (Some(o), Some(b)) = (c.eq_offs, c.eq_bitmaps) {
                 let off: &[u64] = cols.slice(o);
-                ensure!(off.len() as u64 == c.dict_len + 1, "column {}: equality index length", c.key);
                 ensure!(off.windows(2).all(|w| w[0] <= w[1]) && off.last().is_some_and(|&e| e <= b.len), "column {}: equality index", c.key);
             }
         }
@@ -444,6 +447,39 @@ impl Columns {
             ensure!(cols.slice::<u32>(s).iter().all(|&i| (i as usize) < n), "name_fold_sorted ids");
         }
         Ok(cols)
+    }
+
+    /// Checks the contents of sections read from a file: node ids in range and
+    /// ascending, dictionary codes in the dictionary, bitmaps readable and as
+    /// large as they should be. Reading them later cannot report an error.
+    fn check_contents(&self) -> Result<()> {
+        let n = self.man.node_count;
+        let bitmap = |b: &[u8]| -> Option<u64> {
+            let bm = RoaringBitmap::deserialize_from(b).ok()?;
+            bm.max().is_none_or(|m| (m as u64) < n).then(|| bm.len())
+        };
+        self.man.columns.par_iter().enumerate().try_for_each(|(i, c)| {
+            ensure!(bitmap(self.slice(c.present)) == Some(c.count), "column {}: present bitmap", c.key);
+            ensure!(c.trues.is_none_or(|s| bitmap(self.slice(s)).is_some()), "column {}: trues bitmap", c.key);
+            if let Some(s) = c.ids {
+                let ids: &[u32] = self.slice(s);
+                ensure!(ids.par_windows(2).all(|w| w[0] < w[1]) && ids.last().is_none_or(|&l| (l as u64) < n), "column {}: ids", c.key);
+            }
+            if let ColView::Str { codes, .. } = self.view(i) {
+                let ok = match codes {
+                    Codes::U8(v) => v.par_iter().all(|&x| (x as u64) < c.dict_len),
+                    Codes::U16(v) => v.par_iter().all(|&x| (x as u64) < c.dict_len),
+                    Codes::U32(v) => v.par_iter().all(|&x| (x as u64) < c.dict_len),
+                };
+                ensure!(ok, "column {}: codes", c.key);
+            }
+            if let (Some(o), Some(b)) = (c.eq_offs, c.eq_bitmaps) {
+                let (offs, bytes): (&[u64], &[u8]) = (self.slice(o), self.slice(b));
+                let sizes: Option<Vec<u64>> = offs.par_windows(2).map(|w| bitmap(&bytes[w[0] as usize..w[1] as usize])).collect();
+                ensure!(sizes.is_some_and(|s| s.iter().sum::<u64>() == c.count), "column {}: equality bitmaps", c.key);
+            }
+            Ok(())
+        })
     }
 
     /// Open `columns.json`/`columns.bin` in `dir` if they match `g`.
@@ -462,7 +498,9 @@ impl Columns {
         }
         let data = StoreBytes::map(&dir.join(DATA))?;
         let bytes = data.bytes().len() as u64;
-        Columns::from_parts(man, data, ColumnsOrigin { loaded: true, bytes, ..Default::default() }).map(Some)
+        let cols = Columns::from_parts(man, data, ColumnsOrigin { loaded: true, bytes, ..Default::default() })?;
+        cols.check_contents()?;
+        Ok(Some(cols))
     }
 
     /// Write `columns.bin` then `columns.json` (manifest last, both via
@@ -473,7 +511,7 @@ impl Columns {
         {
             let mut f = std::io::BufWriter::with_capacity(1 << 20, File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
             f.write_all(self.data.bytes())?;
-            f.flush()?;
+            f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         }
         let _ = fs::remove_file(dir.join(MANIFEST));
         fs::rename(&tmp, dir.join(DATA)).inspect_err(|_| {

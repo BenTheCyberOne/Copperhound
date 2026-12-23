@@ -69,7 +69,7 @@ export function EdgeKindToggle({ kind, suffix, edge }: { kind: string; suffix?: 
         </span>
       </button>
       {open && <EdgeHelpView kind={kind} compact />}
-      {open && edge && isComposite(kind) && <Derivation src={edge.src} dst={edge.dst} kind={kind} />}
+      {open && edge && isComposite(kind) && <Derivation key={`${edge.src}-${edge.dst}-${kind}`} src={edge.src} dst={edge.dst} kind={kind} />}
     </>
   );
 }

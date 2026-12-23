@@ -3,7 +3,7 @@
 use crate::findings::FindingResult;
 use ch_store::Graph;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Per-snapshot summary (persisted in posture history).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,18 +112,52 @@ pub fn data_drops(from: &BTreeMap<String, u64>, to: &BTreeMap<String, u64>) -> V
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SnapshotItems {
     pub findings: BTreeMap<String, BTreeMap<String, String>>,
+    /// Findings with more than [`MAX_ITEMS_PER_FINDING`] items, of which those
+    /// with the smallest keys are kept. `None` in snapshots from before 1.0.3,
+    /// which kept the first ones in result order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<BTreeSet<String>>,
+}
+
+impl SnapshotItems {
+    /// Whether an item with this key would be listed if the finding had it:
+    /// false for keys past the cut of a finding with too many items. Only a key
+    /// covered by the other snapshot can be called added or resolved.
+    pub fn covers(&self, finding: &str, key: &str) -> bool {
+        let Some(m) = self.findings.get(finding) else { return true };
+        match &self.truncated {
+            Some(t) => !t.contains(finding) || m.last_key_value().is_some_and(|(last, _)| key <= last.as_str()),
+            None => m.len() < MAX_ITEMS_PER_FINDING,
+        }
+    }
+
+    /// Whether every item of the finding is listed.
+    fn complete(&self, finding: &str) -> bool {
+        match &self.truncated {
+            Some(t) => !t.contains(finding),
+            None => self.findings.get(finding).is_none_or(|m| m.len() < MAX_ITEMS_PER_FINDING),
+        }
+    }
 }
 
 /// Items kept per finding for diffing (keeps snapshot files bounded).
 pub const MAX_ITEMS_PER_FINDING: usize = 20_000;
 
 pub fn snapshot_items(g: &Graph, results: &[FindingResult]) -> SnapshotItems {
-    let mut out = SnapshotItems::default();
+    let mut findings = BTreeMap::new();
+    let mut truncated = BTreeSet::new();
     for r in results {
-        let map: BTreeMap<String, String> = r.item_labels(g).into_iter().take(MAX_ITEMS_PER_FINDING).collect();
-        out.findings.insert(r.def.id.to_string(), map);
+        let mut items = r.item_labels(g);
+        if items.len() > MAX_ITEMS_PER_FINDING {
+            // By key, not result order: the next snapshot then keeps the same
+            // ones, and what lies past the cut is known.
+            items.select_nth_unstable(MAX_ITEMS_PER_FINDING - 1);
+            items.truncate(MAX_ITEMS_PER_FINDING);
+            truncated.insert(r.def.id.to_string());
+        }
+        findings.insert(r.def.id.to_string(), items.into_iter().collect());
     }
-    out
+    SnapshotItems { findings, truncated: Some(truncated) }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,6 +175,10 @@ pub struct FindingDiff {
     pub removed: usize,
     pub added_items: Vec<ItemLabel>,
     pub removed_items: Vec<ItemLabel>,
+    /// The finding has more items than a snapshot keeps: changes among the
+    /// others are not counted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     /// Set when data the finding needs shrank between the snapshots: its
     /// removed items may be gone from the data rather than fixed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,8 +204,8 @@ pub fn diff_with_data(from: &SnapshotItems, to: &SnapshotItems, drops: &[DataDro
         let a = as_nodes(from.findings.get(id).unwrap_or(&empty), nodes);
         let b = as_nodes(to.findings.get(id).unwrap_or(&empty), nodes);
         let (a, b) = (a.as_ref(), b.as_ref());
-        let added: Vec<(&String, &String)> = b.iter().filter(|(k, _)| !a.contains_key(*k)).collect();
-        let removed: Vec<(&String, &String)> = a.iter().filter(|(k, _)| !b.contains_key(*k)).collect();
+        let added: Vec<(&String, &String)> = b.iter().filter(|(k, _)| !a.contains_key(*k) && from.covers(id, k)).collect();
+        let removed: Vec<(&String, &String)> = a.iter().filter(|(k, _)| !b.contains_key(*k) && to.covers(id, k)).collect();
         if added.is_empty() && removed.is_empty() {
             continue;
         }
@@ -184,6 +222,7 @@ pub fn diff_with_data(from: &SnapshotItems, to: &SnapshotItems, drops: &[DataDro
             removed: removed.len(),
             added_items: to_labels(&added),
             removed_items: to_labels(&removed),
+            truncated: !(from.complete(id) && to.complete(id)),
             unmeasurable: def.filter(|_| !removed.is_empty()).and_then(|d| dropped_need(d.query, drops, &removed)),
         });
     }
@@ -270,6 +309,65 @@ mod tests {
         assert!(child.unmeasurable.as_deref().is_some_and(|m| m.starts_with("User data of CHILD.CORP.LOCAL shrank from 40 to 0")), "{child:?}");
         // An item of the other domain was really fixed.
         assert!(d.iter().find(|x| x.id == "kerberoastable-privileged").unwrap().unmeasurable.is_none());
+    }
+
+    /// Items past the cut of a truncated finding are unknown, not added or
+    /// resolved.
+    #[test]
+    fn items_past_the_cut_are_not_changes() {
+        let id = "asrep-roastable";
+        let snap = |keys: &[&str], cut: bool| SnapshotItems {
+            findings: [(id.to_string(), keys.iter().map(|k| (k.to_string(), k.to_string())).collect())].into(),
+            truncated: Some(cut.then(|| id.to_string()).into_iter().collect()),
+        };
+        let changes = |a: &SnapshotItems, b: &SnapshotItems| -> (Vec<String>, Vec<String>) {
+            let keys = |v: &[ItemLabel]| v.iter().map(|i| i.key.clone()).collect();
+            diff(a, b, 10).iter().map(|d| (keys(&d.added_items), keys(&d.removed_items))).next().unwrap_or_default()
+        };
+        // b was fixed, so d moved into the kept part.
+        assert_eq!(changes(&snap(&["a", "b", "c"], true), &snap(&["a", "c", "d"], true)), (vec![], vec!["b".to_string()]));
+        // aa is new and pushed c out.
+        assert_eq!(changes(&snap(&["a", "b", "c"], true), &snap(&["a", "aa", "b"], true)), (vec!["aa".to_string()], vec![]));
+        // Now complete: everything missing was resolved.
+        assert_eq!(changes(&snap(&["a", "b", "c"], true), &snap(&["a"], false)), (vec![], vec!["b".to_string(), "c".to_string()]));
+        assert!(diff(&snap(&["a", "b"], true), &snap(&["a", "c"], true), 10)[0].truncated);
+        // Snapshots from before the marker: a full list may have been cut anywhere.
+        let mut old = SnapshotItems::default();
+        old.findings.insert(id.into(), (0..MAX_ITEMS_PER_FINDING).map(|i| (format!("k{i:06}"), String::new())).collect());
+        assert_eq!(changes(&old, &snap(&["k000001", "new"], false)).0, Vec::<String>::new());
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("truncated"));
+        assert_eq!(serde_json::from_str::<SnapshotItems>(&json).unwrap().truncated, None);
+    }
+
+    #[test]
+    fn snapshots_keep_the_smallest_keys() {
+        let n = MAX_ITEMS_PER_FINDING as u32 + 5;
+        let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+        let (g, _) = Graph::build(ch_store::GraphParts {
+            sessions: Vec::new(),
+            kinds: vec![1; n as usize],
+            flags: vec![0; n as usize],
+            names: vec![None; n as usize],
+            oids: (0..n).map(|i| format!("S-{:06}", n - i)).collect(),
+            props: vec![None; n as usize],
+            edge_chunks: vec![],
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        })
+        .unwrap();
+        let def = crate::findings::CATALOG.iter().find(|d| d.id == "asrep-roastable").unwrap();
+        let result = |ids: std::ops::Range<u32>| {
+            [FindingResult { def, items: crate::findings::Items::Nodes(ids.collect()), truncated: false, exposure: None }]
+        };
+        let s = snapshot_items(&g, &result(0..n));
+        let m = &s.findings[def.id];
+        assert_eq!((m.len(), m.keys().next().unwrap().as_str()), (MAX_ITEMS_PER_FINDING, "S-000001"));
+        assert!(s.truncated.as_ref().unwrap().contains(def.id));
+        assert!(s.covers(def.id, "S-000001") && !s.covers(def.id, &format!("S-{n:06}")));
+        let s = snapshot_items(&g, &result(5..n));
+        assert_eq!((s.findings[def.id].len(), s.truncated.unwrap().len()), (MAX_ITEMS_PER_FINDING, 0));
     }
 
     #[test]

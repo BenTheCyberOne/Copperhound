@@ -29,7 +29,16 @@ Run what CI runs:
 ```sh
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cd web && npm run lint && npm run build
+(cd web && npm run lint && npm run build && npm audit --omit=dev --audit-level=high)
+```
+
+CI also runs these; do so yourself when you touch what they check:
+
+```sh
+cargo deny check                       # dependencies (cargo install cargo-deny)
+cargo +1.89 check --workspace --locked # the oldest Rust we support
+bash scripts/chart-check.sh            # Helm chart (needs Docker)
+docker build -t copperhound:ci .       # container image
 ```
 
 - Keep pull requests focused: one fix or feature each.

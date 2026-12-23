@@ -237,7 +237,7 @@ pub fn compare(a: &Val, op: CmpOp, b: &Val) -> bool {
         CmpOp::Contains => str_op(a, b, |s, n| s.contains(n)),
         CmpOp::In => match b {
             Val::List(items) => !a.is_null() && items.iter().any(|x| val_eq(a, x)),
-            other => val_eq(a, other),
+            other => compare(a, CmpOp::Eq, other),
         },
         CmpOp::Regex => false,
     }

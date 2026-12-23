@@ -94,7 +94,17 @@ export function ZoneReviewPanel({ zone }: { zone: Zone }) {
             </button>
           ))}
         </div>
-        {review.data && <Pager offset={offset} total={review.data.total} page={PAGE} onChange={setOffset} />}
+        {review.data && (
+          <Pager
+            offset={offset}
+            total={review.data.total}
+            page={PAGE}
+            onChange={(o) => {
+              setOffset(o);
+              setPicked(new Set());
+            }}
+          />
+        )}
       </div>
       <ReadOnlyNote need="analyst" what="certifying and revoking zone members" />
       <div className="row gap wrap review-actions">
@@ -112,7 +122,8 @@ export function ZoneReviewPanel({ zone }: { zone: Zone }) {
       <StatusView state={review} what="zone review" />
       {review.data &&
         (rows.length === 0 ? (
-          <EmptyState title={filter === "pending" ? "Nothing pending" : "No objects"}>{filter === "pending" ? "Every object this zone matches has been reviewed." : null}</EmptyState>
+          // Past the end after the last page was decided: the pager moves back.
+          review.data.total > 0 ? null : <EmptyState title={filter === "pending" ? "Nothing pending" : "No objects"}>{filter === "pending" ? "Every object this zone matches has been reviewed." : null}</EmptyState>
         ) : (
           <table className="data-table">
             <thead>

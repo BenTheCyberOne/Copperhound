@@ -503,7 +503,8 @@ pub struct DestStatus {
     pub cursor: u64,
     #[serde(default)]
     pub delivered: u64,
-    /// Events lost to rotation before delivery.
+    /// Events not delivered: removed by rotation or retention before their
+    /// turn, or refused by the receiver again and again.
     #[serde(default)]
     pub skipped: u64,
     #[serde(default)]
@@ -782,10 +783,11 @@ pub fn after_snapshot(st: &AppState, snapshot_id: &str, findings: &[ch_analysis:
     if !s.enabled() {
         return;
     }
-    let history: Vec<ch_analysis::posture::Snapshot> = load_json(&st.posture_path());
+    let history = crate::posture::history(st);
     let Some(pos) = history.iter().position(|h| h.snapshot_id == snapshot_id) else { return };
     let snap = &history[pos];
-    let prev = history[..pos].iter().rev().find(|h| st.snapshot_items_path(&h.snapshot_id).exists());
+    let prev_at = history[..pos].iter().rposition(|h| st.snapshot_items_path(&h.snapshot_id).exists());
+    let prev = prev_at.map(|i| &history[i]);
     let grade = crate::schedule::snapshot_grade(snap);
     let mut data = serde_json::to_value(snap).unwrap_or(Value::Null);
     if let Some(o) = data.as_object_mut() {
@@ -801,8 +803,8 @@ pub fn after_snapshot(st: &AppState, snapshot_id: &str, findings: &[ch_analysis:
     );
     s.emit(Event::new("posture", "snapshot", Severity::Info, message, data));
 
-    let to: ch_analysis::posture::SnapshotItems = load_json(&st.snapshot_items_path(snapshot_id));
-    let from: ch_analysis::posture::SnapshotItems = prev.map(|p| load_json(&st.snapshot_items_path(&p.snapshot_id))).unwrap_or_default();
+    let to = crate::posture::items(st, &history, pos);
+    let from = prev_at.map(|i| crate::posture::items(st, &history, i)).unwrap_or_default();
     let diffs: BTreeMap<String, ch_analysis::posture::FindingDiff> =
         ch_analysis::posture::diff(&from, &to, 10).into_iter().map(|d| (d.id.clone(), d)).collect();
     let labels = |v: &[ch_analysis::posture::ItemLabel]| v.iter().map(|l| l.label.clone()).collect::<Vec<_>>();
@@ -811,7 +813,7 @@ pub fn after_snapshot(st: &AppState, snapshot_id: &str, findings: &[ch_analysis:
     let current: BTreeMap<&str, u64> = findings.iter().map(|f| (f.def.id, f.items.len() as u64)).collect();
     let gone = diffs
         .keys()
-        .filter(|id| !current.contains_key(id.as_str()))
+        .filter(|id| !current.contains_key(id.as_str()) && !snap.not_evaluated.contains(id))
         .filter_map(|id| ch_analysis::findings::CATALOG.iter().find(|d| d.id == id.as_str()));
     for def in findings.iter().map(|f| f.def).chain(gone) {
         let count = current.get(def.id).copied().unwrap_or(0);
@@ -996,11 +998,14 @@ pub struct SendError {
     pub msg: String,
     /// Seconds the receiver asked to wait.
     pub retry_after: Option<u64>,
+    /// The receiver refuses these events (HTTP 400, 413 or 422), rather than
+    /// being unreachable, busy or closed to us.
+    pub rejected: bool,
 }
 
 impl SendError {
     fn new(msg: impl Into<String>) -> SendError {
-        SendError { msg: msg.into(), retry_after: None }
+        SendError { msg: msg.into(), retry_after: None, rejected: false }
     }
 }
 
@@ -1045,7 +1050,7 @@ async fn check(r: Result<reqwest::Response, reqwest::Error>) -> Result<reqwest::
     let status = r.status();
     let retry_after = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
     let body: String = r.text().await.unwrap_or_default().chars().take(300).collect();
-    Err(SendError { msg: format!("HTTP {status}: {}", body.trim()), retry_after })
+    Err(SendError { msg: format!("HTTP {status}: {}", body.trim()), retry_after, rejected: matches!(status.as_u16(), 400 | 413 | 422) })
 }
 
 async fn send_syslog(d: &Dest, events: &[Event]) -> Result<(), SendError> {
@@ -1151,7 +1156,7 @@ async fn sentinel_token(s: &Siem, d: &Dest, http: &reqwest::Client) -> Result<St
         .form(&[("client_id", d.client_id.as_str()), ("client_secret", d.token.as_str()), ("grant_type", "client_credentials"), ("scope", SENTINEL_SCOPE)])
         .send()
         .await;
-    let r = check(r).await.map_err(|e| SendError { msg: format!("sign-in failed: {}", e.msg), retry_after: e.retry_after })?;
+    let r = check(r).await.map_err(|e| SendError { msg: format!("sign-in failed: {}", e.msg), retry_after: e.retry_after, rejected: false })?;
     let body = r.bytes().await.map_err(|e| SendError::new(format!("sign-in answer: {}", e.without_url())))?;
     let v: Value = serde_json::from_slice(&body).map_err(|e| SendError::new(format!("sign-in answer: {e}")))?;
     let token = v.get("access_token").and_then(Value::as_str).ok_or_else(|| SendError::new("sign-in answer has no access_token"))?.to_string();
@@ -1190,26 +1195,119 @@ pub async fn send(s: &Siem, d: &Dest, events: &[Event]) -> Result<(), SendError>
     }
 }
 
+/// Refused this many times in a row, a batch is sent in smaller pieces.
+const ISOLATE_AFTER: u32 = 3;
+/// Refused this many times in a row (well over an hour), with nothing accepted
+/// in between, events are given up.
+const GIVE_UP_AFTER: u32 = 20;
+/// Requests per round to find refused events.
+const ISOLATE_SENDS: usize = 40;
+
+#[derive(Default)]
+struct Isolated {
+    /// Events of the batch dealt with, from its start.
+    done: usize,
+    delivered: u64,
+    refused: u64,
+    /// Why events were refused, or why it stopped.
+    error: Option<SendError>,
+}
+
+/// Deliver a batch the receiver refuses piece by piece, in order, to get past
+/// the events it does not take. When it takes none at all the fault may be the
+/// configuration, so nothing is given up unless `give_up`.
+async fn isolate(s: &Siem, d: &Dest, batch: &[Event], give_up: bool) -> Isolated {
+    let mut out = Isolated::default();
+    let (mut at, mut size, mut refused) = (0, (batch.len() / 2).max(1), 0);
+    for _ in 0..ISOLATE_SENDS {
+        if at >= batch.len() {
+            break;
+        }
+        let end = (at + size).min(batch.len());
+        match send(s, d, &batch[at..end]).await {
+            Ok(()) => {
+                out.delivered += (end - at) as u64;
+                at = end;
+                size *= 2;
+            }
+            Err(e) if e.rejected => {
+                if end - at == 1 {
+                    refused += 1;
+                    at = end;
+                } else {
+                    size = (end - at) / 2;
+                }
+                out.error = Some(e);
+            }
+            Err(e) => {
+                out.error = Some(e);
+                break;
+            }
+        }
+    }
+    if out.delivered > 0 || give_up {
+        (out.done, out.refused) = (at, refused);
+    }
+    out
+}
+
+/// Move the cursor to `to`, counting the events up to there that were not
+/// among the `read` ones (gone, or damaged) as skipped.
+fn advance(d: &Dest, cur: &mut DestStatus, to: u64, read: &[u64]) {
+    let lost = to.saturating_sub(cur.cursor).saturating_sub(read.iter().filter(|&&s| s <= to).count() as u64);
+    if lost > 0 {
+        tracing::warn!("SIEM '{}': {lost} events were removed before delivery", d.name);
+        cur.skipped += lost;
+    }
+    cur.cursor = to;
+}
+
 /// Deliver what is pending to one destination; returns whether anything changed.
 async fn deliver(s: &Siem, d: &Dest) -> bool {
     if s.retry_at.lock().get(&d.id).is_some_and(|t| *t > Instant::now()) {
         return false;
     }
     let mut cur = s.status.lock().entry(d.id.clone()).or_insert_with(|| DestStatus { cursor: s.latest(), ..Default::default() }).clone();
-    let before = (cur.cursor, cur.failures);
+    let before = (cur.cursor, cur.failures, cur.skipped);
     for _ in 0..ROUND_BATCHES {
-        let (events, last, skipped) = s.read_after(cur.cursor, BATCH, BATCH_BYTES);
-        if skipped > 0 {
-            tracing::warn!("SIEM '{}': {skipped} events were rotated out before delivery", d.name);
-            cur.skipped += skipped;
-        }
+        let latest = s.latest();
+        let (events, last, _) = s.read_after(cur.cursor, BATCH, BATCH_BYTES);
+        let read: Vec<u64> = events.iter().map(|e| e.seq).collect();
         if events.is_empty() {
+            // Written before the read, and not there: removed.
+            if latest > cur.cursor {
+                advance(d, &mut cur, latest, &[]);
+            }
             break;
         }
         let batch: Vec<Event> = events.into_iter().filter(|e| wants(d, e)).collect();
-        match send(s, d, &batch).await {
+        let mut res = send(s, d, &batch).await;
+        if res.as_ref().is_err_and(|e| e.rejected) && cur.failures + 1 >= ISOLATE_AFTER {
+            let r = isolate(s, d, &batch, cur.failures + 1 >= GIVE_UP_AFTER).await;
+            if r.done > 0 {
+                let to = if r.done == batch.len() { last } else { batch[r.done - 1].seq };
+                advance(d, &mut cur, to, &read);
+                cur.delivered += r.delivered;
+                cur.skipped += r.refused;
+                cur.failures = 0;
+                if r.delivered > 0 {
+                    cur.last_ok = Some(now_rfc3339());
+                }
+                if r.refused > 0 {
+                    let why = r.error.as_ref().map_or("", |e| e.msg.as_str());
+                    tracing::warn!("SIEM '{}': {} events skipped, the receiver refuses them: {why}", d.name, r.refused);
+                    cur.last_error = Some(format!("{}: {} events skipped, the receiver refuses them: {why}", now_rfc3339(), r.refused));
+                }
+                s.retry_at.lock().remove(&d.id);
+                continue;
+            }
+            if let Some(e) = r.error {
+                res = Err(e);
+            }
+        }
+        match res {
             Ok(()) => {
-                cur.cursor = last;
+                advance(d, &mut cur, last, &read);
                 cur.delivered += batch.len() as u64;
                 cur.failures = 0;
                 cur.last_error = None;
@@ -1228,7 +1326,7 @@ async fn deliver(s: &Siem, d: &Dest) -> bool {
             }
         }
     }
-    let changed = (cur.cursor, cur.failures) != before || cur.skipped > 0;
+    let changed = (cur.cursor, cur.failures, cur.skipped) != before;
     s.status.lock().insert(d.id.clone(), cur);
     changed
 }
@@ -1402,4 +1500,99 @@ pub async fn events(State(st): St, Query(q): Query<EventsQ>) -> Json<Value> {
     let (events, next, skipped) = tokio::task::spawn_blocking(move || s.read_after(q.after, limit, 16 << 20)).await.unwrap_or_default();
     let events: Vec<Event> = events.into_iter().filter(|e| kinds.is_empty() || kinds.contains(&e.kind)).collect();
     Json(json!({ "events": events, "next": next, "skipped": skipped, "latest": st.siem.latest() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    /// Accepts requests without "poison" in them (`all`: refuses everything).
+    async fn receiver() -> (String, Arc<Mutex<Vec<u64>>>, Arc<std::sync::atomic::AtomicBool>) {
+        let (got, all): (Arc<Mutex<Vec<u64>>>, Arc<std::sync::atomic::AtomicBool>) = Default::default();
+        let (g, a) = (got.clone(), all.clone());
+        let app = axum::Router::new().route(
+            "/in",
+            axum::routing::post(move |body: String| async move {
+                if a.load(std::sync::atomic::Ordering::SeqCst) || body.contains("poison") {
+                    return (StatusCode::BAD_REQUEST, "no");
+                }
+                g.lock().extend(body.lines().map(|l| serde_json::from_str::<Event>(l).unwrap().seq));
+                (StatusCode::OK, "")
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/in", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (url, got, all)
+    }
+
+    fn siem(name: &str, url: &str) -> (Siem, Dest, PathBuf) {
+        let data = std::env::temp_dir().join(format!("ch-siem-lib-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let s = Siem::load(&data);
+        let d = merge_dest(None, serde_json::from_value(json!({"name": "in", "type": "http", "url": url})).unwrap()).unwrap();
+        *s.config.lock() = Config { enabled: true, destinations: vec![d.clone()] };
+        (s, d, data)
+    }
+
+    fn emit(s: &Siem, message: &str) {
+        s.emit(Event::new("audit", "x", Severity::Info, message.into(), Value::Null));
+    }
+
+    async fn rounds(s: &Siem, d: &Dest, n: usize) -> DestStatus {
+        for _ in 0..n {
+            s.retry_at.lock().clear();
+            round(s).await;
+        }
+        s.status.lock()[&d.id].clone()
+    }
+
+    /// Events the receiver never takes are skipped and counted; the others
+    /// arrive once each, in order.
+    #[tokio::test]
+    async fn refused_events_do_not_block_the_rest() {
+        let (url, got, all) = receiver().await;
+        let (s, d, data) = siem("refused", &url);
+        rounds(&s, &d, 1).await;
+        for i in 1..=60 {
+            emit(&s, if [7, 8, 41].contains(&i) { "poison" } else { "ok" });
+        }
+        let st = rounds(&s, &d, 1).await;
+        assert_eq!((st.cursor, st.failures, st.skipped), (0, 1, 0), "tried again first");
+        let st = rounds(&s, &d, 6).await;
+        assert_eq!((st.cursor, st.delivered, st.skipped, st.failures), (60, 57, 3, 0));
+        assert!(st.last_error.unwrap().contains("skipped"));
+        assert_eq!(*got.lock(), (1..=60).filter(|i| ![7, 8, 41].contains(i)).collect::<Vec<u64>>());
+
+        // Everything refused may be a wrong setting: kept for long, then counted.
+        all.store(true, std::sync::atomic::Ordering::SeqCst);
+        emit(&s, "ok");
+        let st = rounds(&s, &d, GIVE_UP_AFTER as usize - 1).await;
+        assert_eq!((st.cursor, st.skipped), (60, 3));
+        let st = rounds(&s, &d, 1).await;
+        assert_eq!((st.cursor, st.skipped), (61, 4));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Events removed by retention before delivery are counted, once, also
+    /// when none are left; and the state is written only when it changes.
+    #[tokio::test]
+    async fn removed_events_are_counted() {
+        let (url, got, _) = receiver().await;
+        let (s, d, data) = siem("removed", &url);
+        rounds(&s, &d, 1).await;
+        (0..5).for_each(|_| emit(&s, "ok"));
+        assert_eq!(s.prune(std::time::SystemTime::now() + Duration::from_secs(60), true).unwrap(), 5);
+        let st = rounds(&s, &d, 3).await;
+        assert_eq!((st.cursor, st.skipped, st.delivered), (5, 5, 0));
+        std::fs::remove_file(s.state_path()).unwrap();
+        rounds(&s, &d, 2).await;
+        assert!(!s.state_path().exists(), "nothing changed");
+        emit(&s, "ok");
+        let st = rounds(&s, &d, 1).await;
+        assert_eq!((st.cursor, st.skipped, got.lock().clone()), (6, 5, vec![6]));
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

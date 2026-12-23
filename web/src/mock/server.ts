@@ -56,6 +56,7 @@ import {
   acceptances,
   itemAcceptances,
   findingsResponse,
+  NOT_EVALUATED,
   identityList,
   nodeRisk,
   installSnapshot,
@@ -597,7 +598,8 @@ function routeV12(
     return ok({
       id,
       points: counts.map((count, i) => ({ snapshot_id: `snap-${i}`, created_at: day(3 - i), count })),
-      latest_change: { from: "snap-2", to: "snap-3", from_at: day(1), to_at: day(0), added: 1, removed: 3, added_sample: ["NEWUSER@CORP.LOCAL"], removed_sample: ["OLDUSER@CORP.LOCAL"] },
+      latest_change: { from: "snap-2", to: "snap-3", from_at: day(1), to_at: day(0), added: 1, removed: 3, added_sample: ["NEWUSER@CORP.LOCAL"], removed_sample: ["OLDUSER@CORP.LOCAL"], truncated: id === "acl-write-users" },
+      not_evaluated: id === "acl-write-users" ? ["snap-failed"] : [],
     });
   }
   if (method === "GET" && p === "/detection") return ok(detectionReport());
@@ -638,6 +640,8 @@ function routeV12(
   }
   if (method === "GET" && (m = /^\/findings\/([^/]+)$/.exec(p))) {
     const f = findingDetail(decodeURIComponent(m[1]!), num("offset", 0), num("limit", 100));
+    const failed = NOT_EVALUATED.find((n) => n.id === decodeURIComponent(m![1]!));
+    if (failed) return fail(404, `finding '${failed.id}' could not be evaluated: ${failed.error}`);
     return f ? ok(f) : fail(404, "finding not found");
   }
   if (method === "POST" && p === "/simulate") {
@@ -704,7 +708,7 @@ let mockSiem: SiemConfig = {
     { ...SIEM_DEFAULTS, id: "s-qradar", name: "QRadar", type: "syslog", host: "qradar.example.com", port: 6514, token_set: false, status: SIEM_OK },
     {
       ...SIEM_DEFAULTS, id: "s-splunk", name: "Splunk", type: "splunk", url: "https://splunk.example.com:8088", index: "security", token_set: true,
-      status: { ...SIEM_OK, cursor: 4172, pending: 38, delivered: 4172, last_error: "2026-11-04T09:13:40Z: HTTP 503 Service Unavailable: server is busy", failures: 3 },
+      status: { ...SIEM_OK, cursor: 4172, pending: 38, delivered: 4160, skipped: 12, last_error: "2026-11-04T09:13:40Z: HTTP 503 Service Unavailable: server is busy", failures: 3 },
     },
   ],
 };
@@ -793,7 +797,7 @@ let mockSaml: SamlConfig = {
 };
 
 /** v1.4: notification channels, scheduled reports, alerts, SSO settings. */
-function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: number) => number, body: unknown): ApiResponse | null {
+function routeV14(method: ApiRequest["method"], p: string, str: (k: string) => string | undefined, num: (k: string, d: number) => number, body: unknown): ApiResponse | null {
   let m: RegExpExecArray | null;
   const b = (body ?? {}) as Record<string, unknown>;
   if (p === "/settings/sso") {
@@ -878,7 +882,9 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
   }
   if (p === "/network/exposure") {
     if (!mockNetwork) return fail(400, "no network conduits configured");
-    return ok({ zone: "tier0", identity_exposed: 0, network_exposed: 0, total_principals: 0, elapsed_ms: 0.4 });
+    const zone = str("zone") ?? "tier0";
+    if (!zoneTargets(zone)) return fail(404, "zone not found");
+    return ok({ zone, identity_exposed: 0, network_exposed: 0, total_principals: 0, elapsed_ms: 0.4 });
   }
   if (p === "/kind-styles") {
     if (method === "PUT") mockKindStyles = b as Record<string, KindStyle>;
@@ -1006,6 +1012,7 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
       ...(b.zones ? { zones_cleared: true } : {}),
       ...(b.saved_queries ? { saved_queries_cleared: true } : {}),
       ...(b.posture_history ? { posture_history_cleared: true } : {}),
+      ...(b.rebuild ? { job_id: null } : {}),
     });
   }
   if (p === "/settings/saml") {
@@ -1015,6 +1022,10 @@ function routeV14(method: ApiRequest["method"], p: string, num: (k: string, d: n
       sp_entity_id_effective: `${location.origin}/api/v1/auth/saml/metadata`,
       acs_url_effective: `${location.origin}/api/v1/auth/saml/acs`,
       metadata_url: `${location.origin}/api/v1/auth/saml/metadata`,
+      identity_error:
+        mockSaml.sp_entity_id && mockSaml.acs_url
+          ? null
+          : "SAML sign-in needs a fixed address for this server: set COPPERHOUND_PUBLIC_URL, or both sp_entity_id and acs_url",
       idp: mockSaml.idp_metadata ? { entity_id: "https://idp.example.com/saml", sso_url: "https://idp.example.com/sso", certificates: ["AB:CD:EF"] } : null,
     } satisfies SamlSettingsResponse);
   }
@@ -1217,7 +1228,7 @@ function routeData(req: ApiRequest, who: Principal): ApiResponse {
   }
   const v12 = routeV12(method, p, str, num, body);
   if (v12) return v12;
-  const v14 = routeV14(method, p, num, body);
+  const v14 = routeV14(method, p, str, num, body);
   if (v14) return v14;
   if (method === "DELETE" && (m = /^\/query\/(.+)$/.exec(p))) {
     const cancel = runningQueries.get(decodeURIComponent(m[1]!));
@@ -1348,10 +1359,26 @@ export const mockBackend: Backend = {
     return ok({ uploaded: files.map((f) => f.name) });
   },
 
+  async restore(_file, token) {
+    await delay(300);
+    const req: ApiRequest = { method: "POST", path: "/restore", token };
+    const who = authenticate(token);
+    if (!who) return fail(401, "unauthorized");
+    if (!atLeast(who, "admin")) return denied(who, req, "admin");
+    return audited(who, req, ok({ staged_files: 12, includes_uploads: false, backup_created_at: new Date().toISOString() }));
+  },
+
   async fetchFile(req) {
     await delay(300);
     const who = authenticate(req.token);
     if (!who) return { status: 401, body: { error: "unauthorized" }, blob: null, filename: null };
+    if (req.path === "/backup") {
+      if (!atLeast(who, "admin")) return { ...denied(who, req, "admin"), blob: null, filename: null };
+      // An empty zip archive.
+      const zip = new Uint8Array(22);
+      zip.set([0x50, 0x4b, 0x05, 0x06]);
+      return { status: 200, body: null, blob: new Blob([zip], { type: "application/zip" }), filename: "copperhound-backup.zip" };
+    }
     const progress = computingProgress();
     if (progress !== null) return { status: 202, body: { status: "computing", progress }, blob: null, filename: null };
     const q = req.query ?? {};

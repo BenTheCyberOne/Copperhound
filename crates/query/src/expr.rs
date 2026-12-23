@@ -2,13 +2,14 @@
 //! enums, regexes compiled once, pattern predicates planned.
 
 use crate::ast::*;
-use crate::exec::{plan_pattern_pred, Ctx, PatPred};
+use crate::exec::{plan_pattern_pred, unbound_end, Ctx, PatPred};
 use crate::value::*;
 use crate::QueryError;
 use ahash::AHashSet;
 use ch_model::flags;
 use ch_store::Graph;
 use regex_automata::meta::Regex;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 /// Longest accepted `=~` pattern.
@@ -223,6 +224,28 @@ pub(crate) fn compile_regex(pat: &str) -> Result<Regex, String> {
         .map_err(|e| format!("invalid regular expression: {e}"))
 }
 
+/// `v =~ re`: a list matches when one of its strings does.
+fn regex_test(re: &Regex, v: &Val) -> bool {
+    match v {
+        Val::Str(s) => re.is_match(s.as_str()),
+        Val::List(v) => v.iter().any(|x| matches!(x, Val::Str(s) if re.is_match(s.as_str()))),
+        _ => false,
+    }
+}
+
+/// [`compile_regex`] for a pattern read from the data, which is often the same
+/// for many rows: each thread keeps the last one. `None` if it is invalid.
+fn cached_regex(pat: String) -> Option<Regex> {
+    thread_local! { static LAST: std::cell::RefCell<(String, Option<Regex>)> = const { std::cell::RefCell::new((String::new(), None)) }; }
+    LAST.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.1.is_none() || c.0 != pat {
+            *c = (pat.clone(), compile_regex(&pat).ok());
+        }
+        c.1.clone()
+    })
+}
+
 fn now_secs() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
@@ -244,7 +267,7 @@ impl<'c, 'g> Compiler<'c, 'g> {
             Expr::Lit(l) => CExpr::Const(Val::from_lit(l)),
             Expr::Var(v, pos) => match scope.iter().rposition(|s| s == v) {
                 Some(i) => CExpr::Slot(i),
-                None => return Err(QueryError::sem_at(format!("unknown variable '{v}'"), *pos)),
+                None => return Err(unbound_end(v, scope, *pos).unwrap_or_else(|| QueryError::sem_at(format!("unknown variable '{v}'"), *pos))),
             },
             Expr::Prop(a, key) => {
                 let key = key.to_ascii_lowercase();
@@ -482,11 +505,7 @@ impl CExpr {
                 let y = b.eval_cow(row, env);
                 compare(&x, *op, &y)
             }
-            CExpr::Regex(a, re) => match a.eval(env) {
-                Val::Str(s) => re.is_match(s.as_str()),
-                Val::List(v) => v.iter().any(|x| matches!(x, Val::Str(s) if re.is_match(s.as_str()))),
-                _ => false,
-            },
+            CExpr::Regex(a, re) => regex_test(re, &a.eval(env)),
             CExpr::IsNull(a, n) => a.eval(env).is_null() == *n,
             CExpr::HasLabel(a, l) => match a.eval(env) {
                 Val::Node(id) => label_ok(env.cx.g, id, l),
@@ -571,11 +590,8 @@ impl CExpr {
             }
             CExpr::DynRegex(a, p) => {
                 let Val::Str(pat) = p.eval(env) else { return Val::Bool(false) };
-                let Ok(re) = compile_regex(&pat) else { return Val::Bool(false) };
-                Val::Bool(match a.eval(env) {
-                    Val::Str(s) => re.is_match(s.as_str()),
-                    _ => false,
-                })
+                let v = a.eval(env);
+                Val::Bool(cached_regex(pat).is_some_and(|re| regex_test(&re, &v)))
             }
             CExpr::Arith(a, op, b) => {
                 let (x, y) = (a.eval(env), b.eval(env));
@@ -638,7 +654,8 @@ impl CExpr {
                 let s = subject.as_ref().map(|x| x.eval(env));
                 for (w, t) in whens {
                     let hit = match &s {
-                        Some(s) => val_eq(s, &w.eval(env)),
+                        // Null equals nothing, as with `=`.
+                        Some(s) => compare(s, CmpOp::Eq, &w.eval(env)),
                         None => w.test(env),
                     };
                     if hit {
@@ -778,6 +795,9 @@ impl CExpr {
                     } else {
                         s.split(d.as_str()).map(|p| Val::Str(p.to_string())).take(MAX_LIST).collect()
                     };
+                    if parts.len() == MAX_LIST {
+                        env.cx.truncated.store(true, Relaxed);
+                    }
                     if !env.cx.cancel.charge(parts.len() + str_units(s.len())) {
                         return Val::Null;
                     }
@@ -878,6 +898,7 @@ impl CExpr {
                 let mut x = a;
                 while (step > 0.0 && x <= b) || (step < 0.0 && x >= b) {
                     if out.len() >= MAX_LIST {
+                        env.cx.truncated.store(true, Relaxed);
                         break;
                     }
                     if env.cx.cancel.hit() || !env.cx.cancel.charge(1) {
@@ -911,21 +932,33 @@ fn arith(cx: &crate::exec::Ctx, a: Val, op: ArOp, b: Val) -> Val {
     if op == ArOp::Add {
         match (a, b) {
             (Val::List(mut x), Val::List(y)) => {
-                if x.len() + y.len() > MAX_LIST || !cx.cancel.charge(Val::List(x.clone()).units() + Val::List(y.clone()).units()) {
+                if x.len() + y.len() > MAX_LIST {
+                    cx.truncated.store(true, Relaxed);
+                    return Val::Null;
+                }
+                if !cx.cancel.charge(Val::List(x.clone()).units() + Val::List(y.clone()).units()) {
                     return Val::Null;
                 }
                 Arc::make_mut(&mut x).extend(y.iter().cloned());
                 return Val::List(x);
             }
             (Val::List(mut x), y) => {
-                if x.len() >= MAX_LIST || !cx.cancel.charge(x.len() + 1 + y.units()) {
+                if x.len() >= MAX_LIST {
+                    cx.truncated.store(true, Relaxed);
+                    return Val::Null;
+                }
+                if !cx.cancel.charge(x.len() + 1 + y.units()) {
                     return Val::Null;
                 }
                 Arc::make_mut(&mut x).push(y);
                 return Val::List(x);
             }
             (x, Val::List(mut y)) => {
-                if y.len() >= MAX_LIST || !cx.cancel.charge(y.len() + 1 + x.units()) {
+                if y.len() >= MAX_LIST {
+                    cx.truncated.store(true, Relaxed);
+                    return Val::Null;
+                }
+                if !cx.cancel.charge(y.len() + 1 + x.units()) {
                     return Val::Null;
                 }
                 Arc::make_mut(&mut y).insert(0, x);

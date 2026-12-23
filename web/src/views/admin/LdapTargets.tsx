@@ -7,6 +7,7 @@ import type { LdapTarget, LdapTargetInput } from "../../api/types";
 import { Modal } from "../../components/Modal";
 import { useApp } from "../../state/AppContext";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { when } from "../../util/format";
 
 const EMPTY: LdapTargetInput = {
   name: "",
@@ -193,7 +194,7 @@ export function LdapTargets() {
                     </span>
                   ) : t.last_ok ? (
                     <span className="small-text">
-                      {t.last_ok.slice(0, 16).replace("T", " ")} · {t.last_objects.toLocaleString()} objects · {t.last_seconds}s
+                      {when(t.last_ok)} · {t.last_objects.toLocaleString()} objects · {t.last_seconds}s
                     </span>
                   ) : (
                     <span className="muted">never</span>

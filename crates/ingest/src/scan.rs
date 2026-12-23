@@ -26,6 +26,8 @@ pub enum InputKind {
     Zip,
     /// RFC 2849 LDIF (`ldapsearch`, `ldifde`).
     Ldif,
+    /// LDIF in UTF-16 with a byte order mark (`ldifde -u`, PowerShell 5.1 `>`).
+    LdifUtf16,
     /// gzip; LDIF inside is checked after decompressing the head.
     Gzip,
     /// Sysinternals AD Explorer snapshot.
@@ -36,7 +38,7 @@ pub enum InputKind {
     Passwords,
 }
 
-/// Detect the input kind of `path` (reads at most 4 KB). `None` for files
+/// Detect the input kind of `path` (reads at most 8 KB). `None` for files
 /// that are not collector output.
 pub fn detect(path: &std::path::Path) -> Option<InputKind> {
     use std::io::Read;
@@ -59,6 +61,17 @@ pub fn detect(path: &std::path::Path) -> Option<InputKind> {
     }
     if crate::ldap::ldif::looks_like(&head) {
         return Some(InputKind::Ldif);
+    }
+    if crate::ldap::ldif::utf16_bom(&head).is_some() {
+        // As many characters as of a UTF-8 file.
+        (&mut f).take(4096).read_to_end(&mut head).ok()?;
+        let text = crate::ldap::ldif::utf16_text(&head);
+        if crate::ldap::ldif::looks_like(&text) {
+            return Some(InputKind::LdifUtf16);
+        }
+        if lower.ends_with(".csv") && crate::logons::looks_like_defender_csv(&text) {
+            return Some(InputKind::Csv);
+        }
     }
     if lower.ends_with(".csv") && crate::logons::looks_like_defender_csv(&head) {
         return Some(InputKind::Csv);

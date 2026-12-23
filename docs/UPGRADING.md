@@ -18,7 +18,9 @@ It leaves out the graphs, which get rebuilt from the uploads after a restore.
   `docker compose up -d --build`.
 - **Released image**: change the tag (`ghcr.io/benthecyberone/copperhound:<version>`)
   and recreate the container.
-- **Helm**: `helm upgrade copperhound deploy/helm/copperhound --set image.tag=<version>`.
+- **Helm**: `helm upgrade copperhound deploy/helm/copperhound --reset-then-reuse-values --set image.tag=<version>`
+  (Helm 3.14 or newer), or `-f values.yaml` with your own values file. Without either, Helm
+  goes back to the chart's defaults and drops your password, ingress and other settings.
 - **Binary**: replace `copperhound` (and `copperhound-agent` on your
   collection hosts) and start it again.
 
@@ -62,6 +64,27 @@ A graph in a format the server can't read is skipped with a warning in the
 log; **Rebuild graph** writes a fresh one.
 
 ## Version notes
+
+### 1.0.2 → 1.0.3
+
+- Rebuild the graph once (**Data → Rebuild graph**) to get the corrected edges.
+- **Agents and `copperhound mcp` on `http://`**: both now refuse to send their token over an unencrypted
+  connection to another computer, so an agent with an `http://` server URL stops uploading. Turn on
+  [HTTPS](DEPLOYMENT.md#https) and change the URL, or add `--allow-http` to its scheduled task
+  (or set `COPPERHOUND_ALLOW_HTTP=1`).
+- **Behind a reverse proxy**: set `COPPERHOUND_TRUSTED_PROXIES` to the proxy's address, or everyone shares
+  one sign-in lockout.
+- **SAML**: set `COPPERHOUND_PUBLIC_URL`, or both the SP entity ID and the ACS URL. Without them SAML
+  sign-in stops working.
+- Sign-ins end after 7 days at the latest, even when used every day. `COPPERHOUND_SESSION_MAX_HOURS`
+  changes that.
+- **OpenID Connect with `allowed_email_domains`**: people are refused when the provider does not say that their
+  address is verified. A single Entra tenant is fine. For another provider that never sends `email_verified`,
+  turn on `accept_missing_email_verified`.
+- Restoring a backup now replaces what is there, instead of adding to it. Uploads and TLS files stay when
+  the backup has none.
+- The first administrator password is in `admin_password` in the data directory, no longer in the log.
+- Going back to 1.0.2 signs everyone out once.
 
 ### 0.5 → 1.0
 

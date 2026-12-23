@@ -1313,6 +1313,10 @@ input[type="number"] {
 .notice span {
   flex: 1;
 }
+.not-evaluated ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
 .notice.warn {
   border-left-color: var(--warn);
 }

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 pub mod client;
+pub mod outbox;
 #[cfg(windows)]
 pub mod win;
 

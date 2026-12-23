@@ -24,7 +24,8 @@ and how several collections are merged into one graph.
 
 All inputs can be given as files, directories or `.zip` archives (zips may
 contain LDIF, `.ldif.gz` and snapshots too), on the CLI or uploaded to the
-server.
+server. JSON, CSV and LDIF files may be UTF-8, or UTF-16 with a byte order mark
+(`ldifde -u`, PowerShell 5.1 `>`).
 
 ### Built-in LDAP collection
 
@@ -94,6 +95,9 @@ Known gaps versus SharpHound:
   [Importing multiple dumps](#importing-multiple-dumps)). AD Explorer is not
   affected.
 - Principals referenced only by SID that are not in the dump keep kind `Unknown`.
+- `AllowedToDelegate` and `SQLAdmin` match the SPN's host by its full name. A
+  name without a domain means a computer of the account's own domain, else the
+  only computer with that name in the input. Other hosts give no edge.
 - `CREATOR OWNER` and `PRINCIPAL SELF` ACEs are ignored.
 - Template flag strings (`enrollmentflag`, `certificatenameflag`) are not
   rendered, only the derived booleans.
@@ -171,12 +175,23 @@ How the results merge:
   to what SharpHound or LDAP knows about the computer. A YubiHSM provider
   turns the computer's Remote Desktop, Remote Management and DCOM users into
   `ADCSESC12` edges (docs/EDGES.md).
-- **Storage**: each result is saved as `uploads/agent-<account>-<time>.json`.
+- **Storage**: each result is saved as `uploads/agent-<account>-<time>.json`
+  (a short code follows account names with special characters).
   Earlier days are compacted into one `agent-<account>-day-<date>.json` per
   day, which ingests to the same graph (tested), and days older than
   `agent.retention_days` (default 30) are deleted. Compaction can shift a
   local-group claim to later in the same day, which matters only if another
   collector read the same computer's local groups in between.
+
+If the server is unreachable or busy, a run tries again after 5, 20 and 60
+seconds. With `--out results\`, a result that still could not be uploaded stays
+there as `agent-<time>.unsent.json`, and a later run with the same folder sends
+it. The folder keeps the last 24 results, sent or not.
+
+The token comes from `--token-file` or the `COPPERHOUND_TOKEN` environment
+variable. The agent refuses a plain `http://` server on another computer,
+because anyone on the way could read the token; `--allow-http` (or
+`COPPERHOUND_ALLOW_HTTP=1`) allows it.
 
 Without a server: `copperhound-agent run --targets hosts.txt --no-upload --out
 results\` writes the JSON for a manual upload. In a target file, add `ca`

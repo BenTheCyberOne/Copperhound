@@ -301,7 +301,7 @@ pub const PREBUILT: &[Prebuilt] = &[
     q!("az-guests", "Azure / Entra ID", "Guest users", "External guest accounts", ["azure", "hygiene"],
        "MATCH (u:AZUser) WHERE u.userType = 'Guest' RETURN u"),
     q!("az-disabled-with-roles", "Azure / Entra ID", "Disabled users holding roles", "Role assignments on disabled accounts", ["azure", "hygiene"],
-       "MATCH (u:AZUser)-[r:AZHasRole]->(role:AZRole) WHERE NOT u.enabled RETURN u, r, role"),
+       "MATCH (u:AZUser)-[r:AZHasRole]->(role:AZRole) WHERE u.isdisabled RETURN u, r, role"),
     q!("az-execute-command", "Azure / Entra ID", "Intune command execution", "Principals that can run commands on Windows devices", ["azure", "lateral-movement"],
        "MATCH (p)-[r:AZExecuteCommand]->(d:AZDevice) RETURN p, r, d"),
 

@@ -51,6 +51,7 @@ fn with_scores(st: &AppState, who: &Principal, f: impl FnOnce(&Loaded, &Scored) 
         Ok(a) => a,
         Err(r) => return r,
     };
+    crate::state::at(st, "identity");
     let l = match crate::view::loaded(st, who) {
         Ok(l) => l,
         Err(e) => return e.into_response(),
@@ -198,4 +199,57 @@ fn one_body(g: &ch_store::Graph, s: &Scored, id: u32) -> Response {
     };
     body["scored"] = json!(s.scores.len());
     Json(body).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Findings read before a mark, scored on the graph after it: not served
+    /// once the marks have been analysed (B29).
+    #[test]
+    fn scores_of_old_findings_are_not_kept_for_new_marks() {
+        let data = std::env::temp_dir().join(format!("ch-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        ch_synth::generate(&ch_synth::SynthConfig { users: 60, computers: 10, groups: 10, seed: 3 }, &data.join("in")).unwrap();
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        let g = ch_ingest::build_graph(&[data.join("in")], &Default::default()).unwrap().graph;
+        st.install(g, data.join("g-1"));
+        let analysed = |findings| {
+            let l = st.graph.read();
+            *st.analysis.write() = crate::state::Analysis::Ready(Arc::new(crate::state::AnalysisResult {
+                generation: l.as_ref().unwrap().generation,
+                snapshot_id: "g-1".into(),
+                computed_ms: 0.0,
+                findings,
+                not_evaluated: vec![],
+            }));
+        };
+        analysed(vec![]);
+        let who = Principal { username: "t".into(), role: crate::auth::Role::Admin, via_token: false, envs: None };
+        let st2 = st.clone();
+        // A mark: flags and epoch change now, its analysis comes after.
+        st.hooks.lock().insert("identity", Box::new(move || {
+            st2.view_epoch.fetch_add(1, Ordering::SeqCst);
+            st2.analysis_run.fetch_add(1, Ordering::SeqCst);
+        }));
+        let scored = std::cell::RefCell::new(Vec::new());
+        let get = || {
+            let r = with_scores(&st, &who, |_, s| {
+                scored.borrow_mut().push(s as *const Scored as usize);
+                StatusCode::OK.into_response()
+            });
+            assert_eq!(r.status(), StatusCode::OK);
+        };
+        get();
+        let kept = st.identity_cache.0.lock().iter().map(|(_, s)| s.clone()).collect::<Vec<_>>(); // keeps the addresses apart
+        analysed(vec![]);
+        get();
+        get();
+        let s = scored.borrow();
+        assert_ne!(s[0], s[1], "scored again with the new findings");
+        assert_eq!(s[1], s[2], "and then cached");
+        drop(kept);
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

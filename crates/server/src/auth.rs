@@ -4,7 +4,8 @@
 //! * The built-in `admin` account is bootstrapped from
 //!   `COPPERHOUND_ADMIN_PASSWORD` (authoritative when set), else from
 //!   `<data>/admin_password`, else a generated password written there.
-//! * Interactive logins get an in-memory session token with a sliding expiry.
+//! * Interactive logins get a session token with a sliding expiry and an
+//!   absolute lifetime (`COPPERHOUND_SESSION_MAX_HOURS`, default 7 days).
 //! * Personal API tokens (`cht_…`) are long-lived, optionally expiring, and
 //!   stored only as SHA-256 hashes.
 //! * Repeated failed logins lock the account for a while.
@@ -25,6 +26,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
+/// Longest a session lasts however much it is used, in hours.
+pub const SESSION_MAX_ENV: &str = "COPPERHOUND_SESSION_MAX_HOURS";
+const SESSION_MAX_HOURS: u64 = 7 * 24;
 const MAX_FAILURES: u32 = 5;
 /// Failed attempts on one account from all addresses together before it is
 /// locked for everyone. Far above [`MAX_FAILURES`], so that one client cannot
@@ -137,6 +141,10 @@ pub struct User {
     pub external_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// The name is an e-mail address the identity provider did not vouch for:
+    /// SCIM does not adopt the account by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unverified_name: bool,
 }
 
 impl User {
@@ -226,16 +234,30 @@ pub enum OidcLinkError {
     Other(String),
 }
 
+struct Session {
+    user: String,
+    /// Moves on with use, never past `started` + the absolute lifetime.
+    expires: SystemTime,
+    started: SystemTime,
+}
+
 pub struct Auth {
     path: PathBuf,
     users: RwLock<Vec<User>>,
-    /// SHA-256 of the session token → (username, expiry). Persisted (hashes
-    /// only) so a standby that takes over keeps everyone signed in.
-    sessions: Mutex<AHashMap<String, (String, SystemTime)>>,
+    /// Held while `users.json` / `sessions.json` is written, snapshot included,
+    /// so that the file always ends up with the latest state. Taken before
+    /// `users` and `sessions`, never while holding them.
+    users_file: Mutex<()>,
+    sessions_file: Mutex<()>,
+    /// By SHA-256 of the session token. Persisted (hashes only) so a standby
+    /// that takes over keeps everyone signed in.
+    sessions: Mutex<AHashMap<String, Session>>,
+    session_max: Duration,
     /// Expiry extensions not yet written (see [`Auth::flush_sessions`]).
     sessions_dirty: std::sync::atomic::AtomicBool,
     failures: Mutex<AHashMap<String, (u32, Instant)>>,
-    /// Hash verified when the username is unknown, so timing does not reveal it.
+    /// Hash verified when the username is unknown or has no password, so
+    /// timing does not reveal it.
     dummy_hash: String,
 }
 
@@ -251,6 +273,15 @@ fn random_password() -> String {
     let mut buf = [0u8; 24];
     getrandom::getrandom(&mut buf).expect("OS random source");
     buf.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
+}
+
+/// The absolute session lifetime, from the value of [`SESSION_MAX_ENV`].
+fn session_max(v: Option<&str>) -> Result<Duration> {
+    let hours = match v.map(str::trim).filter(|v| !v.is_empty()) {
+        None => SESSION_MAX_HOURS,
+        Some(v) => v.parse().ok().filter(|h| (1..=8760).contains(h)).ok_or_else(|| anyhow!("{SESSION_MAX_ENV}: '{v}' is not a number of hours from 1 to 8760"))?,
+    };
+    Ok(Duration::from_secs(hours * 3600))
 }
 
 fn now_rfc3339() -> String {
@@ -281,6 +312,12 @@ pub fn login_slot() -> Result<tokio::sync::SemaphorePermit<'static>, crate::api:
         .map_err(|_| crate::api::ApiError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, "too many sign-ins at once; try again in a moment"))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Passwords hashed on this thread to check them.
+    static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn verify_password(hash: &str, password: &str) -> bool {
     // Bounded, so a burst of sign-in attempts cannot take memory without limit.
     static BUSY: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
@@ -299,6 +336,8 @@ fn verify_password(hash: &str, password: &str) -> bool {
         *n += 1;
         Slot
     };
+    #[cfg(test)]
+    HASHED.with(|n| n.set(n.get() + usize::from(!hash.is_empty())));
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
 }
 
@@ -340,7 +379,8 @@ impl Auth {
             Ok(b) => serde_json::from_slice(&b).with_context(|| format!("parsing {}", path.display()))?,
             Err(_) => Vec::new(),
         };
-        let auth = Auth::from_users(path, users);
+        let mut auth = Auth::from_users(path, users);
+        auth.session_max = session_max(std::env::var(SESSION_MAX_ENV).ok().as_deref())?;
         auth.load_sessions();
         let env = std::env::var("COPPERHOUND_ADMIN_PASSWORD").ok().filter(|p| !p.is_empty());
         // A deleted `admin` stays deleted while there is another admin, unless
@@ -360,12 +400,7 @@ impl Auth {
                 Ok(p) if !p.is_empty() => p,
                 _ => {
                     let p = random_password();
-                    std::fs::write(&file, &p).with_context(|| format!("writing {}", file.display()))?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
-                    }
+                    crate::state::write_private(&file, p.as_bytes())?;
                     generated = Some(p.clone());
                     p
                 }
@@ -379,7 +414,10 @@ impl Auth {
         Auth {
             path,
             users: RwLock::new(users),
+            users_file: Mutex::new(()),
+            sessions_file: Mutex::new(()),
             sessions: Mutex::new(AHashMap::new()),
+            session_max: Duration::from_secs(SESSION_MAX_HOURS * 3600),
             sessions_dirty: std::sync::atomic::AtomicBool::new(false),
             failures: Mutex::new(AHashMap::new()),
             dummy_hash: hash_password("copperhound-timing-equaliser").unwrap_or_default(),
@@ -421,6 +459,7 @@ impl Auth {
                         scim_id: None,
                         external_id: None,
                         display_name: None,
+                        unverified_name: false,
                     },
                 ),
             }
@@ -432,15 +471,9 @@ impl Auth {
         if self.path.as_os_str().is_empty() {
             return Ok(());
         }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&*self.users.read())?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
+        let _one = self.users_file.lock();
+        let bytes = serde_json::to_vec_pretty(&*self.users.read())?;
+        crate::state::write_private(&self.path, &bytes)
     }
 
     // ---------------------------------------------------------- sessions
@@ -491,8 +524,9 @@ impl Auth {
         };
         let user = self.users.read().iter().find(|u| u.username.eq_ignore_ascii_case(username)).cloned();
         let ok = match &user {
-            Some(u) => u.source == UserSource::Local && verify_password(&u.password_hash, password) && !u.disabled,
-            None => {
+            Some(u) if u.source == UserSource::Local => verify_password(&u.password_hash, password) && !u.disabled,
+            // No account, or one without a password: as slow as a wrong password.
+            _ => {
                 let _ = verify_password(&self.dummy_hash, password);
                 false
             }
@@ -647,20 +681,20 @@ impl Auth {
     /// Open a session for an existing, enabled account (records the login).
     /// Used after password verification and after single sign-on.
     pub fn start_session(&self, username: &str) -> Option<(String, Principal)> {
+        let now = SystemTime::now();
+        let token = random_hex(32);
         let principal = {
             let mut us = self.users.write();
             let u = us.iter_mut().find(|u| u.username == username && !u.disabled)?;
             u.last_login = Some(now_rfc3339());
+            // Added before the account can change, so that disabling, renaming
+            // or deleting it finds this session too.
+            let mut s = self.sessions.lock();
+            s.retain(|_, x| x.expires > now);
+            s.insert(sha256_hex(&token), Session { user: u.username.clone(), expires: now + SESSION_TTL.min(self.session_max), started: now });
             u.principal(false)
         };
         let _ = self.persist();
-        let now = SystemTime::now();
-        let token = random_hex(32);
-        {
-            let mut s = self.sessions.lock();
-            s.retain(|_, (_, exp)| *exp > now);
-            s.insert(sha256_hex(&token), (principal.username.clone(), now + SESSION_TTL));
-        }
         self.persist_sessions();
         Some((token, principal))
     }
@@ -671,6 +705,13 @@ impl Auth {
     /// Accounts are matched by (issuer, subject), never by username alone, so
     /// an IdP user called `admin` cannot take over the local `admin`.
     pub fn upsert_oidc_user(&self, issuer: &str, subject: &str, username: &str, role: Role) -> Result<User, OidcLinkError> {
+        self.upsert_sso_user(issuer, subject, username, role, true)
+    }
+
+    /// [`Self::upsert_oidc_user`]; `name_verified` is false when `username` is
+    /// an e-mail address the identity provider does not vouch for. Such a name
+    /// cannot claim an account provisioned for it.
+    pub fn upsert_sso_user(&self, issuer: &str, subject: &str, username: &str, role: Role, name_verified: bool) -> Result<User, OidcLinkError> {
         let out = {
             let mut us = self.users.write();
             let linked = us.iter().position(|u| {
@@ -683,6 +724,9 @@ impl Auth {
                         return Err(OidcLinkError::Disabled(u.username.clone()));
                     }
                     u.role = role;
+                    if name_verified && u.username.eq_ignore_ascii_case(username) {
+                        u.unverified_name = false;
+                    }
                     u.clone()
                 }
                 None => {
@@ -694,6 +738,12 @@ impl Auth {
                     if let Some(u) = us.iter_mut().find(|u| u.username.eq_ignore_ascii_case(username) && u.scim_id.is_some() && u.oidc_subject.is_none() && u.source == UserSource::Oidc) {
                         if u.disabled {
                             return Err(OidcLinkError::Disabled(u.username.clone()));
+                        }
+                        if !name_verified {
+                            return Err(OidcLinkError::Conflict(format!(
+                                "username {} is provisioned for an e-mail address the identity provider does not report as verified (email_verified)",
+                                u.username
+                            )));
                         }
                         u.oidc_issuer = Some(issuer.to_string());
                         u.oidc_subject = Some(subject.to_string());
@@ -723,6 +773,7 @@ impl Auth {
                         scim_id: None,
                         external_id: None,
                         display_name: None,
+                        unverified_name: !name_verified,
                     };
                     us.push(u.clone());
                     u
@@ -752,10 +803,10 @@ impl Auth {
             let mut s = self.sessions.lock();
             let now = SystemTime::now();
             match s.get_mut(&key) {
-                Some((u, exp)) if *exp > now => {
-                    *exp = now + SESSION_TTL;
+                Some(x) if x.expires > now => {
+                    x.expires = (now + SESSION_TTL).min(x.started + self.session_max);
                     self.sessions_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                    u.clone()
+                    x.user.clone()
                 }
                 Some(_) => {
                     s.remove(&key);
@@ -824,7 +875,7 @@ impl Auth {
     }
 
     pub fn drop_sessions_of(&self, username: &str) {
-        self.sessions.lock().retain(|_, (u, _)| u != username);
+        self.sessions.lock().retain(|_, x| x.user != username);
         self.persist_sessions();
     }
 
@@ -834,36 +885,39 @@ impl Auth {
 
     fn load_sessions(&self) {
         let Some(p) = self.sessions_path() else { return };
-        let stored: std::collections::BTreeMap<String, (String, u64)> = crate::state::load_json(&p);
+        // `[user, expires, started]` (unix seconds); up to 1.0.2 without `started`.
+        let stored: std::collections::BTreeMap<String, Vec<serde_json::Value>> = crate::state::load_json(&p);
         let now = SystemTime::now();
+        let time = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_u64()).and_then(|t| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(t)));
         let mut s = self.sessions.lock();
-        for (hash, (user, exp)) in stored {
-            let exp = SystemTime::UNIX_EPOCH + Duration::from_secs(exp);
-            if exp > now {
-                s.insert(hash, (user, exp));
+        for (hash, v) in stored {
+            let (Some(user), Some(expires)) = (v.first().and_then(|u| u.as_str()), time(v.get(1))) else { continue };
+            // Unknown start: the last use is the best guess.
+            let started = time(v.get(2)).or_else(|| expires.checked_sub(SESSION_TTL)).unwrap_or(now).min(now);
+            let expires = expires.min(started + self.session_max);
+            if expires > now {
+                s.insert(hash, Session { user: user.to_string(), expires, started });
             }
         }
     }
 
-    /// Write the session table (token hashes, users, expiry).
+    /// Write the session table (token hashes, users, expiry, start).
     pub fn persist_sessions(&self) {
         let Some(p) = self.sessions_path() else { return };
+        let _one = self.sessions_file.lock();
         self.sessions_dirty.store(false, std::sync::atomic::Ordering::Relaxed);
         let now = SystemTime::now();
-        let out: std::collections::BTreeMap<String, (String, u64)> = self
+        let secs = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let out: std::collections::BTreeMap<String, (String, u64, u64)> = self
             .sessions
             .lock()
             .iter()
-            .filter(|(_, (_, exp))| *exp > now)
-            .map(|(h, (u, exp))| (h.clone(), (u.clone(), exp.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))))
+            .filter(|(_, x)| x.expires > now)
+            .map(|(h, x)| (h.clone(), (x.user.clone(), secs(x.expires), secs(x.started))))
             .collect();
-        if let Err(e) = crate::state::store_json(&p, &out) {
+        let res = serde_json::to_vec(&out).map_err(anyhow::Error::from).and_then(|b| crate::state::write_private(&p, &b));
+        if let Err(e) = res {
             tracing::warn!("saving sessions: {e:#}");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
         }
     }
 
@@ -930,6 +984,7 @@ impl Auth {
             scim_id: None,
             external_id: None,
             display_name: None,
+            unverified_name: false,
         };
         {
             let mut us = self.users.write();
@@ -1013,7 +1068,7 @@ impl Auth {
         let out = {
             let mut us = self.users.write();
             if let Some(u) = us.iter_mut().find(|u| u.username.eq_ignore_ascii_case(username)) {
-                if u.scim_id.is_some() || u.source != UserSource::Oidc {
+                if u.scim_id.is_some() || u.source != UserSource::Oidc || u.unverified_name {
                     return Err(None);
                 }
                 u.scim_id = Some(random_hex(16));
@@ -1038,6 +1093,7 @@ impl Auth {
                     scim_id: Some(random_hex(16)),
                     external_id: external_id.map(str::to_string),
                     display_name: display_name.map(str::to_string),
+                    unverified_name: false,
                 };
                 us.push(u.clone());
                 u
@@ -1051,23 +1107,24 @@ impl Auth {
     }
 
     /// Change a SCIM account: `f` edits a copy, which replaces the account if
-    /// it keeps an enabled admin and its new name is free.
-    pub fn scim_update(&self, id: &str, f: impl FnOnce(&mut User)) -> Result<User, String> {
+    /// `f` accepts it, it keeps an enabled admin and its new name is free;
+    /// otherwise nothing changes.
+    pub fn scim_update<E: From<String>>(&self, id: &str, f: impl FnOnce(&mut User) -> Result<(), E>) -> Result<User, E> {
         let (out, old_name) = {
             let mut us = self.users.write();
             let i = us.iter().position(|u| u.scim_id.as_deref() == Some(id)).ok_or_else(|| "no such user".to_string())?;
             let old = us[i].clone();
             let mut u = old.clone();
-            f(&mut u);
+            f(&mut u)?;
             if !valid_username(&u.username) {
-                return Err(format!("unusable userName {:?}", u.username));
+                return Err(format!("unusable userName {:?}", u.username).into());
             }
             if !u.username.eq_ignore_ascii_case(&old.username) && us.iter().any(|x| x.username.eq_ignore_ascii_case(&u.username)) {
-                return Err(format!("userName {} is taken", u.username));
+                return Err(format!("userName {} is taken", u.username).into());
             }
             let still_admin = u.role == Role::Admin && !u.disabled;
             if old.role == Role::Admin && !old.disabled && !still_admin && Self::enabled_admins_except(&us, &old.username) == 0 {
-                return Err("at least one enabled admin must remain".into());
+                return Err("at least one enabled admin must remain".to_string().into());
             }
             if !matches!(u.role, Role::Viewer | Role::Analyst) {
                 u.environments.clear();
@@ -1183,6 +1240,108 @@ mod tests {
         assert!(a.check(&t).is_some());
         a.logout(&t);
         assert!(a.check(&t).is_none());
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ch-auth-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Whatever changes at the same time, the files end up with what is in
+    /// memory: no change is lost and nothing removed comes back.
+    #[test]
+    fn concurrent_changes_all_reach_the_disk() {
+        let d = temp_dir("persist");
+        let a = Auth::from_users(d.join("users.json"), Vec::new());
+        a.upsert_admin("s3cret-password").unwrap();
+        for i in 0..8 {
+            a.upsert_oidc_user("https://idp", &format!("s{i}"), &format!("u{i}"), Role::Viewer).unwrap();
+        }
+        for round in 0..15 {
+            let start = std::sync::Barrier::new(8);
+            let ready: Vec<_> = (0..8)
+                .map(|i| {
+                    let u = format!("u{i}");
+                    let (rec, _) = a.create_token(&u, "t", None).unwrap();
+                    let (gone, _) = a.start_session(&u).unwrap();
+                    (i, u, rec, gone)
+                })
+                .collect();
+            std::thread::scope(|sc| {
+                for (i, u, rec, gone) in ready {
+                    let (a, start) = (&a, &start);
+                    sc.spawn(move || {
+                        start.wait();
+                        match (i + round) % 4 {
+                            0 => assert!(a.delete_token(&u, &rec.id).unwrap()),
+                            1 => drop(a.update(&u, None, None, Some(true)).unwrap()),
+                            2 => a.logout(&gone),
+                            _ => drop(a.start_session(&u).unwrap()),
+                        }
+                    });
+                }
+            });
+            let users: Vec<User> = serde_json::from_slice(&std::fs::read(d.join("users.json")).unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(&users).unwrap(), serde_json::to_value(a.list()).unwrap(), "round {round}");
+            let b = Auth::from_users(d.join("users.json"), users);
+            b.load_sessions();
+            let hashes = |x: &Auth| x.sessions.lock().keys().cloned().collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(hashes(&b), hashes(&a), "round {round}");
+            for i in 0..8 {
+                a.update(&format!("u{i}"), None, None, Some(false)).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sessions_end_after_their_absolute_lifetime() {
+        let hours = |h: u64| Duration::from_secs(h * 3600);
+        assert_eq!(session_max(None).unwrap(), hours(168));
+        assert_eq!(session_max(Some(" 24 ")).unwrap(), hours(24));
+        for bad in ["0", "-1", "week", "9000"] {
+            assert!(session_max(Some(bad)).is_err(), "{bad}");
+        }
+        let d = temp_dir("lifetime");
+        let mut a = Auth::from_users(d.join("users.json"), Vec::new());
+        a.upsert_admin("s3cret-password").unwrap();
+        let (t, _) = a.login("admin", "s3cret-password").unwrap();
+        // In use all the time, for almost the whole lifetime: it slides, but not past the end.
+        let started = SystemTime::now() - hours(167);
+        a.sessions.lock().values_mut().for_each(|x| x.started = started);
+        assert!(a.check(&t).is_some());
+        assert_eq!(a.sessions.lock().values().next().unwrap().expires, started + hours(168));
+        // The start survives a restart, and a shorter setting applies to open sessions.
+        a.persist_sessions();
+        a.sessions.lock().clear();
+        a.load_sessions();
+        assert!(a.check(&t).is_some());
+        a.session_max = hours(100);
+        a.sessions.lock().clear();
+        a.load_sessions();
+        assert!(a.check(&t).is_none(), "older than the lifetime");
+        // A table written by 1.0.2 has no start time.
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        let old = serde_json::json!({ sha256_hex("old"): ["admin", now + 11 * 3600], sha256_hex("gone"): ["admin", now - 5] });
+        std::fs::write(d.join("sessions.json"), old.to_string()).unwrap();
+        a.load_sessions();
+        assert!(a.check("old").is_some() && a.check("gone").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// One password hash per attempt, whether the account has a password,
+    /// signs in elsewhere or does not exist.
+    #[test]
+    fn sign_in_takes_as_long_for_every_name() {
+        let a = Auth::with_password("s3cret-password".into());
+        a.upsert_oidc_user("https://idp", "1", "sso-user", Role::Viewer).unwrap();
+        for name in ["admin", "sso-user", "nobody"] {
+            HASHED.with(|n| n.set(0));
+            assert_eq!(a.login(name, "wrong").unwrap_err(), LoginError::Invalid);
+            assert_eq!(HASHED.with(|n| n.get()), 1, "{name}");
+        }
     }
 
     /// Wrong guesses from one address lock that address out, not the owner

@@ -64,22 +64,22 @@ export function Planner() {
   const run = async () => {
     setRunning(true);
     setError(null);
-    setPlanZone(zone);
     setPlanGen(generation);
     try {
-      setPlan(
-        await track(
-          api.remediationPlan({
-            ...(scope === "weighted" ? { weighted: true, weights } : { zone }),
-            steps,
-            fixed_kinds: [...fixed],
-            protect_target_membership: protect,
-            respect_fix_cost: respectCost,
-            live_first: respectCost && liveFirst,
-            ...(settings.queryTimeoutMs > 0 ? { timeout_ms: settings.queryTimeoutMs } : {}),
-          }),
-        ),
+      const made = await track(
+        api.remediationPlan({
+          ...(scope === "weighted" ? { weighted: true, weights } : { zone }),
+          steps,
+          fixed_kinds: [...fixed],
+          protect_target_membership: protect,
+          respect_fix_cost: respectCost,
+          live_first: respectCost && liveFirst,
+          ...(settings.queryTimeoutMs > 0 ? { timeout_ms: settings.queryTimeoutMs } : {}),
+        }),
       );
+      // Only now: until the answer the plan before it is still shown.
+      setPlan(made);
+      setPlanZone(zone);
     } catch (e) {
       setPlan(null);
       setError(errorMessage(e));
@@ -104,7 +104,7 @@ export function Planner() {
       .join(" · ");
   const exportCsv = (p: PlanResponse) =>
     downloadCsv(
-      p.weighted ? "remediation-plan-weighted.csv" : `remediation-plan-${zone}.csv`,
+      p.weighted ? "remediation-plan-weighted.csv" : `remediation-plan-${planZone}.csv`,
       [
         "step",
         "choke_object",

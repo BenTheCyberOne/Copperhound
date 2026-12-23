@@ -28,6 +28,27 @@ fi
 dump=$1
 shift
 
+# UTF-16 with a byte order mark (ldifde -u, PowerShell 5.1 `>`): work on a
+# UTF-8 copy.
+case $(head -c 2 "$dump" | od -An -tx1 | tr -d ' \n') in
+    fffe) utf16=UTF-16LE ;;
+    feff) utf16=UTF-16BE ;;
+    *) utf16= ;;
+esac
+if [ -n "$utf16" ]; then
+    if ! command -v iconv > /dev/null; then
+        echo "ldap-member-ranges: $dump is UTF-16 and iconv is not installed; install it or convert the file to UTF-8" >&2
+        exit 1
+    fi
+    utf8=$(mktemp)
+    trap 'rm -f "$utf8"' EXIT
+    if ! tail -c +3 "$dump" | iconv -f "$utf16" -t UTF-8 > "$utf8"; then
+        echo "ldap-member-ranges: cannot convert $dump from UTF-16" >&2
+        exit 1
+    fi
+    dump=$utf8
+fi
+
 # Unfold LDIF continuation lines, then print "<dn>\t<last index of range 0>"
 # for entries carrying `member;range=0-N` (N numeric: the read was truncated).
 first_ranges() {

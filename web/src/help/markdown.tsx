@@ -43,14 +43,20 @@ export interface RenderOptions {
 
 // ------------------------------------------------------------------ inline
 
-const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|<(https?:\/\/[^>\s]+)>|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|(?<![\w])_([^_\s][^_]*)_(?![\w])/g;
+const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|<(https?:\/\/[^>\s]+)>|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_(?![\w])/g;
 
 function inline(text: string, o: RenderOptions, key: string): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let n = 0;
-  for (const m of text.matchAll(INLINE)) {
-    const at = m.index ?? 0;
+  const re = new RegExp(INLINE);
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const at = m.index;
+    // Not inside a word (snake_case). Checked here: Safari before 16.4 has no lookbehind.
+    if (m[11] !== undefined && at > 0 && /\w/.test(text[at - 1]!)) {
+      re.lastIndex = at + 1;
+      continue;
+    }
     if (at > last) out.push(text.slice(last, at));
     const k = `${key}.${n++}`;
     if (m[1] !== undefined) {
@@ -100,13 +106,16 @@ function link(href: string, children: ReactNode[], o: RenderOptions, key: string
 // ------------------------------------------------------------------ blocks
 
 const isTableSep = (l: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
-const cells = (l: string) =>
-  l
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split(/(?<!\\)\|/)
-    .map((c) => c.trim().replace(/\\\|/g, "|"));
+/** The cells of a table row; `\|` is a pipe inside a cell. */
+function cells(l: string): string[] {
+  const out: string[] = [];
+  for (const part of l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|")) {
+    const last = out[out.length - 1];
+    if (last?.endsWith("\\")) out[out.length - 1] = `${last}|${part}`;
+    else out.push(part);
+  }
+  return out.map((c) => c.trim().replace(/\\\|/g, "|"));
+}
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 
 /** Render a Markdown document to React elements. */

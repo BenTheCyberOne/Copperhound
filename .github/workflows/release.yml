@@ -1,12 +1,14 @@
-# Release: on a v* tag, build binaries and the container image, generate
+# Release: on a version tag, build binaries and the container image, generate
 # CycloneDX SBOMs, sign everything with Sigstore (keyless, GitHub OIDC) and
 # publish build-provenance attestations. Verification: SECURITY.md.
+# The image is pushed without a tag; it gets its tags (and `latest` moves) in
+# the last job, when everything else is done.
 
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
 
 permissions:
   contents: read
@@ -16,8 +18,25 @@ env:
   RUST_TOOLCHAIN: "1.99"
 
 jobs:
+  check:
+    name: Version check
+    runs-on: ubuntu-24.04
+    outputs:
+      tags: ${{ steps.check.outputs.tags }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          # Every tag, to find the highest version.
+          fetch-depth: 0
+      - id: check
+        run: |
+          bash scripts/release-check.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/check"
+          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/check"
+
   binaries:
     name: Binaries (${{ matrix.target }})
+    needs: check
     strategy:
       fail-fast: true
       matrix:
@@ -55,6 +74,13 @@ jobs:
           for b in ${{ matrix.bins }}; do
             cp "target/${{ matrix.target }}/release/$b${{ matrix.ext }}" "dist/$b-${GITHUB_REF_NAME}-${{ matrix.target }}${{ matrix.ext }}"
           done
+      - name: Start them
+        shell: bash
+        run: |
+          for b in ${{ matrix.bins }}; do
+            "dist/$b-${GITHUB_REF_NAME}-${{ matrix.target }}${{ matrix.ext }}" --version
+          done
+          bash scripts/smoke.sh "dist/copperhound-${GITHUB_REF_NAME}-${{ matrix.target }}${{ matrix.ext }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bin-${{ matrix.target }}
@@ -63,6 +89,7 @@ jobs:
 
   sbom:
     name: Source SBOMs
+    needs: check
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -87,6 +114,7 @@ jobs:
 
   image:
     name: Container image
+    needs: [check, binaries, sbom]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -119,9 +147,8 @@ jobs:
         uses: docker/metadata-action@c1e51972afc2121e065aed6d45c65596fe445f3f # v5.8.0
         with:
           images: ${{ steps.name.outputs.image }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+          # For the labels only; the last job tags the image.
+          tags: type=semver,pattern={{version}}
       - id: build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         env:
@@ -131,8 +158,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ github.ref_name }}
@@ -140,13 +166,20 @@ jobs:
           # BuildKit SBOM and SLSA provenance stored with the image.
           sbom: true
           provenance: mode=max
+      - name: Start it
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker run -d --name smoke -p 127.0.0.1:18080:8080 "$IMAGE"
+          bash scripts/smoke.sh http://127.0.0.1:18080 || { docker logs smoke; exit 1; }
+          docker rm -f smoke
       - name: Image SBOM (CycloneDX)
         env:
           IMAGE: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
         run: |
           # The package may still be private: reuse the registry login.
           docker run --rm -v "$HOME/.docker/config.json:/config/config.json:ro" -e DOCKER_CONFIG=/config \
-            anchore/syft:v1.57.0 "registry:$IMAGE" -o cyclonedx-json > image.cdx.json
+            anchore/syft:v1.57.0@sha256:3c70e6d5979364cefdc22b51617a78fd264574d3bd6b4f84a351204147025e2a "registry:$IMAGE" -o cyclonedx-json > image.cdx.json
       - name: Sign and attach the SBOM
         env:
           IMAGE: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
@@ -211,3 +244,29 @@ jobs:
 
             Every file has a Sigstore bundle (`.sigstore.json`) and a GitHub build-provenance attestation;
             SBOMs are CycloneDX JSON. How to verify: SECURITY.md → Verifying releases.
+
+  tag-image:
+    name: Tag the image
+    needs: [check, image, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1 # v3.5.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          TAGS: ${{ needs.check.outputs.tags }}
+        run: |
+          args=()
+          for t in $TAGS; do args+=(-t "$IMAGE:$t"); done
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          # The signatures belong to the digest: the tags must point to that very image.
+          for t in $TAGS; do
+            [ "$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$IMAGE:$t" | jq -r .digest)" = "$DIGEST" ]
+          done

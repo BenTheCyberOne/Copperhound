@@ -18,6 +18,10 @@
 //! 3. The browser is sent to `/#/sso?code=…`, redeemed at
 //!    `POST /api/v1/auth/oidc/exchange` exactly like an OIDC sign-in.
 //!
+//! The service provider's identity (entity ID and ACS URL) comes from the
+//! configuration only ([`Saml::identity`]), never from request headers: a
+//! response meant for another server must not pass here.
+//!
 //! IdP-initiated sign-in (unsolicited responses) is refused. The password
 //! sign-in policy of `/settings/sso` also applies while SAML is enabled.
 //! Configuration: `<data>/saml.json`, admin API `/settings/saml`.
@@ -51,7 +55,9 @@ pub const LOGIN_PATH: &str = "/api/v1/auth/saml/login";
 const COOKIE: &str = "ch_saml";
 const LOGIN_TTL: Duration = Duration::from_secs(10 * 60);
 const SKEW_SECS: i64 = 120;
-const MAX_PENDING: usize = 10_000;
+/// Why SAML sign-in is refused without a configured identity.
+pub const NO_IDENTITY: &str =
+    "SAML sign-in needs a fixed address for this server: set COPPERHOUND_PUBLIC_URL, or both sp_entity_id and acs_url";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -126,6 +132,8 @@ impl SamlConfig {
             role_mapping: self.role_mapping.clone(),
             default_role: self.default_role.clone(),
             allowed_email_domains: self.allowed_email_domains.clone(),
+            // SAML has no such claim; the signed assertion vouches for its attributes.
+            accept_missing_email_verified: true,
             ..SsoConfig::default()
         }
     }
@@ -158,12 +166,16 @@ struct Pending {
     return_to: String,
     acs_url: String,
     sp_entity_id: String,
+    /// Who started it ([`crate::proxy::client_group`]).
+    client: String,
     created: Instant,
 }
 
 pub struct Saml {
     path: PathBuf,
     file: RwLock<SamlConfig>,
+    /// Held while `file` and `saml.json` are replaced, so they stay the same.
+    saving: Mutex<()>,
     pending: Mutex<AHashMap<String, Pending>>,
     /// Consumed assertion IDs → expiry (unix seconds).
     seen: Mutex<AHashMap<String, i64>>,
@@ -184,7 +196,7 @@ impl Saml {
     }
 
     pub fn with(path: PathBuf, file: SamlConfig) -> Saml {
-        Saml { path, file: RwLock::new(file), pending: Mutex::new(AHashMap::new()), seen: Mutex::new(AHashMap::new()) }
+        Saml { path, file: RwLock::new(file), saving: Mutex::new(()), pending: Mutex::new(AHashMap::new()), seen: Mutex::new(AHashMap::new()) }
     }
 
     pub fn effective(&self) -> SamlConfig {
@@ -194,25 +206,16 @@ impl Saml {
     }
 
     fn save(&self, c: SamlConfig) -> Result<()> {
+        let _one = self.saving.lock();
         if !self.path.as_os_str().is_empty() {
-            let tmp = self.path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&c)?)?;
-            std::fs::rename(&tmp, &self.path)?;
+            crate::state::write_private(&self.path, &serde_json::to_vec_pretty(&c)?)?;
         }
         *self.file.write() = c;
         Ok(())
     }
 
     fn put_pending(&self, relay: String, p: Pending) {
-        let mut m = self.pending.lock();
-        let now = Instant::now();
-        m.retain(|_, x| now.duration_since(x.created) < LOGIN_TTL);
-        if m.len() >= MAX_PENDING {
-            if let Some(k) = m.iter().min_by_key(|(_, x)| x.created).map(|(k, _)| k.clone()) {
-                m.remove(&k);
-            }
-        }
-        m.insert(relay, p);
+        sso::insert_bounded(&mut self.pending.lock(), sso::MAX_PENDING, relay, p, |x| x.created, |x| &x.client, LOGIN_TTL);
     }
 
     fn take_pending(&self, relay: &str) -> Option<Pending> {
@@ -234,7 +237,14 @@ impl Saml {
         true
     }
 
-    /// `(sp_entity_id, acs_url)` for this request.
+    /// The configured `(sp_entity_id, acs_url)`; `None` when neither the
+    /// settings nor `COPPERHOUND_PUBLIC_URL` give both.
+    pub fn identity(&self, c: &SamlConfig, public_url: Option<&str>) -> Option<(String, String)> {
+        let complete = !c.sp_entity_id.is_empty() && !c.acs_url.is_empty();
+        (complete || public_url.is_some()).then(|| self.endpoints(c, public_url.unwrap_or_default()))
+    }
+
+    /// `(sp_entity_id, acs_url)` for a server at `origin`.
     pub fn endpoints(&self, c: &SamlConfig, origin: &str) -> (String, String) {
         let sp = if c.sp_entity_id.is_empty() { format!("{origin}{METADATA_PATH}") } else { c.sp_entity_id.clone() };
         let acs = if c.acs_url.is_empty() { format!("{origin}{ACS_PATH}") } else { c.acs_url.clone() };
@@ -388,19 +398,16 @@ struct LoginQ {
     return_to: Option<String>,
 }
 
-async fn login(State(st): St, headers: HeaderMap, Query(q): Query<LoginQ>) -> Response {
+async fn login(State(st): St, Query(q): Query<LoginQ>, req: Request) -> Response {
+    let client = crate::proxy::client_group(client_ip(&req).as_deref());
     let c = st.sso.saml.effective();
     if !c.is_usable() {
         return error_redirect("", "disabled");
     }
-    let origin = match st.sso.origin(&headers) {
-        Ok(o) => o,
-        Err(e) => {
-            tracing::warn!("SAML: cannot derive the public URL: {e:#}");
-            return error_redirect("", "config");
-        }
+    let Some((sp, acs)) = st.sso.saml.identity(&c, st.sso.public_url()) else {
+        tracing::warn!("{NO_IDENTITY}");
+        return error_redirect("", "config");
     };
-    let (sp, acs) = st.sso.saml.endpoints(&c, &origin);
     let base = base_path(&acs);
     let md = match samlxml::parse_idp_metadata(&c.idp_metadata) {
         Ok(m) => m,
@@ -420,7 +427,7 @@ async fn login(State(st): St, headers: HeaderMap, Query(q): Query<LoginQ>) -> Re
     let return_to = q.return_to.filter(|r| sso::valid_return_to(r)).unwrap_or_else(|| "/".into());
     st.sso.saml.put_pending(
         relay,
-        Pending { request_id, binding: binding.clone(), return_to, acs_url: acs, sp_entity_id: sp, created: Instant::now() },
+        Pending { request_id, binding: binding.clone(), return_to, acs_url: acs, sp_entity_id: sp, client, created: Instant::now() },
     );
     redirect(url.as_str(), cookie(&base, &binding, LOGIN_TTL.as_secs()))
 }
@@ -428,6 +435,7 @@ async fn login(State(st): St, headers: HeaderMap, Query(q): Query<LoginQ>) -> Re
 async fn acs(State(st): St, req: Request) -> Response {
     let ip = client_ip(&req);
     let cookie_v = sso::cookie_value(req.headers(), COOKIE);
+    let https = st.sso.over_https(req.headers());
     let body = match axum::body::to_bytes(req.into_body(), 4 * samlxml::MAX_XML_BYTES / 3 + 4096).await {
         Ok(b) => b,
         Err(_) => return error_redirect("", "token"),
@@ -449,6 +457,7 @@ async fn acs(State(st): St, req: Request) -> Response {
         return error_redirect("", "state");
     };
     let base = base_path(&p.acs_url);
+    let secure = https || p.acs_url.starts_with("https://");
     let res = match form.get("SAMLResponse") {
         Some(r) => {
             // Checking a message is CPU work, a few at a time, off the async workers.
@@ -469,7 +478,7 @@ async fn acs(State(st): St, req: Request) -> Response {
             tracing::info!("SAML sign-on: {} signed in as {}", d.username, d.role.as_str());
             st.audit.record(entry("sso-login", d.username, d.role.as_str(), d.detail));
             // Clear the SAML login cookie; bind the exchange code to this browser.
-            redirect_cookies(&format!("{base}/#/sso?code={}", d.code), &[cookie(&base, "", 0), sso::exchange_cookie(&base, &d.binding)])
+            redirect_cookies(&format!("{base}/#/sso?code={}", d.code), &[cookie(&base, "", 0), sso::exchange_cookie(&base, &d.binding, secure)])
         }
         Err(f) => {
             tracing::warn!("SAML sign-on failed ({}): {}", f.code, f.reason);
@@ -479,10 +488,12 @@ async fn acs(State(st): St, req: Request) -> Response {
     }
 }
 
-async fn metadata(State(st): St, headers: HeaderMap) -> Response {
+async fn metadata(State(st): St) -> Response {
+    use axum::response::IntoResponse;
     let c = st.sso.saml.effective();
-    let origin = st.sso.origin(&headers).unwrap_or_default();
-    let (sp, acs) = st.sso.saml.endpoints(&c, &origin);
+    let Some((sp, acs)) = st.sso.saml.identity(&c, st.sso.public_url()) else {
+        return ApiError::new(StatusCode::CONFLICT, NO_IDENTITY).into_response();
+    };
     Response::builder()
         .header(header::CONTENT_TYPE, "application/samlmetadata+xml")
         .body(Body::from(samlxml::sp_metadata(&sp, &acs)))
@@ -493,6 +504,7 @@ fn settings_json(st: &crate::state::AppState, headers: &HeaderMap) -> Value {
     let c = st.sso.saml.effective();
     let origin = st.sso.origin(headers).unwrap_or_default();
     let (sp, acs) = st.sso.saml.endpoints(&c, &origin);
+    let identity = st.sso.saml.identity(&c, st.sso.public_url()).is_some();
     let idp = samlxml::parse_idp_metadata(&c.idp_metadata).ok().map(|m| {
         json!({
             "entity_id": m.entity_id,
@@ -506,6 +518,9 @@ fn settings_json(st: &crate::state::AppState, headers: &HeaderMap) -> Value {
         "acs_url_effective": acs,
         "metadata_url": format!("{origin}{METADATA_PATH}"),
         "idp": idp,
+        // Without it sign-in is refused, and the addresses above are only a guess.
+        "identity_configured": identity,
+        "identity_error": (!identity).then_some(NO_IDENTITY),
     })
 }
 
@@ -517,6 +532,9 @@ async fn put_settings(State(st): St, Extension(who): Extension<Principal>, heade
     let mut c = body;
     c.normalize();
     validate(&c).map_err(ApiError::bad)?;
+    if c.enabled && st.sso.saml.identity(&c, st.sso.public_url()).is_none() {
+        return Err(ApiError::bad(NO_IDENTITY));
+    }
     let changed = st.sso.saml.effective() != c;
     st.sso.saml.save(c)?;
     st.audit.record(AuditEntry {
@@ -531,4 +549,23 @@ async fn put_settings(State(st): St, Extension(who): Extension<Principal>, heade
         detail: Some(if changed { "updated".into() } else { "no changes".into() }),
     });
     Ok(Json(settings_json(&st, &headers)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_identity_is_never_guessed() {
+        let s = Saml::with(PathBuf::new(), SamlConfig::default());
+        let mut c = SamlConfig::default();
+        assert!(s.identity(&c, None).is_none());
+        let ch = "https://ch.example";
+        assert_eq!(s.identity(&c, Some(ch)).unwrap(), (format!("{ch}{METADATA_PATH}"), format!("{ch}{ACS_PATH}")));
+        c.sp_entity_id = "https://ch.example/sp".into();
+        assert!(s.identity(&c, None).is_none(), "the ACS URL is still unknown");
+        assert_eq!(s.identity(&c, Some(ch)).unwrap(), (c.sp_entity_id.clone(), format!("{ch}{ACS_PATH}")));
+        c.acs_url = format!("{ch}/pd{ACS_PATH}");
+        assert_eq!(s.identity(&c, None).unwrap(), (c.sp_entity_id.clone(), c.acs_url.clone()));
+    }
 }

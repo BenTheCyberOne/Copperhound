@@ -21,6 +21,7 @@
 
 use crate::{is_entry, EdgeFilter, PathResult};
 use ahash::AHashMap;
+use ch_model::flags;
 use ch_store::Graph;
 use std::collections::VecDeque;
 
@@ -204,7 +205,7 @@ pub fn net_shortest_path(g: &Graph, sources: &[u32], targets: &[u32], f: &EdgeFi
 /// Principals with a network-feasible attack path to `targets`.
 #[derive(Debug, Clone)]
 pub struct NetExposure {
-    /// Sorted principal ids (targets excluded).
+    /// Sorted principal ids (targets and Tier Zero excluded).
     pub exposed: Vec<u32>,
     pub total_principals: u64,
 }
@@ -250,7 +251,8 @@ pub fn net_exposure(g: &Graph, targets: &[u32], allow: impl Fn(u32, u32, u16) ->
     let mut exposed = Vec::new();
     let mut total = 0u64;
     for v in 0..n as u32 {
-        if !is_entry(g, v) || is_target[v as usize] {
+        // The population of `exposure_analysis`: Tier Zero is never exposed.
+        if !is_entry(g, v) || is_target[v as usize] || g.has_flag(v, flags::TIER0) {
             continue;
         }
         total += 1;
@@ -266,7 +268,7 @@ pub fn net_exposure(g: &Graph, targets: &[u32], allow: impl Fn(u32, u32, u16) ->
 mod tests {
     use super::*;
     use crate::{exposure_analysis, shortest_path};
-    use ch_model::{ek, ek_of, flags};
+    use ch_model::{ek, ek_of};
     use ch_store::{Edge, GraphParts};
 
     struct Rng(u64);
@@ -379,6 +381,30 @@ mod tests {
             exposed_total += ne.exposed.len();
         }
         assert!(blocked > 100 && exposed_total > 100, "blocked {blocked}, exposed {exposed_total}");
+    }
+
+    #[test]
+    fn tier_zero_outside_the_targets_is_not_exposed() {
+        // Users 0 and 1 (Tier Zero) administer 2, the target of another zone.
+        let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+        let (g, _) = Graph::build(GraphParts { sessions: Vec::new(),
+            kinds: vec![1, 1, 2],
+            flags: vec![flags::ENABLED, flags::ENABLED | flags::TIER0, 0],
+            names: vec![None; 3],
+            oids: (0..3).map(|i| format!("S-{i}")).collect(),
+            props: vec![None; 3],
+            edge_chunks: vec![vec![Edge::new(0, 2, ek::GENERIC_ALL), Edge::new(1, 2, ek::GENERIC_ALL)]],
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        })
+        .unwrap();
+        let f = EdgeFilter::traversable(&g);
+        let m = model(&g, vec![NO_ZONE; 3], 1, &[], 0);
+        let ne = net_exposure(&g, &[2], |s, d, k| f.permits(&g, s, d, k), &m);
+        let rep = exposure_analysis(&g, &[2], |s, d, k| f.permits(&g, s, d, k), 0, |_, _, _| true);
+        assert_eq!((ne.exposed, ne.total_principals), (vec![0], 1));
+        assert_eq!((rep.exposed_principals, rep.total_principals), (1, 1));
     }
 
     #[test]

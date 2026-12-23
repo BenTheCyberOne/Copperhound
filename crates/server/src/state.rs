@@ -167,8 +167,12 @@ pub struct AppState {
     pub jobs: Mutex<Vec<Job>>,
     pub job_seq: Mutex<u64>,
     pub generation: AtomicU64,
-    /// Running queries by client-supplied id, for cancellation.
-    pub running: Mutex<AHashMap<String, ch_query::Cancel>>,
+    /// Held by whoever changes the uploads or graphs as a whole: no ingest
+    /// starts meanwhile. Read and set under the `jobs` lock
+    /// ([`crate::api::hold_ingest`]).
+    pub ingest_hold: AtomicBool,
+    /// Running queries by user and client-supplied id, for cancellation.
+    pub running: Mutex<crate::api::Running>,
     pub saved: Mutex<Vec<SavedQuery>>,
     /// Background analysis (findings, posture) for the current generation.
     pub analysis: RwLock<Analysis>,
@@ -204,7 +208,17 @@ pub struct AppState {
     /// Held from writing a new graph directory until it is installed, so a
     /// retention run doesn't take it for a past graph.
     pub graph_write: Mutex<()>,
+    /// Serialises changes to `posture.json` ([`crate::posture::change`]).
+    pub posture_lock: Mutex<()>,
+    /// What tests run at a [`at`] point.
+    #[cfg(test)]
+    pub hooks: Mutex<AHashMap<&'static str, Hook>>,
+    /// Signatures of signed requests already used ([`crate::hmac_auth`]).
+    pub replay: Mutex<crate::hmac_auth::Replay>,
 }
+
+#[cfg(test)]
+type Hook = Box<dyn FnOnce() + Send>;
 
 /// Zone members keyed by (graph generation, zone id), or why and when the
 /// zone's selector failed (tried again after a while).
@@ -214,6 +228,47 @@ pub enum Analysis {
     Idle,
     Computing { generation: u64, progress: u8 },
     Ready(Arc<AnalysisResult>),
+    /// It stopped with an internal error.
+    Failed { generation: u64, error: String },
+}
+
+/// A named point where a test can step in, once (does nothing otherwise).
+#[inline]
+pub(crate) fn at(st: &AppState, point: &'static str) {
+    #[cfg(test)]
+    {
+        let hook = st.hooks.lock().remove(point);
+        if let Some(h) = hook {
+            h();
+        }
+    }
+    let _ = (st, point);
+}
+
+/// Run `f`, turning a panic into its message.
+pub(crate) fn no_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(panic_text)
+}
+
+pub(crate) fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
+    let m = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+    format!("internal error: {}", m.unwrap_or_else(|| "unknown".into()))
+}
+
+/// A file being written, under a name of its own: ignored by ingest (hidden)
+/// and deleted when dropped, unless it was renamed to its final name.
+pub(crate) struct Part(pub PathBuf);
+
+impl Part {
+    pub fn new(dir: &Path) -> Part {
+        Part(dir.join(format!(".{}.part", crate::auth::random_hex(8))))
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 pub struct AnalysisResult {
@@ -221,6 +276,8 @@ pub struct AnalysisResult {
     pub snapshot_id: String,
     pub computed_ms: f64,
     pub findings: Vec<ch_analysis::findings::FindingResult>,
+    /// Findings whose query failed: unknown, not absent.
+    pub not_evaluated: Vec<ch_analysis::findings::NotEvaluated>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +304,30 @@ pub fn store_json<T: Serialize + ?Sized>(path: &Path, v: &T) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec(v)?)?;
     std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Replace `path` with `bytes`, readable by the owner only (on Unix; elsewhere
+/// the data directory's permissions apply). The content reaches the disk
+/// before the old file is replaced. Callers make sure that only one of them
+/// writes a given file at a time.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    // Left over from a crash, possibly with other permissions.
+    let _ = std::fs::remove_file(&tmp);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
 
@@ -327,6 +408,7 @@ impl AppState {
         audit.attach_siem(siem.clone());
         let settings = crate::watch::load_settings(&data_dir);
         let data_dir_notify = data_dir.clone();
+        let replay = crate::hmac_auth::Replay::load(&data_dir);
         let sso = crate::sso::Sso::init(&data_dir)?;
         let st = Arc::new(AppState {
             data_dir,
@@ -344,6 +426,7 @@ impl AppState {
             jobs: Mutex::new(Vec::new()),
             job_seq: Mutex::new(0),
             generation: AtomicU64::new(0),
+            ingest_hold: AtomicBool::new(false),
             running: Mutex::new(AHashMap::new()),
             saved: Mutex::new(saved),
             analysis: RwLock::new(Analysis::Idle),
@@ -362,6 +445,10 @@ impl AppState {
             view_seq: std::sync::atomic::AtomicU32::new(0),
             identity_cache: Default::default(),
             graph_write: Mutex::new(()),
+            posture_lock: Mutex::new(()),
+            #[cfg(test)]
+            hooks: Default::default(),
+            replay: Mutex::new(replay),
         });
         crate::history::sweep(&st);
         // The newest graph that opens: a crash can leave a damaged one.

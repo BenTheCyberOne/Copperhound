@@ -7,6 +7,7 @@ import type { EntraTarget, EntraTargetInput } from "../../api/types";
 import { Modal } from "../../components/Modal";
 import { useApp } from "../../state/AppContext";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { when } from "../../util/format";
 
 const EMPTY: EntraTargetInput = {
   name: "",
@@ -168,7 +169,7 @@ export function EntraTargets() {
                     </span>
                   ) : t.last_ok ? (
                     <span className="small-text">
-                      {t.last_ok.slice(0, 16).replace("T", " ")} · {t.last_policies} policies · {t.last_grants.toLocaleString()} grants
+                      {when(t.last_ok)} · {t.last_policies} policies · {t.last_grants.toLocaleString()} grants
                     </span>
                   ) : (
                     <span className="muted">never</span>

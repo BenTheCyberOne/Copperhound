@@ -23,6 +23,19 @@ Notable changes to CopperHound. The format follows
 - Accounts limited to environments no longer see acceptance reasons, authors and counts, or data-drop counts,
   of other environments.
 - Renaming a SCIM user moves the fix list too; a later account with the old name could inherit it.
+- The first administrator password is no longer written to the log. The log names the file it is in
+  (`admin_password` in the data directory).
+- SAML needs `COPPERHOUND_PUBLIC_URL`, or both the SP entity ID and the ACS URL. The server's own address was
+  taken from the request before, which the sender chooses.
+- OpenID Connect: an e-mail address without an `email_verified` claim no longer counts as verified, except from
+  a single Entra tenant. `accept_missing_email_verified` allows it for providers that never send the claim.
+- Sign-ins end after 7 days, also when used every day (`COPPERHOUND_SESSION_MAX_HOURS`).
+- The agent and `copperhound mcp` refuse to send their token over `http://` to another computer unless started
+  with `--allow-http`.
+- A signed API request cannot be repeated after a restart or a failover, and a malformed date in one no longer
+  causes an internal error.
+- A flood of started single sign-ons pushes out its own entries, not those of other people.
+- Pages cannot be shown in a frame of another site, and sign-in cookies are marked `Secure` behind HTTPS.
 
 ### Changed
 
@@ -45,6 +58,19 @@ Notable changes to CopperHound. The format follows
   "corp-dc"), and renaming a target renames its file; the old one used to stay and be ingested for ever.
 - Helm: with `ha.enabled`, an upgrade replaces both pods together. The rollout never finished before, because
   a standby is never Ready.
+- Restoring a backup replaces what is there; files the backup did not have used to stay. Uploads and TLS files
+  still stay when the backup has none. An interrupted restore is completed at the next start.
+- A finding that cannot be evaluated is listed as not checked and keeps its last known result in history,
+  scores and alerts. It used to look resolved.
+- No grade is given (`-`) while the data has no Tier Zero objects; it was an A.
+- CHQL: `x IN null` and `CASE null WHEN null` match nothing. The default row limit applies to a `UNION` as a
+  whole. `shortestPath` and `allShortestPaths` with a minimum length above 1 are errors, and so is using an end
+  of `allShortestPaths` that has no value of its own. `=~` matches lists. Results say in more cases that they
+  were cut off. The new property `isdisabled` is true only for accounts collected as disabled.
+- `copperhound search` takes `--kind`. `findings` and `report` warn about findings that could not be checked.
+- The agent retries failed uploads. With `--out`, a result it could not send is sent by a later run.
+- Helm: `extraEnv`, `envFrom`, image digests, a network policy and HTTPS probes. See UPGRADING for the upgrade
+  command that keeps your settings.
 
 ### Fixed
 
@@ -96,6 +122,32 @@ Notable changes to CopperHound. The format follows
 - Web UI: "Re-layout" no longer stays on "Laying out…" when a node is moved while the layout runs.
 - Web UI: when a changed filter or environment cannot be loaded, the error is shown instead of the previous
   results, and a failed refresh says so.
+- Collector files: UTF-16 LDIF and JSON, folded and unusual LDIF lines, CSV variants and archives with odd entry
+  names are read. AD Explorer snapshots keep objects that share values with earlier ones, within limits.
+- `AllowedToDelegate` and `SQLAdmin` match the host by its full name. The same short name in another domain
+  gave a wrong edge. Group names may contain `/`.
+- Entra ID: synced users and computers are also linked by their GUID, and AKS managed identities are read.
+- CHQL: `(g)-[:MemberOf*1..]->(g)` finds cycles; it returned nothing.
+- Remediation plans look past the first 256 candidates when those cannot be changed.
+- Snapshot comparisons of findings with more than 20,000 items no longer report items as new that were only cut
+  off before.
+- Zones are found whatever the spelling of their name. Damaged search columns are noticed and rebuilt.
+- Windows 11 25H2 end-of-support dates.
+- A crash in one finding, schedule or collection no longer stops the others or leaves it "running" for ever.
+- LDAP collection gives up when the directory server stops answering, and no longer holds the whole directory
+  in memory.
+- SIEM forwarding gets past events the receiver refuses, and counts the events it skipped.
+- Alerts are stored before they are sent, so a shutdown no longer loses them.
+- Account changes, rebuild requests and the SMTP password are no longer lost when two changes come together.
+- Agent accounts with similar names (`a.b` and `a-b`) no longer share files.
+- Web UI: a query started from a notice is not run again at the next sign-in in the same tab, and a late answer
+  from an ended session no longer signs you out.
+- Web UI: zone review and finding pages no longer keep ticks or the page number of what was shown before.
+  A simulation says when the fix list has changed since. A plan's file is named after its zone. Blanks sort
+  last, dates are local, and a path hop no longer shows the explanation of another edge.
+- Web UI: findings that could not be checked are named, skipped SIEM events show for failing destinations too, and
+  the reason is shown when the analysis stops with an error.
+- Web UI: it opens in Safari before 16.4.
 
 ## [1.0.2] - 2026-12-21
 

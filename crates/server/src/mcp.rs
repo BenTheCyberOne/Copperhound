@@ -224,11 +224,32 @@ fn trim_findings(v: &Value, severity: Option<&str>) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    json!({"snapshot_id": v["snapshot_id"], "open_by_severity": v["summary"], "findings": list})
+    let mut out = json!({"snapshot_id": v["snapshot_id"], "open_by_severity": v["summary"], "findings": list});
+    // Unknown is not the same as absent: whoever reads the list has to know.
+    if v["not_evaluated"].as_array().is_some_and(|a| !a.is_empty()) {
+        out["not_evaluated"] = v["not_evaluated"].clone();
+    }
+    out
+}
+
+/// Arguments the tool does not have (a misspelt name would be ignored
+/// otherwise); an unknown tool is left to [`run_tool`].
+fn unknown_arguments(name: &str, args: &Map<String, Value>) -> Option<String> {
+    let tool = tools().into_iter().find(|t| t["name"] == name)?;
+    let known = tool["inputSchema"]["properties"].as_object()?;
+    let bad: Vec<String> = args.keys().filter(|k| !known.contains_key(*k)).map(|k| format!("'{k}'")).collect();
+    if bad.is_empty() {
+        return None;
+    }
+    let has = if known.is_empty() { "takes no arguments".to_string() } else { format!("takes {}", known.keys().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ")) };
+    Some(format!("unknown argument {}: {name} {has}", bad.join(", ")))
 }
 
 /// Run a tool: `Ok((status, result))`, or `Err` for bad arguments.
 async fn run_tool(st: &Arc<AppState>, who: &Principal, name: &str, a: &Args<'_>) -> Result<(StatusCode, Value), String> {
+    if let Some(e) = unknown_arguments(name, a.0) {
+        return Err(e);
+    }
     let get = |p: String| async move { forward(st, who, Method::GET, &p, None).await };
     Ok(match name {
         "graph_summary" => get("/stats".into()).await,
@@ -436,10 +457,29 @@ pub async fn not_allowed() -> Response {
     r
 }
 
+/// Set to `1`: send tokens to `http://` servers on other computers.
+pub const ALLOW_HTTP_ENV: &str = "COPPERHOUND_ALLOW_HTTP";
+
+/// The token would cross the network readable by anyone on the way.
+fn check_scheme(server: &str, allow_http: bool) -> anyhow::Result<()> {
+    if !allow_http && crate::sso::plain_http(server) {
+        anyhow::bail!("{server} is not encrypted: the API token could be read on the way. Use https://, or allow it with --allow-http or {ALLOW_HTTP_ENV}=1");
+    }
+    Ok(())
+}
+
+/// [`stdio_bridge_with`], with [`ALLOW_HTTP_ENV`] deciding about `http://`.
+pub async fn stdio_bridge(server: &str, token: &str) -> anyhow::Result<()> {
+    let allow = std::env::var(ALLOW_HTTP_ENV).ok().and_then(|v| crate::sso::parse_bool(&v)).unwrap_or(false);
+    stdio_bridge_with(server, token, allow).await
+}
+
 /// Relay JSON-RPC messages between stdin/stdout (one per line) and the MCP
 /// endpoint of `server` (`https://host:port`), with `token` as bearer token.
-pub async fn stdio_bridge(server: &str, token: &str) -> anyhow::Result<()> {
+/// `http://` is refused, except to this computer or with `allow_http`.
+pub async fn stdio_bridge_with(server: &str, token: &str, allow_http: bool) -> anyhow::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    check_scheme(server, allow_http)?;
     crate::tls::install_provider();
     let url = format!("{}/api/v1/mcp", server.trim_end_matches('/'));
     let http = crate::tls::http_client().build()?;
@@ -480,4 +520,38 @@ pub async fn stdio_bridge(server: &str, token: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_not_sent_in_the_clear() {
+        for ok in ["https://ch.example.com", "http://127.0.0.1:8090", "http://localhost:8090/", "http://[::1]:8090"] {
+            assert!(check_scheme(ok, false).is_ok(), "{ok}");
+        }
+        for bad in ["http://ch.example.com", "HTTP://10.0.0.5:8090", "http://localhost.example.com"] {
+            assert!(check_scheme(bad, false).is_err(), "{bad}");
+            assert!(check_scheme(bad, true).is_ok(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn findings_that_could_not_be_checked_are_listed() {
+        let v = |n: Value| json!({"snapshot_id": "g-1", "summary": {}, "findings": [], "not_evaluated": n});
+        let failed = json!([{"id": "kerberoastable", "title": "t", "error": "timeout"}]);
+        assert_eq!(trim_findings(&v(failed.clone()), Some("high"))["not_evaluated"], failed);
+        assert!(trim_findings(&v(json!([])), None).get("not_evaluated").is_none());
+    }
+
+    #[test]
+    fn misspelt_arguments_are_named() {
+        let args = |v: Value| v.as_object().unwrap().clone();
+        assert_eq!(unknown_arguments("get_edges", &args(json!({"id": 1, "direction": "in", "kind": "AdminTo", "limit": 5}))), None);
+        let e = unknown_arguments("get_edges", &args(json!({"id": 1, "dir": "in"}))).unwrap();
+        assert!(e.contains("'dir'") && e.contains("'direction'"), "{e}");
+        assert!(unknown_arguments("graph_summary", &args(json!({"x": 1}))).unwrap().contains("no arguments"));
+        assert_eq!(unknown_arguments("nope", &args(json!({"x": 1}))), None);
+    }
 }

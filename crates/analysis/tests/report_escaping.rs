@@ -72,5 +72,21 @@ fn custom_kind_and_names_are_escaped() {
     let md = render_markdown(&input);
     assert!(!md.contains("<img") && !md.contains("<script>"), "raw HTML in Markdown");
     assert!(!md.contains("<b onmouseover") && md.contains(r"Zone \| x"), "zone name in Markdown");
+    // Custom kinds go by their own name in item lists and the CSV.
+    let csv = ch_analysis::report::render_csv(&input);
+    let own = ch_analysis::findings::FindingResult {
+        def: ch_analysis::findings::CATALOG.iter().find(|d| d.id == "asrep-roastable").unwrap(),
+        items: ch_analysis::findings::Items::Nodes(vec![p.steps[0].node]),
+        truncated: false,
+        exposure: None,
+    };
+    let listed = [own];
+    let input = ReportInput { findings: &listed, ..input };
+    assert!(ch_analysis::report::render_csv(&input).contains(EVIL_KIND), "{csv}");
+    assert!(render_html(&input).contains("(&lt;img src=x onerror=alert(1)&gt;)"));
+    // No Tier Zero in the data: no grade, rather than an A.
+    let none = exposure_with(&g, &[], &Removal::default(), 10);
+    let md = render_markdown(&ReportInput { tier0: &none, findings: &[], plan: None, zones: &[], cross_zone_plan: None, ..input });
+    assert!(md.contains("exposure cannot be measured") && !md.contains("Grade A"), "{md}");
     let _ = fs::remove_dir_all(&d);
 }

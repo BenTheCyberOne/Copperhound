@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ch_engine::{reach, shortest_path, tier0_analysis, EdgeFilter};
-use ch_model::{flags, NodeKind};
+use ch_model::flags;
 use ch_store::Graph;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -155,9 +155,19 @@ enum Cmd {
         /// Server URL, e.g. https://copperhound.example.com
         #[arg(long, env = "COPPERHOUND_URL")]
         server: String,
-        /// Personal API token (create one under Account → API tokens).
-        #[arg(long, env = "COPPERHOUND_TOKEN", hide_env_values = true)]
-        token: String,
+        /// File holding a personal API token (create one under Account → API
+        /// tokens). Without it, the token is read from the COPPERHOUND_TOKEN
+        /// environment variable.
+        #[arg(long, conflicts_with = "token")]
+        token_file: Option<PathBuf>,
+        /// The token itself. Other programs on this computer can read it from
+        /// the command line: prefer --token-file or COPPERHOUND_TOKEN.
+        #[arg(long)]
+        token: Option<String>,
+        /// Accept an http:// server on another computer. Anyone on the way can
+        /// then read the token and the answers.
+        #[arg(long, env = "COPPERHOUND_ALLOW_HTTP", value_parser = clap::builder::FalseyValueParser::new())]
+        allow_http: bool,
     },
     /// Exit 0 if a local server answers /api/v1/health (for container health checks).
     Healthcheck {
@@ -255,6 +265,7 @@ enum Cmd {
     Search {
         graph: PathBuf,
         text: String,
+        /// Only this kind, e.g. User, or a custom kind of the graph.
         #[arg(long)]
         kind: Option<String>,
         #[arg(long, default_value_t = 20)]
@@ -353,7 +364,7 @@ fn main() -> Result<()> {
             let g = open(&graph)?;
             let tier0 = g.nodes_with_flag(flags::TIER0);
             let t = Instant::now();
-            let res = ch_analysis::findings::evaluate(&g, &tier0, &ch_query::Cancel::never(), &|_, _| {});
+            let res = evaluate_findings(&g, &tier0);
             let secs = t.elapsed().as_secs_f64();
             if json {
                 let out: Vec<_> = res
@@ -419,7 +430,7 @@ fn main() -> Result<()> {
             let t = Instant::now();
             let tier0 = g.nodes_with_flag(flags::TIER0);
             let never = ch_query::Cancel::never();
-            let findings = ch_analysis::findings::evaluate(&g, &tier0, &never, &|_, _| {});
+            let findings = evaluate_findings(&g, &tier0);
             let rep = ch_analysis::simulate::exposure_with(&g, &tier0, &ch_analysis::Removal::default(), 10);
             let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("html").to_ascii_lowercase();
             let opts = ch_analysis::simulate::PlanOptions {
@@ -467,9 +478,10 @@ fn main() -> Result<()> {
             eprintln!("report → {} ({} findings, {:.2}s)", out.display(), findings.len(), t.elapsed().as_secs_f64());
             Ok(())
         }
-        Cmd::Mcp { server, token } => {
+        Cmd::Mcp { server, token_file, token, allow_http } => {
+            let token = api_token(token, token_file.as_deref())?;
             // stdout carries the protocol: no logging there.
-            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(ch_server::mcp::stdio_bridge(&server, &token))
+            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(ch_server::mcp::stdio_bridge_with(&server, &token, allow_http))
         }
         Cmd::Healthcheck { listen } => {
             use std::io::{Read, Write};
@@ -614,13 +626,13 @@ fn main() -> Result<()> {
             repeat,
         } => {
             let g = open(&graph)?;
-            let kind = kind.as_deref().map(NodeKind::parse).filter(|k| *k != NodeKind::Unknown);
+            let kind = kind.map(|k| g.raw_kind_of(k.trim()).ok_or_else(|| anyhow!("no node kind named '{k}' (`copperhound stats` lists the graph's kinds)"))).transpose()?;
             columns_report(&g);
             let mut times = Vec::new();
             let mut ids = Vec::new();
             for _ in 0..repeat.max(1) {
                 let t = Instant::now();
-                ids = g.search(&text, kind, limit);
+                ids = g.search_raw(&text, kind, limit);
                 times.push(t.elapsed().as_secs_f64() * 1e3);
             }
             println!("search     {}", latency(&mut times));
@@ -647,6 +659,34 @@ fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Every finding with items. One that could not be checked is named on stderr:
+/// it is not the same as one without items.
+fn evaluate_findings(g: &Graph, tier0: &[u32]) -> Vec<ch_analysis::findings::FindingResult> {
+    let f = EdgeFilter::traversable(g);
+    let (found, failed) = ch_analysis::findings::evaluate_all_in(g, &f, tier0, &ch_query::Cancel::never(), &|_, _| {});
+    for x in failed {
+        eprintln!("warning: '{}' could not be checked: {}", x.title, x.error);
+    }
+    found
+}
+
+/// The personal API token: `--token`, `--token-file` or `COPPERHOUND_TOKEN`.
+fn api_token(arg: Option<String>, file: Option<&Path>) -> Result<String> {
+    let token = match (arg, file) {
+        (Some(t), _) => {
+            eprintln!("warning: other programs on this computer can read --token from the command line; use --token-file or COPPERHOUND_TOKEN");
+            t
+        }
+        (None, Some(f)) => std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?,
+        (None, None) => std::env::var("COPPERHOUND_TOKEN").map_err(|_| anyhow!("give a personal API token with --token-file or COPPERHOUND_TOKEN"))?,
+    };
+    let token = token.trim().to_string();
+    if token.is_empty() {
+        bail!("empty token");
+    }
+    Ok(token)
 }
 
 /// Load or build the property columns, printing how long it took.

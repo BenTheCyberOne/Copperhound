@@ -122,11 +122,16 @@ Relationship type rules:
   which keeps `*1..` bounded on large graphs. A bound end node stops the BFS
   when reached. Undirected hops with a minimum of 2 or more never reuse a
   relationship; in rare shapes they miss a node that only a third route reaches.
+* **Cycles.** `(g)-[:MemberOf*1..]->(g)`, with the same node at both ends of a
+  directed hop, returns the nodes that reach themselves (with one shortest
+  cycle). An open end never lists its own start: `(g)-[*1..]->(x)` leaves out
+  `x = g` even on a cycle, and undirected hops do not report cycles.
 * **shortestPath** with both endpoints bound per row (from earlier patterns or
   clauses) returns the shortest path for that pair. With a set of end nodes it
   returns, for each start node, a shortest path to the *nearest* end node (one row
   per start node). Undirected and bounded (`*1..4`) forms are supported. The two
-  ends must be different variables.
+  ends must be different variables, and the minimum length 0 or 1 (as in Cypher);
+  the same goes for `allShortestPaths`.
 * **Comparison chains** work as in Cypher: `1 < x < 5` means `1 < x AND x < 5`.
 * **cheapestPath** / **stealthiestPath** return, for each start node, the path to
   the end node that is cheapest to reach under the *effort* / *stealth* cost
@@ -136,7 +141,9 @@ Relationship type rules:
   unbounded (`-[*]->`, `-[*1..]->`, `<-[*]-`); `cost(p)` gives the total.
 * **allShortestPaths** returns one row whose path value is the union of every
   shortest path from each start node to its nearest end node (rendered as a
-  subgraph; `nodes(p)` / `relationships(p)` work on it).
+  subgraph; `nodes(p)` / `relationships(p)` work on it). As one row covers all
+  starts, an end that no earlier pattern binds has no value of its own: filter
+  it inline or in `WHERE`, but using it elsewhere (`RETURN u.name`) is an error.
 * **WITH** projects, aggregates, deduplicates (`WITH DISTINCT`), orders and pages;
   only the projected names stay in scope. `WHERE` after `WITH` filters projected
   rows (use it for `HAVING`-style filters on aggregates).
@@ -148,14 +155,18 @@ Relationship type rules:
   way (`ORDER BY count(c) DESC`), and input variables (`ORDER BY u.name` after
   `RETURN u`). Nulls sort last ascending and first descending.
 * **UNION** requires identical column names; `UNION` removes duplicate rows,
-  `UNION ALL` keeps them.
+  `UNION ALL` keeps them. The request's default limit applies to the combined
+  rows of the parts without a `LIMIT`; a part's own `LIMIT` is kept.
 * **Comparisons**: string comparisons (`=`, `<>`, `STARTS WITH`, `ENDS WITH`,
-  `CONTAINS`, `IN`, `=~`) are **case-insensitive**. `list = value` is true when
-  the list contains the value (collector properties are often lists).
+  `CONTAINS`, `IN`, `=~`) are **case-insensitive** for ASCII letters. Other
+  letters compare exactly (`'MÜLLER'` does not equal `'MüLLER'`), except in
+  `=~`, which ignores the case of all letters: use `=~` or `toUpper()` for such
+  names. `list = value` is true when the list contains the value (collector
+  properties are often lists); `=~` matches a list when one of its strings does.
 * **Null handling**: `WHERE` uses two-valued logic — a `null` condition is false
   and `NOT null` is true (Cypher's three-valued logic would drop the row). A
-  comparison with `null` is never true: `x = null`, `x <> null` and
-  `{key: null}` in a pattern match nothing, and two missing properties are not
+  comparison with `null` is never true: `x = null`, `x <> null`, `x IN null`,
+  `CASE null WHEN null` and `{key: null}` in a pattern match nothing, and two missing properties are not
   equal. Use `IS NULL` / `IS NOT NULL` / `coalesce()` to test for null.
 * **Arithmetic** is floating point: `count(x) / 2` is `2.5`, not `2`; use
   `toInteger()` / `floor()` to truncate. Integral results render as integers.
@@ -166,7 +177,10 @@ Relationship type rules:
 
 Fast columnar properties: `name`, `objectid`, `kind` (also `label`), `id`, and the
 flags `tier0` (alias `highvalue_tier0`, `isTierZero`), `owned`, `enabled`,
-`admincount`, `highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`.
+`admincount`, `highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`,
+`isdisabled`. `NOT n.enabled` also holds for accounts whose state was not
+collected (such as those of a trusted domain); `n.isdisabled` only for accounts
+reported disabled.
 `system_tags` includes `admin_tier_0` for Tier Zero and `owned` for owned objects
 (plus any collector value), so BloodHound CE's
 `COALESCE(n.system_tags, '') CONTAINS 'admin_tier_0'` works. Every other property
@@ -198,7 +212,7 @@ Node, relationship and path values (also inside lists, e.g. `collect(n)` or
 returned item is not a plain variable, or a variable holds a scalar, the result
 also has `columns` / `rows` (nodes render as names, relationships as kind names).
 `truncated` is set when `LIMIT` (or the request's default limit) cut rows, or a
-safety bound was hit.
+safety bound was hit (a list cut at 1 000 000 elements included).
 
 ## Limits and cancellation
 

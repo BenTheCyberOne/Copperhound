@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { api, errorMessage } from "../../api/client";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { useApp } from "../../state/AppContext";
+import { when } from "../../util/format";
 
 export function BackupPanel() {
   const { notify, track } = useApp();
@@ -44,7 +45,7 @@ export function BackupPanel() {
     setError(null);
     try {
       const r = await track(api.restoreBackup(file));
-      setStaged(`${r.staged_files} files from the backup of ${r.backup_created_at?.slice(0, 16).replace("T", " ") ?? "?"} are staged${r.includes_uploads ? " (with uploads; the graph is rebuilt)" : ""}.`);
+      setStaged(`${r.staged_files} files from the backup of ${r.backup_created_at ? when(r.backup_created_at) : "?"} are staged${r.includes_uploads ? " (with uploads; the graph is rebuilt)" : ""}.`);
       notify("Restore staged: restart CopperHound to apply it.", "warn");
     } catch (e) {
       setError(errorMessage(e));

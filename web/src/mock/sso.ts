@@ -29,6 +29,7 @@ let config: SsoConfig = {
   allow_password_login: true,
   disable_admin_password_login: false,
   allow_insecure_http: false,
+  accept_missing_email_verified: false,
 };
 /** Pretend COPPERHOUND_OIDC_GROUPS_CLAIM is set, so that field is shown as env-managed. */
 const ENV_OVERRIDES: string[] = ["groups_claim"];
@@ -118,6 +119,7 @@ export function putSsoSettings(body: Partial<SsoConfig>): ApiResponse {
     allow_password_login: body.allow_password_login ?? true,
     disable_admin_password_login: body.disable_admin_password_login ?? false,
     allow_insecure_http: body.allow_insecure_http ?? false,
+    accept_missing_email_verified: body.accept_missing_email_verified ?? false,
   };
   if (next.display_name.length > 64) return fail(400, "display_name must be at most 64 characters");
   if (next.enabled && !next.issuer) return fail(400, "issuer is required when SSO is enabled");

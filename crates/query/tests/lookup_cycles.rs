@@ -129,6 +129,88 @@ fn shortest_path_needs_two_ends() {
     }
 }
 
+/// `shortestPath` with a minimum above 1 used to drop every start whose
+/// nearest target was closer; like Cypher it is refused.
+#[test]
+fn shortest_path_refuses_a_longer_minimum() {
+    let g = graph();
+    for f in ["shortestPath", "allShortestPaths"] {
+        let e = run(&g, &format!("MATCH p = {f}((a)-[*2..]->(b)) RETURN p"), 10).unwrap_err();
+        assert!(e.message.contains("minimum length of 0 or 1"), "{f}: {}", e.message);
+        run(&g, &format!("MATCH p = {f}((a)-[*0..3]->(b)) RETURN p"), 10).unwrap();
+    }
+}
+
+/// A variable-length hop whose two ends are the same node finds the cycles
+/// through it: the shortest one within the length range.
+#[test]
+fn variable_length_cycles() {
+    // 0 -> 1 -> 2 -> 0, 2 -> 3, 4 -> 4, 5 -> 6 (parallel edges, no way back).
+    let e = |a, b| Edge::new(a, b, ek::MEMBER_OF);
+    let g = plain(7, vec![e(0, 1), e(1, 2), e(2, 0), e(2, 3), e(4, 4), e(5, 6), Edge::new(5, 6, ek::ADMIN_TO)]);
+    let names = |q: &str| -> Vec<String> { rows(&g, q).iter().map(|r| r[0].as_str().unwrap().to_string()).collect() };
+    assert_eq!(names("MATCH (g)-[*1..]->(g) RETURN g.name ORDER BY g.name"), ["N0", "N1", "N2", "N4"]);
+    assert_eq!(names("MATCH (g)<-[*1..]-(g) RETURN g.name ORDER BY g.name"), ["N0", "N1", "N2", "N4"]);
+    assert_eq!(names("MATCH (g)-[*3]->(g) RETURN g.name ORDER BY g.name"), ["N0", "N1", "N2"]);
+    assert_eq!(names("MATCH (g)-[*1..2]->(g) RETURN g.name ORDER BY g.name"), ["N4"]);
+    // Both ends bound to one node by an earlier clause.
+    assert_eq!(names("MATCH (a {name:'N1'}), (b {name:'N1'}) MATCH (a)-[*1..]->(b) RETURN a.name"), ["N1"]);
+    let r = run(&g, "MATCH p = (g {name:'N0'})-[*2..]->(g) RETURN p", 10).unwrap();
+    assert_eq!(r.paths, [[0, 1, 2, 0]]);
+    // An open end does not list its own start, and undirected hops do not
+    // turn round to close a "cycle".
+    assert_eq!(names("MATCH (g {name:'N0'})-[*1..]->(x) RETURN x.name ORDER BY x.name"), ["N1", "N2", "N3"]);
+    assert!(names("MATCH (g {name:'N5'})-[*1..]-(g) RETURN g.name").is_empty());
+}
+
+/// `allShortestPaths` has no single value for an end no other pattern binds:
+/// using one is an error, not a silent null.
+#[test]
+fn all_shortest_paths_ends_are_not_null() {
+    let e = |a, b| Edge::new(a, b, ek::MEMBER_OF);
+    let g = plain(4, vec![e(0, 1), e(1, 2), e(0, 3), e(3, 2)]);
+    let p = "MATCH p = allShortestPaths((s {name:'N0'})-[r*1..]->(t {name:'N2'}))";
+    for tail in [
+        "RETURN s.name",
+        "RETURN p, t",
+        "RETURN r",
+        "RETURN p ORDER BY t.name",
+        "WHERE s.name <> t.name RETURN p",
+        "MATCH (t)-[:MemberOf]->(x) RETURN p",
+        "WHERE (s)-[:MemberOf]->(t) RETURN p",
+    ] {
+        let e = run(&g, &format!("{p} {tail}"), 10).expect_err(tail);
+        assert!(e.message.contains("has no single value"), "{tail}: {}", e.message);
+        assert_eq!(e.code, "semantic");
+    }
+    // `s <> t` always holds; filters on one end and bound ends work.
+    for q in [
+        format!("{p} RETURN p"),
+        format!("{p} WHERE s <> t AND t.name = 'N2' RETURN p"),
+        format!("{p} RETURN *"),
+        "MATCH (s {name:'N0'}), (t {name:'N2'}) MATCH p = allShortestPaths((s)-[*1..]->(t)) WHERE s <> t RETURN p, s, t".into(),
+        "MATCH p = allShortestPaths((s {name:'N0'})-[*1..]->(t {name:'N2'})) WITH p UNWIND nodes(p) AS s RETURN s, p".into(),
+    ] {
+        let r = run(&g, &q, 10).unwrap_or_else(|e| panic!("{q}: {e}"));
+        assert_eq!((r.nodes.len(), r.edges.len()), (4, 4), "{q}");
+    }
+}
+
+/// UNION parts without a LIMIT share the request's limit; explicit limits are
+/// kept.
+#[test]
+fn union_honours_the_default_limit() {
+    let g = plain(10, Vec::new());
+    let part = |l: &str| format!("MATCH (n) RETURN n.name AS x{l}");
+    let run = |parts: &[String]| run(&g, &parts.join(" UNION ALL "), 6).unwrap();
+    let r = run(&[part(""), part(""), part("")]);
+    assert_eq!((r.rows.len(), r.truncated), (6, true));
+    let r = run(&[part(" LIMIT 5"), part(" LIMIT 4")]);
+    assert_eq!(r.rows.len(), 9);
+    let r = run(&[part(" LIMIT 2"), part("")]);
+    assert_eq!((r.rows.len(), r.truncated), (8, true));
+}
+
 fn plain(n: usize, edges: Vec<Edge>) -> Graph {
     let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
     Graph::build(GraphParts {

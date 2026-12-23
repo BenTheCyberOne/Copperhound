@@ -36,6 +36,7 @@ export function PostureDiffView({ from, to, snapshots }: { from: string; to: str
   const added = findings.reduce((n, f) => n + f.added, 0);
   // Removed items of a finding whose data shrank are not counted as fixed.
   const removed = findings.reduce((n, f) => n + (f.unmeasurable ? 0 : f.removed), 0);
+  const unchecked = new Set([...(a?.not_evaluated ?? []), ...(b?.not_evaluated ?? [])]);
   const unmeasurable = findings.reduce((n, f) => n + (f.unmeasurable ? f.removed : 0), 0);
 
   return (
@@ -54,6 +55,17 @@ export function PostureDiffView({ from, to, snapshots }: { from: string; to: str
       {a && b && <GraphChanges a={a} b={b} />}
       <StatusView state={state} what="the comparison" />
       {state.data?.data_drops && <DataDropsNotice drops={state.data.data_drops} what="between these snapshots" />}
+      {state.data && unchecked.size > 0 && (
+        <p className="small-text warn-text">
+          {unchecked.size} finding{unchecked.size === 1 ? "" : "s"} could not be checked in one of these snapshots; the comparison uses the last known result:{" "}
+          {[...unchecked].map((id, i) => (
+            <span key={id}>
+              {i > 0 && ", "}
+              <a href={routeHref("findings", id)}>{id}</a>
+            </span>
+          ))}
+        </p>
+      )}
       {state.data && findings.length === 0 && <EmptyState title="No finding changed between these snapshots" />}
       <ul className="diff-list">
         {findings.map((f) => (
@@ -75,6 +87,9 @@ export function PostureDiffView({ from, to, snapshots }: { from: string; to: str
                   open finding
                 </a>
               </summary>
+              {f.truncated && (
+                <p className="muted small-text">There are more items than a snapshot keeps, so changes among the others are not counted.</p>
+              )}
               <div className="diff-items">
                 {f.added_items.length > 0 && (
                   <div>

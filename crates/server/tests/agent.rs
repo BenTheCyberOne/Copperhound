@@ -178,7 +178,7 @@ async fn agent_collector_end_to_end() {
     let url = format!("http://{addr}");
     let tok = token.clone();
     let (targets, answer) = tokio::task::spawn_blocking(move || {
-        let srv = ch_agent::client::Server::new(&url, &tok, None, false).unwrap();
+        let srv = ch_agent::client::Server::new(&url, &tok, None, false, false).unwrap();
         let t = srv.targets().unwrap();
         let a = srv.upload(&result("2026-11-05T00:00:00Z", &[&sid(512)], 1101)).unwrap();
         (t, a)
@@ -214,6 +214,42 @@ async fn agent_collector_end_to_end() {
     assert_eq!(jobs[0]["state"], "done");
     assert_eq!(jobs[1]["trigger"], "manual");
     assert!(!st.ingest_rerun.load(Ordering::SeqCst));
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Results sent at the same moment are all kept, and nothing is left behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_uploads_are_all_stored() {
+    let data = std::env::temp_dir().join(format!("ch-server-agent-many-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let (_, v) = call(&app, req("POST", "/api/v1/login", "", json!({"username":"admin","password":"test-password"}).to_string())).await;
+    let admin = v["token"].as_str().unwrap().to_string();
+    let tasks: Vec<_> = (0..12)
+        .map(|i| {
+            let (app, r) = (app.clone(), req("POST", "/api/v1/agent/upload", &admin, serde_json::to_string(&result("2026-11-05T00:00:00Z", &[], 1101 + i)).unwrap()));
+            tokio::spawn(async move { call(&app, r).await })
+        })
+        .collect();
+    let mut saved = std::collections::BTreeSet::new();
+    for t in tasks {
+        let (s, v) = t.await.unwrap();
+        assert_eq!(s, StatusCode::OK, "{v}");
+        saved.insert(v["saved"].as_str().unwrap().to_string());
+    }
+    assert_eq!(saved.len(), 12);
+    let mut users = std::collections::BTreeSet::new();
+    for f in &saved {
+        let v: Value = serde_json::from_slice(&std::fs::read(data.join("uploads").join(f)).unwrap()).unwrap();
+        users.insert(v["data"][0]["sessions"].to_string());
+    }
+    assert_eq!(users.len(), 12, "each file holds its own result");
+    let left = std::fs::read_dir(&data).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".agent-")).count();
+    assert_eq!(left, 0);
+    wait_jobs_idle(&app, &admin).await;
     let _ = std::fs::remove_dir_all(&data);
 }
 

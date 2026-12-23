@@ -2,19 +2,37 @@ image:
   # Signed release image (see SECURITY.md). For your own build, push it and set this.
   repository: ghcr.io/benthecyberone/copperhound
   tag: ""            # defaults to the chart appVersion
+  digest: ""         # sha256:...; pins the exact image, whatever the tag says
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
-# Built-in admin password. Leave empty to have one generated on first start
-# (printed in the log and saved in the data volume), or name an existing
-# Secret with a "password" key.
+# Change the names of the created objects. Not on an installed release: its
+# deployment cannot change its labels, and it would get a new, empty volume.
+nameOverride: ""
+fullnameOverride: ""
+
+# Password of the built-in admin. While set, it applies at every start: a
+# password changed in the UI is replaced again at the next restart. Leave empty
+# to have one generated on first start (saved in the data volume as
+# admin_password), or name an existing Secret with a "password" key.
 adminPassword: ""
 existingAdminSecret: ""
 
 # Extra environment (e.g. RUST_LOG). Behind an ingress set
 # COPPERHOUND_TRUSTED_PROXIES to its address range, so lockouts and the audit
-# log see the real client address.
+# log see the real client address. COPPERHOUND_PUBLIC_URL is set for you when
+# ingress.tls is; an entry here or in extraEnv replaces it.
 env: {}
+
+# The same with full entries, for values from Secrets:
+#  - name: COPPERHOUND_OIDC_CLIENT_SECRET
+#    valueFrom: { secretKeyRef: { name: copperhound-sso, key: client-secret } }
+extraEnv: []
+# Whole Secrets or ConfigMaps as environment: [{ secretRef: { name: copperhound-env } }]
+envFrom: []
+
+# HTTPS when the server itself does TLS (env.COPPERHOUND_TLS or a certificate).
+probeScheme: HTTP
 
 # Active / standby. Two replicas share one volume; only the instance holding
 # the data-directory lock is Ready, the other takes over if it goes away.
@@ -37,11 +55,20 @@ service:
 ingress:
   enabled: false
   className: ""
+  # Added to the nginx defaults (no upload size limit, 10 minute timeout); the
+  # same key here wins.
   annotations: {}
   host: copperhound.example.com
   tls: []
   #  - secretName: copperhound-tls
   #    hosts: [copperhound.example.com]
+
+# Only let these peers reach the pod (NetworkPolicy "from" entries; empty = the
+# whole cluster and beyond). Outgoing traffic is not restricted.
+networkPolicy:
+  enabled: false
+  from: []
+  #  - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
 
 # Graphs live in memory: allow roughly 2-3 GB per million objects.
 resources:

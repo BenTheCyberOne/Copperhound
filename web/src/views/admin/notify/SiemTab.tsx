@@ -30,7 +30,16 @@ function sends(d: SiemDest): string {
 
 function StatusCell({ d }: { d: SiemDest }) {
   const s = d.status;
-  if (!d.enabled) return <span className="muted small-text">off</span>;
+  const skipped = s.skipped > 0 && (
+    <span
+      className="muted small-text"
+      title="Events this destination did not get: removed from the queue before their turn, dropped with “Skip backlog”, or refused by it"
+    >
+      {" "}
+      · {s.skipped.toLocaleString()} skipped
+    </span>
+  );
+  if (!d.enabled) return <span className="muted small-text">off{skipped}</span>;
   if (s.last_error) {
     // "<time>: <reason>"
     const reason = s.last_error.replace(/^\S+?Z: /, "");
@@ -39,6 +48,7 @@ function StatusCell({ d }: { d: SiemDest }) {
         <span className="delivery failed" title={s.last_error}>
           <span aria-hidden="true">✕</span> {s.pending.toLocaleString()} waiting · retrying
         </span>
+        {skipped}
         <div className="muted small-text ellipsis" title={s.last_error}>
           {reason}
         </div>
@@ -48,7 +58,7 @@ function StatusCell({ d }: { d: SiemDest }) {
   return (
     <span className="small-text" title={s.last_ok ? `Last delivery ${new Date(s.last_ok).toLocaleString()}` : undefined}>
       {s.delivered.toLocaleString()} sent{s.pending > 0 && ` · ${s.pending} waiting`}
-      {s.skipped > 0 && <span className="muted"> · {s.skipped} skipped</span>}
+      {skipped}
     </span>
   );
 }

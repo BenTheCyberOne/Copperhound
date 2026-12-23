@@ -361,7 +361,8 @@ pub fn extract(rec: Record, em: &mut Emitter) {
                         em.edge(me, rg, k("AZNodeResourceGroup"));
                     }
                 }
-            } else if let Some(uai) = d.get("identity").and_then(|i| i.get("userAssignedIdentities")).and_then(Value::as_object) {
+            }
+            if let Some(uai) = d.get("identity").and_then(|i| i.get("userAssignedIdentities")).and_then(Value::as_object) {
                 for v in uai.values() {
                     if gs(v, &["clientId"]).is_some() {
                         if let Some(sp) = gs(v, &["principalId"]).and_then(|p| em.hint(p, Some(NodeKind::AzServicePrincipal))) {

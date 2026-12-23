@@ -38,7 +38,7 @@ export function DatabaseManagement({ onCleared }: { onCleared: () => void }) {
         r.zones_cleared ? "zones cleared" : null,
         r.saved_queries_cleared ? "saved queries cleared" : null,
         r.posture_history_cleared ? "posture history cleared" : null,
-        r.job_id ? `rebuild started (${r.job_id})` : null,
+        r.job_id ? `rebuild started (${r.job_id})` : r.job_id === null ? "a rebuild follows the ingest that is running" : null,
       ].filter(Boolean);
       notify(parts.length > 0 ? `Cleared: ${parts.join(", ")}.` : "Nothing to clear.");
       setOpts({});

@@ -22,7 +22,7 @@ export const GLOSSARY = {
   hygiene:
     "Hygiene score: 0 to 100, higher is better. The share of checked findings with nothing open, weighted by severity. Accepted risks count as closed.",
   grade:
-    "Posture grade: A to F, the report's headline. F: half or more of the principals can reach Tier Zero, or three or more critical findings are open. A: no principal outside Tier Zero has a path to it.",
+    "Posture grade: A to F, the report's headline. F: half or more of the principals can reach Tier Zero, or three or more critical findings are open. A: no principal outside Tier Zero has a path to it. No grade: the data has no Tier Zero objects.",
   finding:
     "Finding: a misconfiguration CopperHound checks for, with the objects or relationships it affects, why it matters and how to fix it.",
   edgeFinding:

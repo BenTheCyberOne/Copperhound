@@ -11,7 +11,8 @@
 //! The token itself never crosses the wire, a captured request cannot be
 //! altered (method, path, query and — unless `UNSIGNED-PAYLOAD` — the body are
 //! signed) and it cannot be replayed: each signature is accepted once within
-//! the time window. Bodies are verified up to [`MAX_SIGNED_BODY`]; larger ones
+//! the time window, also across a restart or a takeover by a standby
+//! ([`Replay`]). Bodies are verified up to [`MAX_SIGNED_BODY`]; larger ones
 //! (uploads) must use `UNSIGNED-PAYLOAD`.
 //!
 //! The server stores `K` (the token's SHA-256, also used for bearer lookups),
@@ -28,10 +29,10 @@ use axum::http::StatusCode;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
-use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
-use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SCHEME: &str = "CH-HMAC ";
 pub const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
@@ -39,9 +40,67 @@ pub const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
 pub const MAX_SIGNED_BODY: usize = 16 << 20;
 const WINDOW: Duration = Duration::from_secs(300);
 
-fn seen() -> &'static Mutex<AHashMap<String, Instant>> {
-    static S: OnceLock<Mutex<AHashMap<String, Instant>>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(AHashMap::new()))
+/// Used signatures until their date is out of the window, with a copy in
+/// `<data>/signed_requests.log` (one `<unix expiry> <signature>` per line).
+pub struct Replay {
+    path: PathBuf,
+    seen: AHashMap<String, u64>,
+    file: Option<std::fs::File>,
+    /// Lines in the file, expired ones included.
+    lines: usize,
+}
+
+fn unix(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Replay {
+    pub fn load(data_dir: &Path) -> Replay {
+        let path = data_dir.join("signed_requests.log");
+        let text = std::fs::read(&path).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let now = unix(SystemTime::now());
+        let seen = text.lines().filter_map(|l| l.split_once(' ')).filter_map(|(t, s)| Some((s.to_string(), t.parse().ok()?))).filter(|(_, t)| *t >= now).collect();
+        Replay { path, seen, file: None, lines: text.lines().count() }
+    }
+
+    /// Record a signature that is good until `expires`; false if it was used before.
+    fn first_use(&mut self, sig: String, expires: u64) -> bool {
+        let now = unix(SystemTime::now());
+        self.seen.retain(|_, t| *t >= now);
+        if self.seen.contains_key(&sig) {
+            return false;
+        }
+        let line = format!("{expires} {sig}\n");
+        self.seen.insert(sig, expires);
+        if let Err(e) = self.append(&line) {
+            self.file = None;
+            tracing::warn!("{}: {e:#}; a signed request could be repeated after a restart", self.path.display());
+        }
+        true
+    }
+
+    fn append(&mut self, line: &str) -> anyhow::Result<()> {
+        if self.lines > 2 * self.seen.len() + 1000 {
+            // Mostly expired: start over with the live ones (this one included).
+            self.file = None;
+            let all: String = self.seen.iter().map(|(s, t)| format!("{t} {s}\n")).collect();
+            crate::state::write_private(&self.path, all.as_bytes())?;
+            self.lines = self.seen.len();
+            return Ok(());
+        }
+        if self.file.is_none() {
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+            // A crash can have cut the last line short.
+            f.write_all(b"\n")?;
+            self.file = Some(f);
+        }
+        if let Some(f) = &mut self.file {
+            f.write_all(line.as_bytes())?;
+        }
+        self.lines += 1;
+        Ok(())
+    }
 }
 
 /// The string that is signed.
@@ -111,14 +170,36 @@ pub async fn authenticate(st: &AppState, req: Request) -> Result<(Principal, Req
         Body::from(bytes)
     };
     // One use per signature within the window.
-    {
-        let mut s = seen().lock();
-        let now = Instant::now();
-        s.retain(|_, t| now.duration_since(*t) < WINDOW * 2);
-        if s.insert(sig, now).is_some() {
-            return Err(unauthorized("replayed request"));
-        }
+    if !st.replay.lock().first_use(STANDARD.encode(&given), unix(t + WINDOW) + 1) {
+        return Err(unauthorized("replayed request"));
     }
     let who = st.auth.token_principal_by_id(&token_id).ok_or_else(|| unauthorized("unknown, expired or disabled token"))?;
     Ok((who, Request::from_parts(parts, body)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn used_signatures_are_remembered_and_forgotten() {
+        let d = std::env::temp_dir().join(format!("ch-replay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let now = unix(SystemTime::now());
+        let mut r = Replay::load(&d);
+        assert!(r.first_use("a".into(), now + 300) && !r.first_use("a".into(), now + 300));
+        // After a restart too.
+        let mut r = Replay::load(&d);
+        assert!(!r.first_use("a".into(), now + 300) && r.first_use("b".into(), now + 300));
+        // Expired lines do not pile up, and dropping them keeps the live ones.
+        for i in 0..1500 {
+            assert!(r.first_use(format!("old{i}"), now - 1));
+        }
+        assert!(r.seen.len() <= 3);
+        assert!(std::fs::read_to_string(d.join("signed_requests.log")).unwrap().lines().count() < 1100);
+        let mut r = Replay::load(&d);
+        assert!(!r.first_use("a".into(), now + 300) && !r.first_use("b".into(), now + 300));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

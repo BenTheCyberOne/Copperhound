@@ -5,7 +5,8 @@
 //! `# refldap` / search-result trailers), records without a `dn` (`search:`,
 //! `result:`, `ref:`), line folding (a leading space continues the previous
 //! line), base64 values (`attr:: …`), attribute options (`member;range=…`),
-//! LF and CRLF line ends. `attr:< URL` values are skipped.
+//! LF and CRLF line ends. `attr:< URL` values are skipped. UTF-16 files are
+//! converted to UTF-8 first ([`Utf8Reader`]).
 //!
 //! A blank line always ends a record (folded values cannot contain one), so
 //! the memory-mapped file is cut at blank lines into ~4 MB chunks that are
@@ -16,6 +17,7 @@ use anyhow::Result;
 use memmap2::Mmap;
 use std::borrow::Cow;
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 const CHUNK: usize = 4 << 20;
@@ -99,6 +101,96 @@ pub fn looks_like(head: &[u8]) -> bool {
         return lower.starts_with(b"dn:");
     }
     false
+}
+
+/// Byte order of UTF-16 text starting with a byte order mark: `Some(true)`
+/// for big-endian.
+pub fn utf16_bom(b: &[u8]) -> Option<bool> {
+    match b {
+        [0xFF, 0xFE, ..] => Some(false),
+        [0xFE, 0xFF, ..] => Some(true),
+        _ => None,
+    }
+}
+
+/// UTF-16 text with a byte order mark (may be cut anywhere) as UTF-8.
+pub fn utf16_text(head: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Reading from memory does not fail.
+    let _ = Utf8Reader::new(head).and_then(|mut r| r.read_to_end(&mut out));
+    out
+}
+
+/// Reads UTF-16 text with a byte order mark as UTF-8 (without the mark), a
+/// block at a time; any other input is passed through unchanged. Unpaired
+/// surrogates become U+FFFD.
+pub struct Utf8Reader<R> {
+    r: R,
+    big_endian: Option<bool>,
+    /// Input bytes not decoded yet: an odd byte or half a surrogate pair.
+    raw: Vec<u8>,
+    out: Vec<u8>,
+    pos: usize,
+    eof: bool,
+}
+
+impl<R: Read> Utf8Reader<R> {
+    pub fn new(mut r: R) -> std::io::Result<Self> {
+        let mut raw = Vec::with_capacity(UTF16_BLOCK + 4);
+        (&mut r).take(2).read_to_end(&mut raw)?;
+        let big_endian = utf16_bom(&raw);
+        let mut out = Vec::new();
+        if big_endian.is_some() {
+            raw.clear(); // the mark itself
+        } else {
+            std::mem::swap(&mut raw, &mut out);
+        }
+        Ok(Self { r, big_endian, raw, out, pos: 0, eof: false })
+    }
+
+    /// Decode the next block into `out`.
+    fn fill(&mut self, big_endian: bool) -> std::io::Result<()> {
+        self.out.clear();
+        self.pos = 0;
+        while self.out.is_empty() && !self.eof {
+            self.eof = (&mut self.r).take(UTF16_BLOCK as u64).read_to_end(&mut self.raw)? < UTF16_BLOCK;
+            let mut units: Vec<u16> = self
+                .raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| if big_endian { u16::from_be_bytes(c) } else { u16::from_le_bytes(c) })
+                .collect();
+            // A pair cut by the end of the block waits for its second half.
+            if !self.eof && units.last().is_some_and(|u| (0xD800..0xDC00).contains(u)) {
+                units.pop();
+            }
+            self.raw.drain(..2 * units.len());
+            let mut buf = [0u8; 4];
+            for c in char::decode_utf16(units) {
+                let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+                self.out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+        Ok(())
+    }
+}
+
+const UTF16_BLOCK: usize = 64 << 10;
+
+impl<R: Read> Read for Utf8Reader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos == self.out.len() {
+            match self.big_endian {
+                Some(be) => self.fill(be)?,
+                None => return self.r.read(buf),
+            }
+        }
+        let n = buf.len().min(self.out.len() - self.pos);
+        buf[..n].copy_from_slice(&self.out[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
 }
 
 /// Decode standard base64, ignoring whitespace. `None` on invalid input.
@@ -344,6 +436,36 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Both byte orders, odd read sizes, a surrogate pair across a block
+    /// boundary, an unpaired surrogate and an odd last byte.
+    #[test]
+    fn utf16_reader() {
+        // The mark is read apart, so an odd number of units before the pair
+        // cuts it at the end of the first block.
+        let text = format!("dn: CN={}\u{1F600}\u{e9}\r\n", "x".repeat(UTF16_BLOCK / 2 - 8));
+        for be in [false, true] {
+            let enc = |u: u16| if be { u.to_be_bytes() } else { u.to_le_bytes() };
+            let mut b: Vec<u8> = [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(enc).collect();
+            assert_eq!(enc(0xD83D), b[UTF16_BLOCK..UTF16_BLOCK + 2]);
+            assert_eq!(utf16_bom(&b), Some(be));
+            assert!(looks_like(&utf16_text(&b[..4096])));
+            let read = |b: &[u8]| {
+                let mut out = String::new();
+                Utf8Reader::new(b).unwrap().read_to_string(&mut out).unwrap();
+                out
+            };
+            assert!(read(&b) == text);
+            b.extend(enc(0xD800));
+            b.push(b'z');
+            assert!(read(&b) == format!("{text}\u{FFFD}"));
+        }
+        for plain in ["", "d", "dn: DC=x\n", "\u{feff}dn: DC=x\n"] {
+            let mut out = String::new();
+            Utf8Reader::new(plain.as_bytes()).unwrap().read_to_string(&mut out).unwrap();
+            assert_eq!(out, plain);
+        }
     }
 
     #[test]

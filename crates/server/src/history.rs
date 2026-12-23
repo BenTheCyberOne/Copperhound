@@ -194,7 +194,7 @@ fn rfc3339(t: SystemTime) -> String {
 pub async fn graphs(State(st): St, Extension(who): Extension<Principal>) -> ApiResult {
     let scoped = who.envs.is_some();
     let active = active_id(&st);
-    let posture: Vec<ch_analysis::posture::Snapshot> = crate::state::load_json(&st.posture_path());
+    let posture = crate::posture::history(&st);
     let keep = st.settings.lock().retention.keep_graphs;
     let mut ids = past_dirs(&st);
     if let Some(a) = &active {

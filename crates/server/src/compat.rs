@@ -158,8 +158,8 @@ pub async fn upload_file(State(st): St, Extension(who): Extension<Principal>, Pa
     };
     let name = file_name(id, ext);
     let dir = st.uploads_dir();
-    let tmp = dir.join(format!(".{name}.part"));
-    let mut f = tokio::fs::File::create(&tmp).await.map_err(|e| ApiError::from(anyhow::anyhow!(e)))?;
+    let part = crate::state::Part::new(&dir);
+    let mut f = tokio::fs::File::create(&part.0).await.map_err(|e| ApiError::from(anyhow::anyhow!(e)))?;
     let mut stream = req.into_body().into_data_stream();
     let mut size = 0u64;
     while let Some(chunk) = stream.next().await {
@@ -170,10 +170,9 @@ pub async fn upload_file(State(st): St, Extension(who): Extension<Principal>, Pa
     f.flush().await.map_err(|e| ApiError::from(anyhow::anyhow!(e)))?;
     drop(f);
     if size == 0 {
-        let _ = tokio::fs::remove_file(&tmp).await;
         return Err(ApiError::bad("empty file"));
     }
-    tokio::fs::rename(&tmp, dir.join(&name)).await.map_err(|e| ApiError::from(anyhow::anyhow!(e)))?;
+    tokio::fs::rename(&part.0, dir.join(&name)).await.map_err(|e| ApiError::from(anyhow::anyhow!(e)))?;
     if let Some(j) = jobs().lock().1.iter_mut().find(|x| x.id == id) {
         j.files.push(name.clone());
     }
@@ -183,14 +182,14 @@ pub async fn upload_file(State(st): St, Extension(who): Extension<Principal>, Pa
 
 pub async fn end(State(st): St, Extension(who): Extension<Principal>, Path(id): Path<u64>) -> Result<(StatusCode, Json<Value>), ApiError> {
     open_job(id, &who)?;
-    let ingest = crate::api::queue_ingest(&st, "api-v2").ok();
+    let ingest = crate::api::queue_ingest_or_later(&st, "api-v2");
     let mut j = jobs().lock();
     let job = j.1.iter_mut().find(|x| x.id == id).ok_or_else(|| ApiError::not_found("no such upload job"))?;
     job.ended = Some(now_rfc3339());
     job.ingest_job = ingest.clone();
     let mut v = job_json(job);
     if ingest.is_none() {
-        v["note"] = json!("files stored; an ingest is already running — start another when it finishes");
+        v["note"] = json!("files stored; an ingest is running; another starts when it finishes");
     }
     Ok((StatusCode::OK, Json(json!({"data": v}))))
 }
@@ -201,6 +200,9 @@ pub async fn end(State(st): St, Extension(who): Extension<Principal>, Path(id): 
 pub fn parse_rfc3339_offset(s: &str) -> Option<i64> {
     let s = s.trim();
     let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;
+    if !s.is_ascii() {
+        return None;
+    }
     let mut d = date.split('-');
     let (y, mo, da): (i64, i64, i64) = (d.next()?.parse().ok()?, d.next()?.parse().ok()?, d.next()?.parse().ok()?);
     let (time, off) = if let Some(t) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
@@ -210,11 +212,19 @@ pub fn parse_rfc3339_offset(s: &str) -> Option<i64> {
         let (t, o) = rest.split_at(i);
         let sign = if o.starts_with('-') { -1 } else { 1 };
         let (oh, om) = o[1..].split_once(':').unwrap_or((&o[1..3.min(o.len())], &o[3.min(o.len())..]));
-        (t, sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().unwrap_or(0) * 60))
+        let (oh, om) = (oh.parse::<i64>().ok()?, om.parse::<i64>().unwrap_or(0));
+        if !(0..24).contains(&oh) || !(0..60).contains(&om) {
+            return None;
+        }
+        (t, sign * (oh * 3600 + om * 60))
     };
     let mut t = time.split(':');
     let (h, mi): (i64, i64) = (t.next()?.parse().ok()?, t.next()?.parse().ok()?);
     let sec: i64 = t.next().map(|x| x.split('.').next().unwrap_or("0")).unwrap_or("0").parse().ok()?;
+    // The header comes from anyone: out of range is not a date (and would overflow below).
+    if !(0..=9999).contains(&y) || !(1..=12).contains(&mo) || !(1..=31).contains(&da) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..=60).contains(&sec) {
+        return None;
+    }
     // Days from civil (Howard Hinnant).
     let yy = if mo <= 2 { y - 1 } else { y };
     let era = yy.div_euclid(400);
@@ -239,7 +249,7 @@ pub fn bh_signature(key: &[u8], method: &str, uri: &str, request_date: &str, bod
     STANDARD.encode(step(&k2, body))
 }
 
-/// Largest body a `bhesignature` request may send: it is read before the
+/// Largest body a `bhesignature` upload may send: it is read before the
 /// signature can be checked. `COPPERHOUND_MAX_SIGNED_BODY_MB`, default 4096.
 fn max_signed_body() -> u64 {
     static V: OnceLock<u64> = OnceLock::new();
@@ -248,12 +258,31 @@ fn max_signed_body() -> u64 {
     })
 }
 
-/// Delete spool files left behind by a crash.
+/// [`max_signed_body`] for the route: only those that take files need more
+/// than the signed bodies of [`crate::hmac_auth`].
+fn signed_body_limit(route: &str) -> u64 {
+    let r = route.strip_prefix("/api/v1").or_else(|| route.strip_prefix("/api/v2")).unwrap_or(route);
+    if matches!(r, "/upload" | "/restore" | "/agent/upload" | "/file-upload/{id}") {
+        max_signed_body()
+    } else {
+        max_signed_body().min(crate::hmac_auth::MAX_SIGNED_BODY as u64)
+    }
+}
+
+/// Delete spool files and unfinished uploads left behind by a crash.
 pub fn remove_stale_spools(data_dir: &std::path::Path) {
+    if let Ok(rd) = std::fs::read_dir(data_dir.join("uploads")) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with('.') && n.ends_with(".part") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     if let Ok(rd) = std::fs::read_dir(data_dir) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with(".bhsig-") && n.ends_with(".part") {
+            if (n.starts_with(".bhsig-") || n.starts_with(".agent-")) && n.ends_with(".part") {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -318,19 +347,24 @@ pub async fn verify_bh_signature(st: &crate::state::AppState, req: Request) -> R
     let k1 = step(key.as_bytes(), format!("{method}{uri}").as_bytes());
     let k2 = step(&k1, date.get(..13).unwrap_or(&date).as_bytes());
     let mut mac = <Hmac<Sha256>>::new_from_slice(&k2).expect("any key length");
+    let max = signed_body_limit(req.extensions().get::<axum::extract::MatchedPath>().map_or("", |m| m.as_str()));
+    let too_large = || ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("signed request body over {} MiB", max >> 20));
+    let announced = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    if announced.is_some_and(|n| n > max) {
+        return Err(too_large());
+    }
     let (parts, body) = req.into_parts();
     let spool_path = st.data_dir.join(format!(".bhsig-{}.part", crate::auth::random_hex(8)));
     let mut buf: Vec<u8> = Vec::new();
     // Deleted on every early return below (and after the handler read it).
     let mut spool: Option<Spool> = None;
     let mut total = 0u64;
-    let max = max_signed_body();
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| ApiError::bad(e.to_string()))?;
         total += chunk.len() as u64;
         if total > max {
-            return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("signed request body over {} MiB", max >> 20)));
+            return Err(too_large());
         }
         mac.update(&chunk);
         if spool.is_none() && buf.len() + chunk.len() > (8 << 20) {
@@ -385,6 +419,48 @@ mod tests {
         assert_eq!(parse_rfc3339_offset("2024-03-01T10:30:15Z"), Some(1_709_289_015));
         assert_eq!(parse_rfc3339_offset("2024-03-01T05:30:15-05:00"), Some(1_709_289_015));
         assert!(parse_rfc3339_offset("nope").is_none());
+        // Fields out of range are refused, not computed with.
+        for bad in [
+            "9223372036854775807-01-01T00:00:00Z",
+            "10000-01-01T00:00:00Z",
+            "2024-9223372036854775807-01T00:00:00Z",
+            "2024-13-01T00:00:00Z",
+            "2024-01-9223372036854775807T00:00:00Z",
+            "2024-01-01T9223372036854775807:00:00Z",
+            "2024-01-01T00:9223372036854775807:00Z",
+            "2024-01-01T00:00:9223372036854775807Z",
+            "2024-01-01T00:00:00+9223372036854775807:00",
+            "2024-01-01T00:00:00+00:9223372036854775807",
+            "2024-01-01T00:00:00+",
+            "2024-01-01T00:00:00+0\u{20ac}",
+        ] {
+            assert!(parse_rfc3339_offset(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn unfinished_files_are_removed_at_startup() {
+        let d = std::env::temp_dir().join(format!("ch-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("uploads")).unwrap();
+        for f in ["uploads/.x.zip.part", "uploads/a.zip", ".agent-1.part", ".bhsig-1.part", "users.json"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        remove_stale_spools(&d);
+        assert!(d.join("uploads/a.zip").exists() && d.join("users.json").exists());
+        assert!(!d.join("uploads/.x.zip.part").exists() && !d.join(".agent-1.part").exists() && !d.join(".bhsig-1.part").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_file_routes_take_large_signed_bodies() {
+        let small = crate::hmac_auth::MAX_SIGNED_BODY as u64;
+        for r in ["/api/v2/file-upload/{id}", "/api/v1/upload", "/api/v1/agent/upload", "/api/v1/restore", "/upload"] {
+            assert_eq!(signed_body_limit(r), max_signed_body(), "{r}");
+        }
+        for r in ["/api/v2/file-upload/start", "/api/v2/file-upload/{id}/end", "/api/v1/query", ""] {
+            assert_eq!(signed_body_limit(r), small, "{r}");
+        }
     }
 }
 

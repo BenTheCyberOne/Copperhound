@@ -162,11 +162,11 @@ export function Simulator() {
     setRunning(true);
     setError(null);
     try {
-      const { request, missing } = await track(fix.prepare());
+      const { request, missing, list: used } = await track(fix.prepare());
       if (missing > 0) notify(`${missing} fix-list item${missing === 1 ? " is" : "s are"} no longer in the graph and were dropped.`, "warn");
       const r = await track(api.simulate(request));
       setResult(r);
-      setResultFor(listKey(fix.list));
+      setResultFor(listKey(used));
     } catch (e) {
       setResult(null);
       setError(errorMessage(e));

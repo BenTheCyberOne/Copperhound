@@ -9,7 +9,9 @@ Released images are on GitHub Container Registry, signed and with an SBOM attach
 (`ghcr.io/benthecyberone/copperhound:<version>`; see
 [Verifying releases](../SECURITY.md#verifying-releases)). The compose file builds from source instead.
 
-`COPPERHOUND_ADMIN_PASSWORD` sets the initial admin password, and
+`COPPERHOUND_ADMIN_PASSWORD` sets the password of the built-in `admin`. While it is set it applies at
+every start, so a password changed in the UI is replaced again at the next restart. Leave it out to have
+one generated on first start and manage it in the UI.
 `COPPERHOUND_PORT` / `COPPERHOUND_HOST` change the published address (default
 `127.0.0.1:8090`, so it can run next to BloodHound on 8080).
 
@@ -17,6 +19,19 @@ Release binaries (Linux x86_64 and arm64, Windows) have the web UI built in:
 `copperhound serve` is all it takes. From source: `cd web && npm ci && npm run build`, then
 `cargo run --release -- serve` (defaults: `127.0.0.1:8080`, data in `./data`). The build compiles
 `web/dist` into the binary; `--web-dir` / `COPPERHOUND_WEB_DIR` serve another built UI instead.
+
+## Without internet access
+
+The server needs no internet connection. Bring the image over on approved media:
+
+```sh
+docker pull ghcr.io/benthecyberone/copperhound:<version>      # on a connected machine
+docker save ghcr.io/benthecyberone/copperhound:<version> -o copperhound.tar
+docker load -i copperhound.tar                                # on the isolated one
+```
+
+Or copy a release binary, which has the web UI and the documentation built in. Verify the download
+before you carry it over ([Verifying releases](../SECURITY.md#verifying-releases)).
 
 ## Users and automation
 
@@ -81,6 +96,17 @@ helm install copperhound deploy/helm/copperhound \
   --set adminPassword=change-me \
   --set ingress.enabled=true --set ingress.host=copperhound.example.com
 ```
+
+Keep your options in a `values.yaml` (`-f values.yaml`) once there are more than a few.
+
+- **Secrets:** `extraEnv` takes values from existing Secrets, `envFrom` whole ones, and
+  `existingAdminSecret` the admin password. `adminPassword` applies at every start, like
+  `COPPERHOUND_ADMIN_PASSWORD` above.
+- **Ingress:** set `env.COPPERHOUND_TRUSTED_PROXIES` to the ingress controller's address range. With
+  `ingress.tls` the chart sets `COPPERHOUND_PUBLIC_URL` for you; if TLS ends elsewhere, set it under `env`.
+- **Built-in HTTPS:** with `env.COPPERHOUND_TLS=self-signed`, also set `probeScheme=HTTPS`.
+- **Network:** `networkPolicy.enabled=true` with `networkPolicy.from` limits who can reach the pod.
+- There is no PodDisruptionBudget on purpose: only one pod is ever Ready, so one would block node drains.
 
 It runs one pod as uid 10001 with a read-only root filesystem and keeps data on a PersistentVolumeClaim
 (kept on uninstall). Size memory for the graph: about 2–3 GB per million objects.

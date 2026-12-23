@@ -9,7 +9,7 @@ use axum::Extension;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ch_analysis::findings::{baseline_in, evaluate_one_in, sort_results, FindingResult, Items, CATALOG};
+use ch_analysis::findings::{baseline_in, sort_results, try_evaluate_one_in, FindingDef, FindingResult, Items, NotEvaluated, CATALOG};
 use ch_analysis::posture::{snapshot_items, Snapshot, SnapshotItems};
 use ch_analysis::simulate::{exposure_in, fix_costs, plan_in, plan_weighted_in, simulate_in, PlanOptions, WeightedZone};
 use ch_engine::EdgeFilter;
@@ -36,6 +36,33 @@ pub fn attack_filter(st: &AppState, g: &Graph) -> EdgeFilter {
     EdgeFilter::traversable(g).unified_tier0(st.settings.lock().analysis.unified_tier0)
 }
 
+/// Evaluate `def` into `found`, or note in `failed` that it could not be: a
+/// failed query, or a bug in evaluating it, says nothing about its items and
+/// does not stop the other findings. `before` runs first (tests).
+#[allow(clippy::too_many_arguments)]
+fn evaluate(
+    g: &Graph,
+    f: &EdgeFilter,
+    def: &'static FindingDef,
+    tier0: &[u32],
+    base: u64,
+    before: &dyn Fn(),
+    found: &mut Vec<FindingResult>,
+    failed: &mut Vec<NotEvaluated>,
+) {
+    let res = crate::state::no_panic(|| {
+        before();
+        try_evaluate_one_in(g, f, def, tier0, base, &ch_query::Cancel::never())
+    });
+    let error = match res {
+        Ok(Ok(r)) => return found.extend(r),
+        Ok(Err(e)) => e,
+        Err(message) => ch_query::QueryError { message, position: None, code: "internal" },
+    };
+    tracing::warn!("finding '{}' could not be evaluated: {}", def.id, error.message);
+    failed.push(NotEvaluated { id: def.id, title: def.title, error });
+}
+
 pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
     let Some(generation) = st.graph.read_recursive().as_ref().map(|l| l.generation) else { return };
     // Runs are numbered: marks changed since an earlier run started make its
@@ -50,94 +77,104 @@ pub fn start_analysis(st: &Arc<AppState>, record_posture: bool) {
     }
     let st = st.clone();
     std::thread::spawn(move || {
-        let t = Instant::now();
-        let newest = |st: &AppState| st.analysis_run.load(Ordering::SeqCst) == run;
-        // Hold the graph read lock per step only, so marks / installs (writers)
-        // never wait for the whole analysis.
-        let current = |st: &AppState| -> bool { st.graph.read_recursive().as_ref().is_some_and(|l| l.generation == generation) };
-        let (snapshot_id, tier0, base) = {
-            let guard = st.graph.read_recursive();
-            let Some(l) = guard.as_ref().filter(|l| l.generation == generation) else { return };
-            let tier0 = l.graph.nodes_with_flag(flags::TIER0);
-            let base = baseline_in(&l.graph, &attack_filter(&st, &l.graph), &tier0);
-            (l.snapshot_id(), tier0, base)
-        };
-        let unified = st.settings.lock().analysis.unified_tier0;
-        let cancel = ch_query::Cancel::never();
-        let mut findings = Vec::new();
-        for (i, def) in CATALOG.iter().enumerate() {
-            {
-                let mut a = st.analysis.write();
-                if let Analysis::Computing { generation: gen, progress } = &mut *a {
-                    if *gen == generation {
-                        *progress = (90 * i / CATALOG.len()) as u8;
-                    }
-                }
-            }
-            if !newest(&st) {
-                return;
-            }
-            let guard = st.graph.read_recursive();
-            let Some(l) = guard.as_ref().filter(|l| l.generation == generation) else { return };
-            let f = EdgeFilter::traversable(&l.graph).unified_tier0(unified);
-            findings.extend(evaluate_one_in(&l.graph, &f, def, &tier0, base, &cancel));
-        }
-        sort_results(&mut findings);
-        let mut new_snapshot = false;
-        // Whichever run finishes records the snapshot an ingest asked for,
-        // also when the run the ingest started gave way to a later one.
-        if newest(&st) && current(&st) && st.posture_pending.swap(false, Ordering::SeqCst) {
-            let guard = st.graph.read_recursive();
-            if let Some(l) = guard.as_ref().filter(|l| l.generation == generation) {
-                match record(&st, &l.graph, &snapshot_id, &tier0, &findings) {
-                    Ok(new) => new_snapshot = new,
-                    Err(e) => tracing::warn!("posture snapshot failed: {e:#}"),
-                }
-            }
-        }
-        let result =
-            Arc::new(AnalysisResult { generation, snapshot_id, computed_ms: t.elapsed().as_secs_f64() * 1e3, findings });
-        {
+        if let Err(error) = crate::state::no_panic(|| run_analysis(&st, run, generation)) {
+            tracing::error!("analysis: {error}");
             let mut a = st.analysis.write();
-            // A newer graph may have been installed meanwhile; keep only current results.
-            if newest(&st) && matches!(&*a, Analysis::Computing { generation: gen, .. } if *gen == generation) {
-                *a = Analysis::Ready(result.clone());
-                tracing::info!("analysis ready in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
-            } else if !new_snapshot {
-                return;
-            }
-        }
-        // Change alerts: once per new posture snapshot (i.e. after each ingest),
-        // sent by the run that recorded it even when a mark has started another.
-        if new_snapshot {
-            let guard = st.graph.read_recursive();
-            if let Some(l) = guard.as_ref().filter(|l| l.generation == generation) {
-                let accepted = crate::risk::active_for(&st, &result.findings, &l.graph);
-                crate::alerts::after_snapshot(&st, &l.graph, &result.snapshot_id, &tier0, &result.findings);
-                drop(guard);
-                crate::siem::after_snapshot(&st, &result.snapshot_id, &result.findings, &accepted);
+            if st.analysis_run.load(Ordering::SeqCst) == run && matches!(*a, Analysis::Computing { .. }) {
+                *a = Analysis::Failed { generation, error };
             }
         }
     });
 }
 
+/// Analysis run number `run`, for the graph of `generation`.
+fn run_analysis(st: &Arc<AppState>, run: u64, generation: u64) {
+    let t = Instant::now();
+    crate::state::at(st, "analysis");
+    let newest = |st: &AppState| st.analysis_run.load(Ordering::SeqCst) == run;
+    // Hold the graph read lock per step only, so marks / installs (writers)
+    // never wait for the whole analysis.
+    let current = |st: &AppState| -> bool { st.graph.read_recursive().as_ref().is_some_and(|l| l.generation == generation) };
+    let (snapshot_id, tier0, base) = {
+        let guard = st.graph.read_recursive();
+        let Some(l) = guard.as_ref().filter(|l| l.generation == generation) else { return };
+        let tier0 = l.graph.nodes_with_flag(flags::TIER0);
+        let base = baseline_in(&l.graph, &attack_filter(st, &l.graph), &tier0);
+        (l.snapshot_id(), tier0, base)
+    };
+    let unified = st.settings.lock().analysis.unified_tier0;
+    let (mut findings, mut not_evaluated) = (Vec::new(), Vec::new());
+    for (i, def) in CATALOG.iter().enumerate() {
+        {
+            let mut a = st.analysis.write();
+            if let Analysis::Computing { generation: gen, progress } = &mut *a {
+                if *gen == generation {
+                    *progress = (90 * i / CATALOG.len()) as u8;
+                }
+            }
+        }
+        if !newest(st) {
+            return;
+        }
+        let guard = st.graph.read_recursive();
+        let Some(l) = guard.as_ref().filter(|l| l.generation == generation) else { return };
+        let f = EdgeFilter::traversable(&l.graph).unified_tier0(unified);
+        evaluate(&l.graph, &f, def, &tier0, base, &|| crate::state::at(st, def.id), &mut findings, &mut not_evaluated);
+    }
+    sort_results(&mut findings);
+    let mut new_snapshot = false;
+    // Whichever run finishes records the snapshot an ingest asked for,
+    // also when the run the ingest started gave way to a later one.
+    if newest(st) && current(st) && st.posture_pending.swap(false, Ordering::SeqCst) {
+        let guard = st.graph.read_recursive();
+        if let Some(l) = guard.as_ref().filter(|l| l.generation == generation) {
+            match record(st, &l.graph, &snapshot_id, &tier0, &findings, &not_evaluated) {
+                Ok(new) => new_snapshot = new,
+                Err(e) => tracing::warn!("posture snapshot failed: {e:#}"),
+            }
+        }
+    }
+    crate::state::at(st, "recorded");
+    let result =
+        Arc::new(AnalysisResult { generation, snapshot_id, computed_ms: t.elapsed().as_secs_f64() * 1e3, findings, not_evaluated });
+    {
+        let mut a = st.analysis.write();
+        // A newer graph may have been installed meanwhile; keep only current results.
+        if newest(st) && matches!(&*a, Analysis::Computing { generation: gen, .. } if *gen == generation) {
+            *a = Analysis::Ready(result.clone());
+            tracing::info!("analysis ready in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+        } else if !new_snapshot {
+            return;
+        }
+    }
+    // Change alerts: once per new posture snapshot (i.e. after each ingest),
+    // sent by the run that recorded it even when a mark has started another.
+    if new_snapshot {
+        let guard = st.graph.read_recursive();
+        if let Some(l) = guard.as_ref().filter(|l| l.generation == generation) {
+            let accepted = crate::risk::active_for(st, &result.findings, &l.graph);
+            crate::alerts::after_snapshot(st, &l.graph, &result.snapshot_id, &tier0, &result.findings);
+            drop(guard);
+            crate::siem::after_snapshot(st, &result.snapshot_id, &result.findings, &accepted);
+        }
+    }
+}
+
 fn severity_counts(findings: &[FindingResult]) -> BTreeMap<String, u64> {
     let mut m: BTreeMap<String, u64> = ["critical", "high", "medium", "low"].iter().map(|s| (s.to_string(), 0)).collect();
     for f in findings {
-        let s = serde_json::to_value(f.def.severity).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        *m.entry(s).or_default() += 1;
+        *m.entry(crate::posture::severity_key(f.def.severity).to_string()).or_default() += 1;
     }
     m
 }
 
 /// Append a posture snapshot; `Ok(false)` if `snapshot_id` was already recorded.
-fn record(st: &AppState, g: &Graph, snapshot_id: &str, tier0: &[u32], findings: &[FindingResult]) -> anyhow::Result<bool> {
-    let mut history: Vec<Snapshot> = load_json(&st.posture_path());
-    if history.iter().any(|s| s.snapshot_id == snapshot_id) {
+fn record(st: &AppState, g: &Graph, snapshot_id: &str, tier0: &[u32], findings: &[FindingResult], not_evaluated: &[NotEvaluated]) -> anyhow::Result<bool> {
+    if crate::posture::history(st).iter().any(|s| s.snapshot_id == snapshot_id) {
         return Ok(false);
     }
     let rep = exposure_in(g, &attack_filter(st, g), tier0, &Removal::default(), 0);
-    history.push(Snapshot {
+    let snapshot = Snapshot {
         snapshot_id: snapshot_id.to_string(),
         created_at: now_rfc3339(),
         nodes: g.node_count() as u64,
@@ -149,21 +186,26 @@ fn record(st: &AppState, g: &Graph, snapshot_id: &str, tier0: &[u32], findings: 
         findings: severity_counts(findings),
         finding_counts: findings.iter().map(|f| (f.def.id.to_string(), f.items.len() as u64)).collect(),
         scores: {
-            let (counts, accepted, not_checked) = score_inputs(st, g, findings);
+            let (counts, accepted, not_checked) = score_inputs(st, g, findings, not_evaluated);
             ch_analysis::frameworks::scores(&ch_analysis::frameworks::Inputs { counts: &counts, accepted: &accepted, not_checked: &not_checked })
         },
         kinds: ch_analysis::posture::collected_kind_counts(g),
-    });
+    };
     store_json(&st.snapshot_items_path(snapshot_id), &snapshot_items(g, findings))?;
-    store_json(&st.posture_path(), &history)?;
-    Ok(true)
+    crate::posture::change(st, |history| {
+        let new = !history.iter().any(|s| s.snapshot_id == snapshot_id);
+        if new {
+            history.push(crate::posture::Recorded { snapshot, not_evaluated: not_evaluated.iter().map(|n| n.id.to_string()).collect() });
+        }
+        new
+    })
 }
 
 /// Item counts, accepted findings and not-checked findings for the scores.
-fn score_inputs(st: &AppState, g: &Graph, findings: &[FindingResult]) -> (BTreeMap<String, u64>, HashSet<String>, HashSet<String>) {
+fn score_inputs(st: &AppState, g: &Graph, findings: &[FindingResult], not_evaluated: &[NotEvaluated]) -> (BTreeMap<String, u64>, HashSet<String>, HashSet<String>) {
     let counts = findings.iter().map(|f| (f.def.id.to_string(), f.items.len() as u64)).collect();
     let accepted = crate::risk::active_for(st, findings, g).into_keys().collect();
-    let not_checked = ch_analysis::coverage::gaps(g).iter().flat_map(|gap| gap.findings.iter().map(|f| f.id.to_string())).collect();
+    let not_checked = ch_analysis::coverage::gaps(g).iter().flat_map(|gap| gap.findings.iter().map(|f| f.id.to_string())).chain(not_evaluated.iter().map(|n| n.id.to_string())).collect();
     (counts, accepted, not_checked)
 }
 
@@ -177,7 +219,7 @@ pub async fn compliance(State(st): St, Extension(who): Extension<Principal>, Que
     let res = tokio::task::spawn_blocking(move || {
         let (list, env) = scoped_findings(&st, &who, &a, q.env.as_deref())?;
         let l = loaded_for(&st, &who, a.generation)?;
-        let (counts, accepted, not_checked) = score_inputs(&st, &l.graph, &list);
+        let (counts, accepted, not_checked) = score_inputs(&st, &l.graph, &list, &a.not_evaluated);
         let i = ch_analysis::frameworks::Inputs { counts: &counts, accepted: &accepted, not_checked: &not_checked };
         let frameworks: Vec<_> = ch_analysis::frameworks::FRAMEWORKS.iter().map(|fw| ch_analysis::frameworks::assess(fw, &i)).collect();
         Ok::<_, ApiError>(Json(json!({
@@ -216,24 +258,34 @@ fn start_view_analysis(v: &Arc<crate::view::View>, unified: bool) {
     }
     let v = v.clone();
     std::thread::spawn(move || {
-        let t = Instant::now();
-        let g = &v.loaded.graph;
-        let tier0 = g.nodes_with_flag(flags::TIER0);
-        let f = EdgeFilter::traversable(g).unified_tier0(unified);
-        let base = baseline_in(g, &f, &tier0);
-        let cancel = ch_query::Cancel::never();
-        let mut findings = Vec::new();
-        for (i, def) in CATALOG.iter().enumerate() {
-            if let Analysis::Computing { progress, .. } = &mut *v.analysis.write() {
-                *progress = (100 * i / CATALOG.len()) as u8;
-            }
-            findings.extend(evaluate_one_in(g, &f, def, &tier0, base, &cancel));
+        if let Err(error) = crate::state::no_panic(|| run_view_analysis(&v, unified)) {
+            tracing::error!("analysis of environment view {}: {error}", v.envs.join(","));
+            *v.analysis.write() = Analysis::Failed { generation: v.loaded.generation, error };
         }
-        sort_results(&mut findings);
-        let r = AnalysisResult { generation: v.loaded.generation, snapshot_id: v.loaded.snapshot_id(), computed_ms: t.elapsed().as_secs_f64() * 1e3, findings };
-        *v.analysis.write() = Analysis::Ready(Arc::new(r));
-        tracing::info!("analysis of environment view {} ready in {:.0} ms", v.envs.join(","), t.elapsed().as_secs_f64() * 1e3);
     });
+}
+
+fn run_view_analysis(v: &crate::view::View, unified: bool) {
+    let t = Instant::now();
+    let g = &v.loaded.graph;
+    let tier0 = g.nodes_with_flag(flags::TIER0);
+    let f = EdgeFilter::traversable(g).unified_tier0(unified);
+    let base = baseline_in(g, &f, &tier0);
+    let (mut findings, mut not_evaluated) = (Vec::new(), Vec::new());
+    for (i, def) in CATALOG.iter().enumerate() {
+        if let Analysis::Computing { progress, .. } = &mut *v.analysis.write() {
+            *progress = (100 * i / CATALOG.len()) as u8;
+        }
+        evaluate(g, &f, def, &tier0, base, &|| (), &mut findings, &mut not_evaluated);
+    }
+    sort_results(&mut findings);
+    let r = AnalysisResult { generation: v.loaded.generation, snapshot_id: v.loaded.snapshot_id(), computed_ms: t.elapsed().as_secs_f64() * 1e3, findings, not_evaluated };
+    *v.analysis.write() = Analysis::Ready(Arc::new(r));
+    tracing::info!("analysis of environment view {} ready in {:.0} ms", v.envs.join(","), t.elapsed().as_secs_f64() * 1e3);
+}
+
+fn analysis_failed(error: &str) -> Response {
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("the analysis stopped: {error}; rebuild the graph to try again")).into_response()
 }
 
 /// `202 {"status":"computing"}` until analysis of what `who` sees is ready.
@@ -247,6 +299,7 @@ pub(crate) fn ready(st: &AppState, who: &Principal) -> Result<Arc<AnalysisResult
             Analysis::Ready(r) => return Ok(r.clone()),
             Analysis::Computing { progress, .. } => Some(*progress),
             Analysis::Idle => None,
+            Analysis::Failed { error, .. } => return Err(analysis_failed(error)),
         };
         if state.is_none() {
             start_view_analysis(&v, st.settings.lock().analysis.unified_tier0);
@@ -257,6 +310,7 @@ pub(crate) fn ready(st: &AppState, who: &Principal) -> Result<Arc<AnalysisResult
     match (&*st.analysis.read(), gen) {
         (_, None) => Err(ApiError::new(StatusCode::CONFLICT, "no graph loaded yet").into_response()),
         (Analysis::Ready(r), Some(g)) if r.generation == g => Ok(r.clone()),
+        (Analysis::Failed { generation, error }, Some(g)) if *generation == g => Err(analysis_failed(error)),
         (Analysis::Computing { progress, .. }, _) => {
             Err((StatusCode::ACCEPTED, Json(json!({"status": "computing", "progress": progress}))).into_response())
         }
@@ -384,6 +438,7 @@ pub async fn findings(State(st): St, Extension(who): Extension<Principal>, Query
                 "summary": severity_counts(&open),
                 "summary_all": severity_counts(&list),
                 "accepted_count": list.len() - open.len(),
+                "not_evaluated": a.not_evaluated.iter().map(|n| json!({"id": n.id, "title": n.title, "error": n.error.message})).collect::<Vec<_>>(),
                 "findings": rows,
             }))
             .into_response()
@@ -406,6 +461,7 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
         Ok(a) => a,
     };
     let generation = a.generation;
+    let unknown = a.not_evaluated.iter().find(|n| n.id == id).map(|n| n.error.message.clone());
     let list = match q.env.as_deref() {
         None | Some("") => a.findings.clone(),
         Some(env) => {
@@ -420,6 +476,9 @@ pub async fn finding(State(st): St, Extension(who): Extension<Principal>, Path(i
         }
     };
     let Some(f) = list.into_iter().find(|f| f.def.id == id) else {
+        if let Some(e) = unknown {
+            return ApiError::new(StatusCode::NOT_FOUND, format!("finding '{id}' could not be evaluated: {e}")).into_response();
+        }
         return ApiError::new(StatusCode::NOT_FOUND, format!("no finding '{id}' in this snapshot or environment")).into_response();
     };
     let (offset, limit) = (q.offset.unwrap_or(0), q.limit.unwrap_or(100).min(5000));
@@ -502,6 +561,7 @@ pub(crate) fn zone_members(st: &AppState, l: &crate::state::Loaded, zone: &str) 
     // Objects revoked in zone review stay out of the zone.
     let revoked = crate::zonereview::revoked(st, zone);
     let (def, res) = zone_selector_run(st, g, zone)?;
+    crate::state::at(st, "zone-selector");
     let res = res.map(|mut nodes| {
         if !revoked.is_empty() {
             nodes.retain(|&n| !revoked.contains(&g.oid(n).to_ascii_uppercase()));
@@ -1172,7 +1232,7 @@ async fn plan_weighted_api(st: Arc<AppState>, who: Principal, r: PlanReq) -> Res
 // -------------------------------------------------------------- posture
 
 pub async fn posture(State(st): St) -> Json<Value> {
-    let history: Vec<Snapshot> = load_json(&st.posture_path());
+    let history = crate::posture::history(&st);
     Json(serde_json::to_value(history).unwrap_or(Value::Null))
 }
 
@@ -1263,15 +1323,18 @@ pub async fn posture_diff(State(st): St, Query(q): Query<DiffQ>) -> Result<Json<
     if !valid_snapshot_id(&q.from) || !valid_snapshot_id(&q.to) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid snapshot id"));
     }
+    let history = crate::posture::history(&st);
     let load = |id: &str| -> Result<SnapshotItems, ApiError> {
         let p = st.snapshot_items_path(id);
         if !p.exists() {
             return Err(ApiError::new(StatusCode::NOT_FOUND, format!("no snapshot '{id}'")));
         }
-        Ok(load_json(&p))
+        Ok(match history.iter().position(|s| s.snapshot_id == id) {
+            Some(at) => crate::posture::items(&st, &history, at),
+            None => load_json(&p),
+        })
     };
     let (a, b) = (load(&q.from)?, load(&q.to)?);
-    let history: Vec<Snapshot> = load_json(&st.posture_path());
     let kinds = |id: &str| history.iter().find(|s| s.snapshot_id == id).map(|s| s.kinds.clone()).unwrap_or_default();
     let drops = ch_analysis::posture::data_drops(&kinds(&q.from), &kinds(&q.to));
     Ok(Json(json!({"from": q.from, "to": q.to, "data_drops": drops, "findings": ch_analysis::posture::diff_with_data(&a, &b, &drops, 200)})))
@@ -1285,13 +1348,16 @@ pub async fn finding_history(State(st): St, Path(id): Path<String>) -> Result<Js
     }
     let st2 = st.clone();
     let out = tokio::task::spawn_blocking(move || {
-        let history: Vec<Snapshot> = load_json(&st2.posture_path());
+        let history = crate::posture::history(&st2);
+        // Snapshots in which it could not be evaluated have no point.
+        let unknown = |s: &crate::posture::Recorded| s.not_evaluated.contains(&id);
         let points: Vec<Value> = history
             .iter()
+            .filter(|s| !unknown(s))
             .map(|s| json!({"snapshot_id": s.snapshot_id, "created_at": s.created_at, "count": s.finding_counts.get(&id).copied().unwrap_or(0)}))
             .collect();
         // Latest two snapshots with stored items.
-        let with_items: Vec<&Snapshot> = history.iter().rev().filter(|s| st2.snapshot_items_path(&s.snapshot_id).exists()).take(2).collect();
+        let with_items: Vec<&crate::posture::Recorded> = history.iter().rev().filter(|s| !unknown(s) && st2.snapshot_items_path(&s.snapshot_id).exists()).take(2).collect();
         let change = if let [to, from] = with_items.as_slice() {
             let a: SnapshotItems = load_json(&st2.snapshot_items_path(&from.snapshot_id));
             let b: SnapshotItems = load_json(&st2.snapshot_items_path(&to.snapshot_id));
@@ -1300,18 +1366,24 @@ pub async fn finding_history(State(st): St, Path(id): Path<String>) -> Result<Js
             let nodes = ch_analysis::findings::CATALOG.iter().any(|d| d.id == id && d.kind == ch_analysis::findings::ItemKind::Nodes);
             let items = |s: &'_ SnapshotItems| ch_analysis::posture::as_nodes(s.findings.get(&id).unwrap_or(&empty), nodes).into_owned();
             let (fa, fb) = (items(&a), items(&b));
-            let added: Vec<&String> = fb.iter().filter(|(k, _)| !fa.contains_key(*k)).map(|(_, l)| l).collect();
-            let removed: Vec<&String> = fa.iter().filter(|(k, _)| !fb.contains_key(*k)).map(|(_, l)| l).collect();
+            let cut = |s: &SnapshotItems, m: &BTreeMap<String, String>| {
+                s.truncated.as_ref().map_or(m.len() >= ch_analysis::posture::MAX_ITEMS_PER_FINDING, |t| t.contains(&id))
+            };
+            let added: Vec<&String> = fb.iter().filter(|(k, _)| !fa.contains_key(*k) && a.covers(&id, k)).map(|(_, l)| l).collect();
+            let removed: Vec<&String> = fa.iter().filter(|(k, _)| !fb.contains_key(*k) && b.covers(&id, k)).map(|(_, l)| l).collect();
             json!({
                 "from": from.snapshot_id, "to": to.snapshot_id, "from_at": from.created_at, "to_at": to.created_at,
                 "added": added.len(), "removed": removed.len(),
                 "added_sample": added.iter().take(50).collect::<Vec<_>>(),
                 "removed_sample": removed.iter().take(50).collect::<Vec<_>>(),
+                // More items than a snapshot keeps: changes among the others are not counted.
+                "truncated": cut(&a, &fa) || cut(&b, &fb),
             })
         } else {
             Value::Null
         };
-        json!({"id": id, "points": points, "latest_change": change})
+        let not_evaluated: Vec<&str> = history.iter().filter(|s| unknown(s)).map(|s| s.snapshot_id.as_str()).collect();
+        json!({"id": id, "points": points, "latest_change": change, "not_evaluated": not_evaluated})
     })
     .await
     .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))?;
@@ -1322,13 +1394,14 @@ pub async fn delete_snapshot(State(st): St, Path(id): Path<String>) -> Result<Js
     if !valid_snapshot_id(&id) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid snapshot id"));
     }
-    let mut history: Vec<Snapshot> = load_json(&st.posture_path());
-    let before = history.len();
-    history.retain(|s| s.snapshot_id != id);
-    if history.len() == before {
+    let found = crate::posture::change(&st, |history| {
+        let before = history.len();
+        history.retain(|s| s.snapshot_id != id);
+        history.len() != before
+    })?;
+    if !found {
         return Err(ApiError::new(StatusCode::NOT_FOUND, format!("no snapshot '{id}'")));
     }
-    store_json(&st.posture_path(), &history)?;
     let _ = std::fs::remove_file(st.snapshot_items_path(&id));
     crate::history::remove(&st, &id);
     Ok(Json(json!({})))
@@ -1421,7 +1494,8 @@ pub fn render_report_in(
     plan_steps: usize,
     items: usize,
 ) -> Result<(Vec<u8>, String), ApiError> {
-    let posture: Vec<Snapshot> = if with_posture { load_json(&st.posture_path()) } else { Vec::new() };
+    let unknown: Vec<&str> = res.not_evaluated.iter().map(|n| n.id).collect();
+    let posture: Vec<Snapshot> = if with_posture { crate::posture::history_without(st, &unknown) } else { Vec::new() };
     let g = &l.graph;
     let tier0 = g.nodes_with_flag(flags::TIER0);
     let filter = attack_filter(st, g);
@@ -1450,6 +1524,9 @@ pub fn render_report_in(
     };
     let snap = l.snapshot_id();
     let title = title.filter(|t| !t.trim().is_empty()).unwrap_or("Attack path assessment");
+    // Never a clean bill of health for what was not looked at.
+    let incomplete = format!("{title} (incomplete: {} could not be evaluated)", res.not_evaluated.iter().map(|n| n.title).collect::<Vec<_>>().join("; "));
+    let title = if unknown.is_empty() { title } else { &incomplete };
     let generated = now_rfc3339();
     let acc = crate::risk::active_for(st, &res.findings, g);
     let open: Vec<FindingResult> = res.findings.iter().filter(|f| !acc.contains_key(f.def.id)).cloned().collect();
@@ -1522,7 +1599,7 @@ pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q
     let st2 = st.clone();
     let body = tokio::task::spawn_blocking(move || {
         let (findings, env) = scoped_findings(&st2, &who, &res, q.env.as_deref())?;
-        let res = AnalysisResult { generation: res.generation, snapshot_id: res.snapshot_id.clone(), computed_ms: res.computed_ms, findings };
+        let res = AnalysisResult { generation: res.generation, snapshot_id: res.snapshot_id.clone(), computed_ms: res.computed_ms, findings, not_evaluated: res.not_evaluated.clone() };
         let title = match (&q.title, &env) {
             (Some(t), _) if !t.trim().is_empty() => t.clone(),
             (_, Some(e)) => format!("Attack path assessment — {}", e.name),
@@ -1560,6 +1637,177 @@ pub async fn report(State(st): St, Extension(who): Extension<Principal>, Query(q
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn data_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("ch-analysis-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        ch_synth::generate(&ch_synth::SynthConfig { users: 200, computers: 40, groups: 40, seed: 3 }, &d.join("in")).unwrap();
+        d
+    }
+
+    /// Install the graph of `data`/in as snapshot `id`; with `run`, analyse it to the end.
+    fn install(st: &Arc<AppState>, data: &std::path::Path, id: &str, run: bool) {
+        let g = ch_ingest::build_graph(&[data.join("in")], &Default::default()).unwrap().graph;
+        st.install(g, data.join("srv").join("graphs").join(id));
+        if run {
+            start_analysis(st, true);
+            wait(st, &|| current_analysis(st).is_some());
+        }
+    }
+
+    fn wait(_: &AppState, done: &dyn Fn() -> bool) {
+        let t = Instant::now();
+        while !done() {
+            assert!(t.elapsed().as_secs() < 60, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn alert_state(st: &AppState) -> crate::alerts::PostureView {
+        serde_json::from_slice(&std::fs::read(st.notify.alert_state_path()).unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// A finding that could not be evaluated is unknown: neither resolved now
+    /// nor new when it works again, in posture, alerts, SIEM events or reports.
+    #[test]
+    fn a_failed_finding_is_not_a_resolved_one() {
+        let data = data_dir("failed");
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        st.notify.rules.lock().enabled = true;
+        st.siem.config.lock().enabled = true;
+        install(&st, &data, "g-1", true);
+        wait(&st, &|| alert_state(&st).snapshot_id == "g-1");
+        let a = current_analysis(&st).unwrap();
+        let f = a.findings.iter().find(|f| matches!(f.def.severity, ch_analysis::findings::Severity::Critical | ch_analysis::findings::Severity::High)).expect("a serious finding").def;
+        let n = a.findings.iter().find(|x| x.def.id == f.id).unwrap().items.len() as u64;
+        let first = alert_state(&st);
+
+        st.hooks.lock().insert(f.id, Box::new(|| panic!("a bug in one finding")));
+        install(&st, &data, "g-2", true);
+        wait(&st, &|| alert_state(&st).snapshot_id == "g-2");
+        let b = current_analysis(&st).unwrap();
+        assert_eq!(b.not_evaluated.iter().map(|x| x.id).collect::<Vec<_>>(), [f.id]);
+        assert_eq!(b.findings.len(), a.findings.len() - 1, "the others are there");
+        let h = crate::posture::history(&st);
+        assert_eq!((h[1].not_evaluated.as_slice(), h[1].finding_counts[f.id]), (&[f.id.to_string()][..], n));
+        assert_eq!(h[1].findings, h[0].findings, "severity counts, and so the grade");
+        let raw: Value = load_json(&st.posture_path());
+        assert!(raw[1]["finding_counts"].get(f.id).is_none(), "stored as unknown");
+        let (x, y) = (crate::posture::items(&st, &h, 0), crate::posture::items(&st, &h, 1));
+        assert!(ch_analysis::posture::diff(&x, &y, 10).iter().all(|d| d.id != f.id));
+        assert_eq!((alert_state(&st).grade, alert_state(&st).finding_counts.get(f.id)), (first.grade, first.finding_counts.get(f.id)));
+        let m = crate::schedule::summary_message(&st, &b, "Weekly");
+        assert_eq!((m.data["delta"]["resolved_findings"].clone(), m.data["not_evaluated"].clone()), (json!([]), json!([f.id])));
+        assert_eq!(m.data["grade"], first.grade.to_string());
+        let (md, _) = render_report(&st, &b, "md", ReportKind::Executive, None, 0, 5).map_err(|_| "report").unwrap();
+        let md = String::from_utf8(md).unwrap();
+        assert!(md.contains("incomplete: ") && !md.contains("Resolved"), "{md}");
+
+        // It works again: not a new finding.
+        install(&st, &data, "g-3", true);
+        wait(&st, &|| alert_state(&st).snapshot_id == "g-3");
+        assert!(st.notify.alert_log.recent(10).is_empty(), "{:?}", st.notify.alert_log.recent(10));
+        wait(&st, &|| st.siem.read_after(0, 5000, usize::MAX).0.iter().filter(|e| e.kind == "posture").count() == 3);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut events = st.siem.read_after(0, 5000, usize::MAX).0;
+        events.retain(|e| e.data["snapshot_id"] != "g-1");
+        assert!(!events.is_empty());
+        assert!(events.iter().all(|e| e.kind != "finding" || e.action != "resolved"));
+        let of: Vec<_> = events.iter().filter(|e| e.data["finding_id"] == f.id).collect();
+        assert!(of.iter().all(|e| e.data["added"] == 0 && e.data["removed"] == 0), "{of:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A bug outside the findings ends the run with an error, not "computing" for ever.
+    #[test]
+    fn a_panic_does_not_leave_the_analysis_computing() {
+        let data = data_dir("panic");
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        install(&st, &data, "g-1", false);
+        st.hooks.lock().insert("analysis", Box::new(|| panic!("a bug")));
+        start_analysis(&st, true);
+        wait(&st, &|| matches!(*st.analysis.read(), Analysis::Failed { .. }));
+        let who = Principal { username: "t".into(), role: crate::auth::Role::Admin, via_token: false, envs: None };
+        assert_eq!(ready(&st, &who).err().unwrap().status(), StatusCode::INTERNAL_SERVER_ERROR);
+        start_analysis(&st, false);
+        wait(&st, &|| ready(&st, &who).is_ok());
+        assert_eq!(crate::posture::history(&st).len(), 1, "the snapshot is still recorded");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A mark that starts another run after the snapshot was recorded does not
+    /// swallow the alerts of that snapshot (B34).
+    #[test]
+    fn alerts_are_sent_by_the_run_that_recorded_the_snapshot() {
+        let data = data_dir("mark");
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        install(&st, &data, "g-1", false);
+        let st2 = st.clone();
+        st.hooks.lock().insert("recorded", Box::new(move || start_analysis(&st2, false)));
+        start_analysis(&st, true);
+        wait(&st, &|| alert_state(&st).snapshot_id == "g-1");
+        wait(&st, &|| current_analysis(&st).is_some());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A decision made while the selector runs is not lost to the cache (B56).
+    #[test]
+    fn a_review_during_the_selector_run_counts() {
+        let data = data_dir("review");
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        install(&st, &data, "g-1", false);
+        st.zones.lock().push(ZoneDef { id: "z-1".into(), name: "Z".into(), description: String::new(), selector: "MATCH (u:User) RETURN u".into(), color: String::new(), objects: vec![] });
+        let guard = st.graph.read_recursive();
+        let l = guard.as_ref().unwrap();
+        let user = (0..l.graph.node_count() as u32).find(|&n| l.graph.kind_name(n) == "User").unwrap();
+        let (st2, oid) = (st.clone(), l.graph.oid(user).to_string());
+        st.hooks.lock().insert("zone-selector", Box::new(move || {
+            crate::zonereview::set_status(&st2, "z-1", &[oid], Some("revoked"), "t", "").unwrap();
+            st2.zone_cache.lock().retain(|(_, z), _| z != "z-1");
+        }));
+        assert!(zone_members(&st, l, "z-1").map_err(|_| "zone").unwrap().contains(&user), "read before the decision");
+        assert!(!zone_members(&st, l, "z-1").map_err(|_| "zone").unwrap().contains(&user));
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Old edge keys (B48), items past the cut of a long list (A7) and failed
+    /// evaluations (A14) are not changes.
+    #[tokio::test]
+    async fn finding_history_reports_real_changes_only() {
+        let data = std::env::temp_dir().join(format!("ch-find-hist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (st, _) = AppState::new(data.clone(), None).unwrap();
+        let snap = |id: &str, failed: &[&str]| json!({"snapshot_id": id, "created_at": "2026-12-01T00:00:00Z", "nodes": 1, "edges": 1, "tier0": 1,
+            "exposed_principals": 0, "total_principals": 1, "exposure_percent": 0.0, "findings": {}, "finding_counts": {}, "not_evaluated": failed});
+        let put = |snaps: Value| store_json(&st.posture_path(), &snaps).unwrap();
+        let items = |id: &str, finding: &str, keys: &[&str], cut: bool| {
+            let m: serde_json::Map<String, Value> = keys.iter().map(|k| (k.to_string(), json!(k))).collect();
+            let v = json!({"findings": {finding: m}, "truncated": if cut { json!([finding]) } else { json!([]) }});
+            store_json(&st.snapshot_items_path(id), &v).unwrap();
+        };
+        let get = |id: &str| finding_history(State(st.clone()), Path(id.to_string()));
+        put(json!([snap("g-1", &[]), snap("g-2", &[])]));
+        items("g-1", "coerce-to-tgt", &["A|CoerceToTGT|D", "B|CoerceToTGT|D"], false);
+        items("g-2", "coerce-to-tgt", &["A", "C"], false);
+        let v = get("coerce-to-tgt").await.map_err(|_| "history").unwrap().0;
+        assert_eq!((v["latest_change"]["added_sample"].clone(), v["latest_change"]["removed_sample"].clone()), (json!(["C"]), json!(["B|CoerceToTGT|D"])));
+        assert_eq!(v["latest_change"]["truncated"], false);
+
+        let id = "asrep-roastable";
+        items("g-1", id, &["a", "b", "c"], true);
+        items("g-2", id, &["a", "c", "d"], true);
+        let v = get(id).await.map_err(|_| "history").unwrap().0;
+        let c = &v["latest_change"];
+        assert_eq!((c["added"].as_u64(), c["removed_sample"].clone(), c["truncated"].as_bool()), (Some(0), json!(["b"]), Some(true)), "{v}");
+
+        // Compared with the last snapshot that has a result.
+        put(json!([snap("g-1", &[]), snap("g-2", &[]), snap("g-3", &[id])]));
+        items("g-3", "coerce-to-tgt", &[], false);
+        let v = get(id).await.map_err(|_| "history").unwrap().0;
+        assert_eq!((v["points"].as_array().unwrap().len(), v["latest_change"]["to"].clone(), v["not_evaluated"].clone()), (2, json!("g-2"), json!(["g-3"])));
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     /// Node ids of findings are only looked up in the graph they came from.
     #[tokio::test]

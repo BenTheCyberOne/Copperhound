@@ -381,7 +381,9 @@ pub struct ChokeEdge {
     pub dst: u32,
     pub kind: u16,
     /// Principals (fractionally, split across equal-length paths) whose shortest
-    /// attack paths to Tier Zero traverse this edge.
+    /// attack paths to Tier Zero traverse this edge. Parallel edges between two
+    /// objects are separate fixes and separate paths, so they split the flow of
+    /// that pair: removing one of them alone cuts nobody off.
     pub flow: f64,
 }
 

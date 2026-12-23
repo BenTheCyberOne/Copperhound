@@ -43,13 +43,15 @@ fn fixture(d: &Path, with_policies: bool) {
         user("plain", T, true),
         user("disabled-admin", T, false),
         user("other-admin", T2, true),
+        // State not collected.
+        {"kind": "AZUser", "data": {"id": "no-state", "userPrincipalName": "no-state@x.com", "tenantId": T}},
         group("g-admins"),
         members("g-admins", &["a-grp"]),
         role(GA, T, "Global Administrator"),
         role(RR, T, "Reports Reader"),
         role(GA, T2, "Global Administrator"),
         assign(GA, T, &["a-covered", "a-break", "g-admins", "disabled-admin"]),
-        assign(RR, T, &["reader"]),
+        assign(RR, T, &["reader", "no-state"]),
         assign(GA, T2, &["other-admin"]),
         {"kind": "AZRoleEligibilityScheduleInstance", "data": {"roleDefinitionId": GA, "tenantId": T, "principalId": "a-eligible", "directoryScopeId": "/"}},
         {"kind": "AZServicePrincipal", "data": {"id": "sp-app", "appId": "app-1", "displayName": "Tool", "tenantId": T}},
@@ -115,6 +117,8 @@ fn ca_and_consent_findings() {
 
     // T2 has no CA data: other-admin is never flagged. disabled-admin is excluded but disabled: skipped.
     // a-eligible is covered by the role-targeted policy once it activates GA.
+    // An account of unknown state is not a disabled one.
+    assert_eq!(run(g, "az-disabled-with-roles"), set(&[&format!("disabled-admin>{GA}@{T}")]));
     assert_eq!(run(g, "entra-privileged-no-mfa"), set(&["a-break", "a-grp"]));
     assert_eq!(run(g, "entra-ca-excludes-privileged"), set(&["p-admins>a-break", "p-admins>disabled-admin", "p-admins>g-admins"]));
     assert_eq!(run(g, "entra-ca-report-only"), set(&["p-trial"]));

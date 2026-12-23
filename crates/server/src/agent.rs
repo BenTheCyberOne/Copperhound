@@ -14,15 +14,14 @@
 
 use crate::api::{ApiError, St};
 use crate::auth::Principal;
-use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Query, Request, State};
+use axum::http::StatusCode;
 use axum::{Extension, Json};
 use ch_ingest::agent::{compact, File, META_TYPE};
 use ch_store::Graph;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -91,8 +90,20 @@ pub async fn targets(State(st): St, Query(q): Query<TargetsQ>) -> Json<Value> {
     Json(json!({"targets": list, "stale_days": stale}))
 }
 
-/// `agent-<slug>-` file name prefix of an account.
+/// `agent-<slug>-` file name prefix of an account. A name that is not its own
+/// slug (`a.b`, `a_b`) gets a hash behind a `_`, which no slug contains, so no
+/// two accounts share files.
 fn prefix(username: &str) -> String {
+    let name = username.to_ascii_lowercase();
+    let slug = slug_prefix(&name);
+    if slug == format!("agent-{name}-") {
+        return slug;
+    }
+    format!("{}_{}-", slug.trim_end_matches('-'), &crate::auth::sha256_hex(&name)[..12])
+}
+
+/// The prefix without the hash, as every account had it up to 1.0.2.
+fn slug_prefix(username: &str) -> String {
     let s: String = username
         .to_ascii_lowercase()
         .chars()
@@ -129,9 +140,13 @@ fn read_file(p: &Path) -> anyhow::Result<File> {
     Ok(serde_json::from_slice(&std::fs::read(p)?)?)
 }
 
-fn write_atomic(p: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+fn write_atomic(p: &Path, file: &File) -> anyhow::Result<()> {
+    use std::io::Write;
     let tmp = p.with_file_name(format!(".{}.part", p.file_name().unwrap_or_default().to_string_lossy()));
-    std::fs::write(&tmp, bytes)?;
+    let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+    serde_json::to_writer(&mut w, file)?;
+    w.flush()?;
+    drop(w);
     std::fs::rename(&tmp, p)?;
     Ok(())
 }
@@ -146,10 +161,14 @@ pub struct Stored {
     pub expired: Vec<String>,
 }
 
-/// Save `file` for `username`, compact earlier days, apply retention.
+/// Save `file` for `username`, compact earlier days, apply retention. One call
+/// at a time ([`STORE`]).
 pub fn store(uploads: &Path, username: &str, file: &File, now: i64, retention_days: u32) -> anyhow::Result<Stored> {
     std::fs::create_dir_all(uploads)?;
     let pre = prefix(username);
+    // Files from before the prefix had a hash. They may be another account's,
+    // so they only expire, by the same setting for all.
+    let old_pre = Some(slug_prefix(&username.to_ascii_lowercase())).filter(|p| *p != pre);
     let today = stamp(now)[..8].to_string();
     let mut name = format!("{pre}{}.json", stamp(now));
     let mut n = 1;
@@ -157,8 +176,10 @@ pub fn store(uploads: &Path, username: &str, file: &File, now: i64, retention_da
         n += 1;
         name = format!("{pre}{}-{n}.json", stamp(now));
     }
-    write_atomic(&uploads.join(&name), &serde_json::to_vec(file)?)?;
+    write_atomic(&uploads.join(&name), file)?;
 
+    let oldest_kept = stamp(now - retention_days.max(1) as i64 * 86_400)[..8].to_string();
+    let mut out = Stored { saved: name, ..Default::default() };
     // Group this account's earlier single results (and existing day files) by day.
     let mut days: std::collections::BTreeMap<String, (Option<PathBuf>, Vec<PathBuf>)> = Default::default();
     for e in std::fs::read_dir(uploads)?.flatten() {
@@ -166,11 +187,17 @@ pub fn store(uploads: &Path, username: &str, file: &File, now: i64, retention_da
         match classify(&f, &pre) {
             Some(Kind::Single(d)) if d < today => days.entry(d).or_default().1.push(e.path()),
             Some(Kind::Day(d)) => days.entry(d).or_default().0 = Some(e.path()),
-            _ => {}
+            Some(_) => {}
+            None => {
+                if let Some(Kind::Single(d) | Kind::Day(d)) = old_pre.as_deref().and_then(|p| classify(&f, p)) {
+                    // Gone or locked: left to the next upload.
+                    if d < oldest_kept && std::fs::remove_file(e.path()).is_ok() {
+                        out.expired.push(f);
+                    }
+                }
+            }
         }
     }
-    let oldest_kept = stamp(now - retention_days.max(1) as i64 * 86_400)[..8].to_string();
-    let mut out = Stored { saved: name, ..Default::default() };
     for (day, (dayfile, mut singles)) in days {
         if day < oldest_kept {
             for p in dayfile.iter().chain(&singles) {
@@ -199,7 +226,7 @@ pub fn store(uploads: &Path, username: &str, file: &File, now: i64, retention_da
             }
         }
         let target = uploads.join(format!("{pre}day-{day}.json"));
-        write_atomic(&target, &serde_json::to_vec(&compact(&files))?)?;
+        write_atomic(&target, &compact(&files))?;
         for p in used {
             std::fs::remove_file(p)?;
         }
@@ -208,8 +235,37 @@ pub fn store(uploads: &Path, username: &str, file: &File, now: i64, retention_da
     Ok(out)
 }
 
-pub async fn upload(State(st): St, Extension(who): Extension<Principal>, body: Bytes) -> Result<Json<Value>, ApiError> {
-    let file: File = serde_json::from_slice(&body).map_err(|e| ApiError::bad(format!("not a copperhound-agent result: {e}")))?;
+/// Largest result accepted.
+const MAX_UPLOAD: u64 = 1 << 30;
+
+/// Held while a result is parsed and stored: names are picked and days
+/// compacted by one upload at a time, and only one is in memory.
+static STORE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Write the request body to a new file at `path`; returns it, rewound.
+async fn spool(req: Request, path: &Path) -> Result<std::fs::File, ApiError> {
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    let io = |e: std::io::Error| ApiError::from(anyhow::anyhow!("storing the upload: {e}"));
+    let mut f = tokio::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path).await.map_err(io)?;
+    let mut stream = req.into_body().into_data_stream();
+    let mut size = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ApiError::bad(e.to_string()))?;
+        size += chunk.len() as u64;
+        if size > MAX_UPLOAD {
+            return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("agent results are limited to {} MiB", MAX_UPLOAD >> 20)));
+        }
+        f.write_all(&chunk).await.map_err(io)?;
+    }
+    f.flush().await.map_err(io)?;
+    f.seek(std::io::SeekFrom::Start(0)).await.map_err(io)?;
+    Ok(f.into_std().await)
+}
+
+fn parse(f: std::fs::File) -> Result<File, ApiError> {
+    let file: File =
+        serde_json::from_reader(std::io::BufReader::with_capacity(1 << 20, f)).map_err(|e| ApiError::bad(format!("not a copperhound-agent result: {e}")))?;
     if !file.meta.ty.eq_ignore_ascii_case(META_TYPE) {
         return Err(ApiError::bad(format!("meta.type must be '{META_TYPE}'")));
     }
@@ -219,24 +275,31 @@ pub async fn upload(State(st): St, Extension(who): Extension<Principal>, body: B
     if ch_ingest::merge::parse_rfc3339(&file.meta.collected).is_none() {
         return Err(ApiError::bad("meta.collected must be an RFC 3339 time"));
     }
+    Ok(file)
+}
+
+pub async fn upload(State(st): St, Extension(who): Extension<Principal>, req: Request) -> Result<Json<Value>, ApiError> {
+    let tmp = crate::state::Part(st.data_dir.join(format!(".agent-{}.part", crate::auth::random_hex(8))));
+    let body = spool(req, &tmp.0).await?;
     let retention = st.settings.lock().agent.retention_days;
     let uploads = st.uploads_dir();
     let user = who.username.clone();
-    let stats = file.meta.stats;
-    let stored = tokio::task::spawn_blocking(move || store(&uploads, &user, &file, now_unix(), retention))
+    let one = STORE.lock().await;
+    let (stored, stats) = tokio::task::spawn_blocking(move || {
+        let _one = one;
+        // Moved here to be deleted after the file is closed, even if the client is gone.
+        let _tmp = tmp;
+        let file = parse(body)?;
+        Ok::<_, ApiError>((store(&uploads, &user, &file, now_unix(), retention)?, file.meta.stats))
+    })
         .await
         .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))??;
     crate::collectors::record_upload(&st, &who.username, std::slice::from_ref(&stored.saved));
     if let Some(s) = stats {
         crate::collectors::record_agent_stats(&st, &who.username, s);
     }
-    let (ingest, note) = match crate::api::queue_ingest(&st, "agent") {
-        Ok(id) => (Some(id), None),
-        Err(_) => {
-            st.ingest_rerun.store(true, Ordering::SeqCst);
-            (None, Some("an ingest is running; another starts when it finishes"))
-        }
-    };
+    let ingest = crate::api::queue_ingest_or_later(&st, "agent");
+    let note = ingest.is_none().then_some("an ingest is running; another starts when it finishes");
     Ok(Json(json!({
         "saved": stored.saved,
         "compacted": stored.compacted,
@@ -324,11 +387,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Results stored up to 1.0.2, when `a.b` and `a-b` shared a prefix, still expire.
+    #[test]
+    fn files_with_the_old_prefix_expire() {
+        let d = std::env::temp_dir().join(format!("ch-agent-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for n in ["agent-a-b-20261001T000000.json", "agent-a-b-day-20261002.json", "agent-a-b-20261130T000000.json"] {
+            std::fs::write(d.join(n), "{}").unwrap();
+        }
+        let s = store(&d, "a.b", &f("2026-12-01T00:00:00Z", "S-1-5-21-1-1-1-1"), t("2026-12-01T00:00:00Z"), 30).unwrap();
+        assert_eq!(s.expired.len(), 2);
+        assert!(s.compacted.is_empty() && d.join("agent-a-b-20261130T000000.json").exists() && d.join(&s.saved).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn prefixes() {
         assert_eq!(prefix("collector-ws"), "agent-collector-ws-");
-        assert_eq!(prefix("CORP\\Some User"), "agent-corp-some-user-");
-        assert_eq!(prefix("..."), "agent-user-");
+        assert!(prefix("CORP\\Some User").starts_with("agent-corp-some-user_"));
+        assert!(prefix("...").starts_with("agent-user_"));
+        // Every account has its own, also when only punctuation or the end of a long name differs.
+        let long = "x".repeat(45);
+        let names = ["a-b", "a.b", "a_b", "a--b", "a-b-", "user", "...", "a@b", &format!("{long}1"), &format!("{long}2")];
+        let all: std::collections::BTreeSet<String> = names.iter().map(|n| prefix(n)).collect();
+        assert_eq!(all.len(), names.len(), "{all:?}");
+        assert_eq!(prefix("A.B"), prefix("a.b"), "user names ignore case");
+        for n in names {
+            let f = format!("{}20261101T000000.json", prefix(n));
+            assert_eq!(crate::api::sanitize_upload_name(&f).as_deref(), Some(f.as_str()));
+            assert_eq!(all.iter().filter(|p| classify(&f, p).is_some()).count(), 1, "{f}");
+        }
         assert!(classify("agent-a-day-20261101.json", "agent-a-").is_some());
         assert!(classify("agent-a-b-20261101T000000.json", "agent-a-").is_none(), "another account's prefix");
         assert!(classify("agent-a-20261101T000000-3.json", "agent-a-").is_some());

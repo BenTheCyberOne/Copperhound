@@ -13,7 +13,7 @@
 //! * `merge` mode: files are added next to the existing uploads (same-named
 //!   files are overwritten).
 
-use crate::api::{queue_ingest, sanitize_upload_name, upload_content_ok, ApiError, St};
+use crate::api::{sanitize_upload_name, upload_content_ok, ApiError, St};
 use crate::state::{load_json, now_rfc3339, store_json, AppState};
 use ahash::AHashMap;
 use axum::extract::State;
@@ -178,7 +178,8 @@ pub fn spawn(st: &Arc<AppState>) {
                     seen.clear();
                     continue;
                 }
-                if let Err(e) = tick(&st, &w, &mut seen) {
+                let r = crate::state::no_panic(|| tick(&st, &w, &mut seen)).unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+                if let Err(e) = r {
                     tracing::warn!("watch folder: {e:#}");
                     st.watch_status.lock().last_error = Some(format!("{e:#}"));
                 }
@@ -226,21 +227,24 @@ fn tick(st: &Arc<AppState>, w: &WatchSettings, seen: &mut AHashMap<PathBuf, (u64
     if ready.is_empty() || !pending.is_empty() || ingest_busy(st) {
         return Ok(());
     }
-    let uploads = st.uploads_dir();
-    if w.mode == WatchMode::Replace {
-        retire_uploads(st, w)?;
-    }
-    std::fs::create_dir_all(&uploads)?;
-    let mut n = 0u64;
-    let mut taken: Vec<String> = Vec::new();
-    for p in &ready {
-        let name = crate::api::free_upload_name(&p.file_name().unwrap_or_default().to_string_lossy(), &taken).expect("filtered");
-        move_file(p, &uploads.join(&name))?;
-        taken.push(name);
-        seen.remove(p);
-        n += 1;
-    }
-    let job = queue_ingest(st, "watch").map_err(|_| anyhow::anyhow!("could not queue ingest"))?;
+    // Nobody else starts an ingest until the files are in place.
+    let Ok(hold) = crate::api::hold_ingest(st) else { return Ok(()) };
+    let imported = import(st, w, &ready);
+    drop(hold);
+    let n = match imported {
+        Ok(n) => n,
+        Err((touched, e)) => {
+            if touched {
+                // The uploads are not what the graph was built from any more.
+                crate::api::queue_ingest_or_later(st, "watch");
+            }
+            return Err(e);
+        }
+    };
+    seen.retain(|p, _| !ready.contains(p));
+    let Some(job) = crate::api::queue_ingest_or_later(st, "watch") else {
+        anyhow::bail!("an ingest is running; another starts when it finishes")
+    };
     tracing::info!("watch folder: imported {n} file(s) from {}, started {job}", dir.display());
     let mut s = st.watch_status.lock();
     s.last_import = Some(now_rfc3339());
@@ -251,11 +255,52 @@ fn tick(st: &Arc<AppState>, w: &WatchSettings, seen: &mut AHashMap<PathBuf, (u64
     Ok(())
 }
 
-/// Move the current uploads aside (archive) or delete them.
+/// Move the files of a drop into the uploads, replacing those there when set
+/// so. They are first brought next to the uploads under hidden names: until
+/// that has worked for all of them nothing else changes. An error says whether
+/// the uploads changed.
+fn import(st: &AppState, w: &WatchSettings, ready: &[PathBuf]) -> Result<u64, (bool, anyhow::Error)> {
+    let uploads = st.uploads_dir();
+    std::fs::create_dir_all(&uploads).map_err(|e| (false, e.into()))?;
+    let mut staged: Vec<(PathBuf, String)> = Vec::new();
+    let mut taken: Vec<String> = Vec::new();
+    for p in ready {
+        let name = crate::api::free_upload_name(&p.file_name().unwrap_or_default().to_string_lossy(), &taken).expect("filtered");
+        let tmp = uploads.join(format!(".{}.part", crate::auth::random_hex(8)));
+        if let Err(e) = move_file(p, &tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            for ((tmp, _), p) in staged.iter().zip(ready) {
+                if let Err(e) = move_file(tmp, p) {
+                    tracing::warn!("watch folder: putting back {}: {e}", p.display());
+                }
+            }
+            return Err((false, anyhow::anyhow!("{}: {e}", p.display())));
+        }
+        staged.push((tmp, name.clone()));
+        taken.push(name);
+    }
+    let retired = if w.mode == WatchMode::Replace { retire_uploads(st, w) } else { Ok(()) };
+    // Also after a failure: the new files are the ones wanted.
+    let mut first = retired.err();
+    for (tmp, name) in &staged {
+        if let Err(e) = std::fs::rename(tmp, uploads.join(name)) {
+            // Hidden files are ignored, and removed at the next start: keep it visible.
+            let _ = move_file(tmp, &uploads.join(format!("new-{name}")));
+            first.get_or_insert_with(|| anyhow::anyhow!("{name}: {e}"));
+        }
+    }
+    match first {
+        Some(e) => Err((true, e)),
+        None => Ok(staged.len() as u64),
+    }
+}
+
+/// Move the current uploads aside (archive) or delete them. Unfinished ones
+/// (hidden) stay.
 fn retire_uploads(st: &AppState, w: &WatchSettings) -> anyhow::Result<()> {
     let uploads = st.uploads_dir();
     let files: Vec<PathBuf> = match std::fs::read_dir(&uploads) {
-        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect(),
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file() && !p.file_name().unwrap_or_default().to_string_lossy().starts_with('.')).collect(),
         Err(_) => return Ok(()),
     };
     if files.is_empty() {
@@ -375,6 +420,27 @@ mod tests {
         for bad in ["a.exe", ".ldif", "a.gz", "notes.doc"] {
             assert!(sanitize_upload_name(bad).is_none(), "{bad}");
         }
+    }
+
+    /// A drop that cannot be brought in completely changes nothing.
+    #[test]
+    fn a_failed_import_keeps_the_uploads() {
+        let data = std::env::temp_dir().join(format!("ch-watch-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (st, _) = AppState::new(data.clone(), None).unwrap();
+        let w = WatchSettings { enabled: true, ..Default::default() };
+        let dir = data.join("drop");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(st.uploads_dir().join("old.json"), b"{}").unwrap();
+        std::fs::write(dir.join("a.json"), b"{}").unwrap();
+        // The second file is gone when its turn comes.
+        let (touched, _) = import(&st, &w, &[dir.join("a.json"), dir.join("b.json")]).unwrap_err();
+        assert!(!touched && dir.join("a.json").exists());
+        let names = || -> Vec<String> { std::fs::read_dir(st.uploads_dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect() };
+        assert_eq!(names(), ["old.json"]);
+        assert_eq!(import(&st, &w, &[dir.join("a.json")]).unwrap(), 1);
+        assert_eq!(names(), ["a.json"]);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

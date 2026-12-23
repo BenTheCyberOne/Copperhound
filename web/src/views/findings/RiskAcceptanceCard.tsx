@@ -6,6 +6,7 @@ import type { RiskAcceptance } from "../../api/types";
 import { Modal } from "../../components/Modal";
 import { useApp } from "../../state/AppContext";
 import { useSession } from "../../state/SessionContext";
+import { day } from "../../util/format";
 
 /** Reason and expiry fields with the accept button; `items` accepts only those item keys. */
 function AcceptForm({ id, items, compact, onDone }: { id: string; items?: string[]; compact?: boolean; onDone: () => void }) {
@@ -109,8 +110,8 @@ export function RiskAcceptanceCard({ id, accepted, onChange }: { id: string; acc
       {accepted ? (
         <>
           <p>
-            <span className="tag off">accepted risk</span> by <strong>{accepted.accepted_by}</strong> on {accepted.accepted_at.slice(0, 10)}
-            {accepted.expires_at ? `, until ${accepted.expires_at.slice(0, 10)}` : ", no expiry"}.
+            <span className="tag off">accepted risk</span> by <strong>{accepted.accepted_by}</strong> on {day(accepted.accepted_at)}
+            {accepted.expires_at ? `, until ${day(accepted.expires_at)}` : ", no expiry"}.
           </p>
           <blockquote className="risk-reason">{accepted.reason}</blockquote>
           <p className="muted small-text">Accepted findings are left out of severity counts, new-finding alerts and the report's open findings.</p>

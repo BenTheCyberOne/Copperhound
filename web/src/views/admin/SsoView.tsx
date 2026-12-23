@@ -27,6 +27,7 @@ const ENV_VAR: Record<string, string> = {
   allowed_email_domains: "ALLOWED_EMAIL_DOMAINS",
   allow_password_login: "ALLOW_PASSWORD_LOGIN",
   allow_insecure_http: "ALLOW_INSECURE_HTTP",
+  accept_missing_email_verified: "ACCEPT_MISSING_EMAIL_VERIFIED",
 };
 
 const MAPPED_ROLES: SsoMappedRole[] = ["admin", "analyst", "viewer"];
@@ -153,7 +154,8 @@ export function SsoView() {
     setSaving(true);
     setError(null);
     try {
-      const body: SsoConfig = { ...form };
+      // Always sent: a missing field goes back to its default.
+      const body: SsoConfig = { ...form, accept_missing_email_verified: form.accept_missing_email_verified ?? false };
       const s = secretPayload(secret);
       if (s !== undefined) body.client_secret = s;
       const r = await track(api.saveSsoSettings(body));
@@ -357,6 +359,19 @@ export function SsoView() {
               validate={(v) => (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(v) ? null : `${v} is not a domain name`)}
             />
           </Field>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={form.accept_missing_email_verified ?? false}
+              disabled={!!env("accept_missing_email_verified")}
+              onChange={(e) => set("accept_missing_email_verified", e.target.checked)}
+            />
+            Accept sign-ins that don&apos;t say whether the email is verified {env("accept_missing_email_verified") && <span className="tag">env</span>}
+          </label>
+          <span className="muted small-text">
+            For providers that leave out the <code>email_verified</code> claim. Only turn it on if people cannot choose their own
+            address there. A single Entra ID tenant does not need it. Addresses marked unverified are always refused.
+          </span>
 
           <h2>Password sign-in</h2>
           <label className="toggle">

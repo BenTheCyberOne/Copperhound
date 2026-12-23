@@ -240,6 +240,7 @@ async fn oidc_sign_in_flow() {
     let _ = std::fs::remove_dir_all(&data);
     std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
     let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let provisioned = st.clone();
     let app = ch_server::router(st);
 
     // SSO off by default.
@@ -264,6 +265,14 @@ async fn oidc_sign_in_flow() {
     assert!(v["config"].get("client_secret").is_none());
     assert_eq!(v["config"]["client_secret_set"], true);
     assert_eq!(v["config"]["scopes"], json!(["openid", "profile", "email"]));
+    // Every answer carries the browser hardening headers.
+    let (_, h, _) = send(&app, get_req("/api/v1/health", None)).await;
+    assert_eq!((h["x-content-type-options"].as_bytes(), h["x-frame-options"].as_bytes()), (&b"nosniff"[..], &b"SAMEORIGIN"[..]));
+    // Behind a proxy that ends HTTPS the cookie is marked Secure.
+    let mut r = get_req("/api/v1/auth/oidc/login", None);
+    r.headers_mut().insert("x-forwarded-proto", "https".parse().unwrap());
+    let (_, h, _) = send(&app, r).await;
+    assert!(h[header::SET_COOKIE].to_str().unwrap().contains("; Secure"));
     // Round-tripping GET output without a secret keeps the secret.
     let mut again = v["config"].clone();
     again["display_name"] = json!("Corp SSO");
@@ -357,6 +366,21 @@ async fn oidc_sign_in_flow() {
     assert_eq!(full_login(&app, &idp, "sub-bob", "bob", &["unrelated"]).await, "/#/login?sso_error=denied");
     // An IdP user named like the local admin is never linked to it.
     assert_eq!(full_login(&app, &idp, "sub-x", "admin", &["ch-admins"]).await, "/#/login?sso_error=conflict");
+
+    // An e-mail address used as the user name claims a provisioned account only
+    // when the provider says it is verified.
+    provisioned.auth.scim_create("erin@corp.example", None, None, true, ch_server::auth::Role::Viewer).unwrap();
+    for (verified, ok) in [(None, false), (Some(false), false), (Some(true), true)] {
+        let st = start_login(&app, &idp).await;
+        let mut c = claims(&idp, "sub-erin", "erin", &["ch-analysts"], &st.nonce);
+        c.as_object_mut().unwrap().remove("preferred_username");
+        if let Some(v) = verified {
+            c["email_verified"] = json!(v);
+        }
+        let loc = callback(&app, &idp, &st, c, "k1", Some(&st.cookie)).await;
+        assert_eq!(loc.starts_with("/#/sso?code="), ok, "{verified:?}: {loc}");
+        assert!(ok || loc.ends_with("sso_error=conflict"), "{loc}");
+    }
 
     // Key rotation: a token signed with a new kid triggers a JWKS refetch.
     tokio::time::sleep(Duration::from_millis(2100)).await;

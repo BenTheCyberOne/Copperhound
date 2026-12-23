@@ -407,8 +407,10 @@ that need the built graph (`postprocess::PASSES`):
   parallel; memory is proportional to the holders' transitive members)
 - `ad`: forest closure and `CoerceToTGT` (not from domain controllers)
 - `adcs`: CA chains and ESC edges
+- `ntlm`: NTLM relay edges (`CoerceAndRelayNTLMTo*`)
 - `azure`: tenant role membership, and rights of object-scoped roles
 - `hybrid`: AD ↔ Entra links, Entra Connect, Seamless SSO
+- `ca`: `AZMFAEnforced`, the users a Conditional Access policy forces through MFA
 
 Their derived edges are merged in one CSR rebuild (`Graph::with_extra_edges`).
 After that, `postprocess::default_tier0_exceptions` clears the by-kind Tier
@@ -450,10 +452,11 @@ Known simplifications:
 `ch-server` (axum) holds the active graph behind a `RwLock`; CPU-heavy
 handlers run on the blocking pool. An ingest job rebuilds from all files in
 `<data>/uploads`, writes a new graph directory, memory-maps it and swaps it in;
-the previous graph is unmapped and deleted. Operator marks (`owned`, Tier Zero
+the newest previous graphs stay on disk (`retention.keep_graphs`, default 3) so
+they can be queried and compared. Operator marks (`owned`, Tier Zero
 add/remove) are stored by object id in `<data>/marks.json` and re-applied on
-every load. Auth is multi-user with viewer/analyst/admin roles (Argon2id
-passwords, 12 h sliding sessions, hashed `cht_` API tokens) and a JSONL audit
+every load. Auth is multi-user with viewer/analyst/admin/uploader roles (Argon2id
+passwords, 12 h sliding sessions that end after 7 days, hashed `cht_` API tokens) and a JSONL audit
 log; see `crates/server/src/auth.rs`.
 
 After installing a graph the server loads its property columns on a
@@ -464,29 +467,18 @@ and `/nodes/filter` waits.
 
 ## Roadmap
 
-- ~~ESC8 / NTLM-relay edges~~ — done in 0.4.0 (`postprocess/ntlm.rs`, `adcs.rs`).
-- Graph generation id + query cancellation in the API; streaming results
-- CHQL: multiple patterns, `ORDER BY`, `WITH`, undirected hops
-- ~~Property columns for fast filtering at 100M+ nodes~~ — done (`columns.rs`).
-- ~~CHQL: push single-variable `WHERE` conjuncts down to `Graph::filter`~~ —
-  done (`crates/query/src/pushdown.rs`; exact semantics only, differential
-  tests, `COPPERHOUND_VERIFY_PUSHDOWN`). Next: bitmaps for patterns started
-  from bound variables when the input is large; a selectivity-based start
-  node in the middle of a pattern for queries whose output does not depend
-  on row order (`collect`, `LIMIT` without `ORDER BY`); per-node column
-  reads instead of JSON for residual predicates.
+- Streaming query results in the API.
+- CHQL: bitmaps for patterns started from bound variables when the input is
+  large; a selectivity-based start node in the middle of a pattern for queries
+  whose output does not depend on row order (`collect`, `LIMIT` without
+  `ORDER BY`); per-node column reads instead of JSON for residual predicates.
 - Property columns: external-memory build (today the build holds every
   column's values in RAM once, ≈ the size of `columns.bin`); list-of-string
   columns (SPNs, SID history) instead of the JSON fallback; trigram index if
-  substring search must go below a few ms per 10M names
-- ~~Raw LDIF / ldapsearch and ADExplorer snapshot ingest~~ — done (`ldap/`).
-  Follow-ups: verify the snapshot reader on real AD Explorer files; follow
-  `member;range=` for >1,500-member groups (needs the collector to page
-  ranges); emit `OwnsLimitedRights` like BloodHound CE (`SyncLAPSPassword`
-  is done); spill the DN index to disk beyond ~100M objects.
-- External-memory CSR build when edges exceed RAM
-- Snapshot diffing: track exposure and choke points over time
-- SSO (OIDC/SAML); multi-user accounts are done
-- Remediation planner (Semi-NCA version done, see Engine): truly decremental
-  dominators so a step costs only the affected region instead of a pass over
-  the core
+  substring search must go below a few ms per 10M names.
+- LDAP dumps: verify the snapshot reader on real AD Explorer files; emit
+  `OwnsLimitedRights` like BloodHound CE; spill the DN index to disk beyond
+  ~100M objects.
+- External-memory CSR build when edges exceed RAM.
+- Remediation planner: truly decremental dominators, so a step costs only the
+  affected region instead of a pass over the core.

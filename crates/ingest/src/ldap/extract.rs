@@ -198,6 +198,8 @@ const LAPS_ATTRS: &[&str] = &["ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-Encryp
 struct IndexPart {
     dns: Vec<(u64, u32)>,
     hosts: Vec<(u64, u32)>,
+    /// Computers by name without a domain.
+    short_hosts: Vec<(u64, u32)>,
     /// Domain naming context (normalised DN) → domain SID.
     domains: Vec<(String, String)>,
     /// `key(config root | template CN)` → template node.
@@ -249,10 +251,13 @@ fn index_chunk(input: &Input, chunk: usize, sh: &Shared) -> IndexPart {
                     NodeKind::Computer => {
                         if let Some(h) = e.text(A::DnsHostName) {
                             p.hosts.push((host_key(h), id));
+                            if !h.contains('.') {
+                                p.short_hosts.push((host_key(h), id));
+                            }
                         }
                         if let Some(sam) = e.text(A::SamAccountName) {
                             let short = sam.trim_end_matches('$');
-                            p.hosts.push((host_key(short), id));
+                            p.short_hosts.push((host_key(short), id));
                             if let Some(d) = &domain {
                                 p.hosts.push((host_key(&format!("{short}.{d}")), id));
                             }
@@ -302,6 +307,8 @@ fn index_chunk(input: &Input, chunk: usize, sh: &Shared) -> IndexPart {
 struct Ctx {
     dn: AHashMap<u64, u32>,
     hosts: AHashMap<u64, u32>,
+    /// `None`: several computers (of different domains) have the name.
+    short_hosts: AHashMap<u64, Option<u32>>,
     domains: AHashMap<String, String>,
     templates: AHashMap<u64, u32>,
     laps: Vec<sd::Guid>,
@@ -318,6 +325,7 @@ impl Ctx {
         let mut c = Ctx {
             dn: AHashMap::with_capacity(n),
             hosts: AHashMap::new(),
+            short_hosts: AHashMap::new(),
             domains: AHashMap::new(),
             templates: AHashMap::new(),
             laps: LAPS_LEGACY_DEFAULT.to_vec(),
@@ -330,6 +338,9 @@ impl Ctx {
             c.dn.extend(p.dns);
             for (h, id) in p.hosts {
                 c.hosts.entry(h).or_insert(id);
+            }
+            for (h, id) in p.short_hosts {
+                c.short_hosts.entry(h).and_modify(|x| *x = x.filter(|&x| x == id)).or_insert(Some(id));
             }
             c.domains.extend(p.domains);
             c.templates.extend(p.templates);
@@ -355,6 +366,19 @@ impl Ctx {
 
     fn resolve(&self, dn: &str) -> Option<u32> {
         self.dn.get(&key(&normalize_dn(dn))).copied()
+    }
+
+    /// Computer an SPN of an account in domain `dom` names. A full name is
+    /// matched as it is: the same short name elsewhere is another computer.
+    /// A name without a domain means the account's own domain first, else
+    /// the only computer called so.
+    fn spn_computer(&self, host: &str, dom: &str) -> Option<u32> {
+        let host = host.trim_end_matches('.');
+        if host.contains('.') {
+            return self.hosts.get(&host_key(host)).copied();
+        }
+        let own = self.hosts.get(&host_key(&format!("{host}.{dom}"))).copied();
+        own.or_else(|| self.short_hosts.get(&host_key(host)).copied().flatten())
     }
 
     /// Domains a forest-wide (Configuration NC) object applies to.
@@ -777,6 +801,13 @@ impl X<'_, '_, '_> {
         }
         p.put("distinguishedname", &ndn);
         p.put("objectid", upper(&oid));
+        // The default anchor of synced Entra objects (`postprocess::hybrid`);
+        // other kinds have it as their object id or are not synced.
+        if matches!(kind, K::User | K::Group) {
+            if let Some(g) = e.first(A::ObjectGuid).and_then(sd::guid_value) {
+                p.put("objectguid", g);
+            }
+        }
         if let Some(d) = e.text(A::Description) {
             p.put("description", d);
         }
@@ -1027,9 +1058,8 @@ impl X<'_, '_, '_> {
             let mut complete = true;
             for spn in &delegate_to {
                 let Some(h) = spn_host(spn) else { continue };
-                let short = h.split('.').next().unwrap_or(h);
-                match self.ctx.hosts.get(&host_key(h)).or_else(|| self.ctx.hosts.get(&host_key(short))) {
-                    Some(&c) => self.em.edge(me, c, ek::ALLOWED_TO_DELEGATE),
+                match self.ctx.spn_computer(h, &dom) {
+                    Some(c) => self.em.edge(me, c, ek::ALLOWED_TO_DELEGATE),
                     None => complete = false,
                 }
             }
@@ -1044,9 +1074,8 @@ impl X<'_, '_, '_> {
                 for spn in spns.iter().filter(|s| s.split('/').next().is_some_and(|c| c.eq_ignore_ascii_case("MSSQLSvc"))) {
                     any = true;
                     let Some(h) = spn_host(spn) else { continue };
-                    let short = h.split('.').next().unwrap_or(h);
-                    match self.ctx.hosts.get(&host_key(h)).or_else(|| self.ctx.hosts.get(&host_key(short))) {
-                        Some(&c) => self.em.edge(me, c, ch_model::ek_of("SQLAdmin")),
+                    match self.ctx.spn_computer(h, &dom) {
+                        Some(c) => self.em.edge(me, c, ch_model::ek_of("SQLAdmin")),
                         None => complete = false,
                     }
                 }

@@ -607,6 +607,11 @@ impl<'s> Parser<'s> {
                     return Err(QueryError::sem_at(format!("shortest and cheapest paths need two different ends; '{a}' is at both"), c.0[1].pos));
                 }
             }
+            if func == PathFn::Shortest || func == PathFn::AllShortest {
+                if let Some((min @ 2.., _)) = c.1[0].var_len {
+                    return Err(QueryError::at(format!("shortestPath/allShortestPaths take a minimum length of 0 or 1, not {min}: use a plain pattern (a)-[*{min}..]->(b) for longer walks"), c.1[0].pos));
+                }
+            }
             if let PathFn::Cheapest(_) = func {
                 let r = &c.1[0];
                 if r.dir == Dir::Both {

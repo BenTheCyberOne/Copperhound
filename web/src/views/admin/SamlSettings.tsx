@@ -84,6 +84,15 @@ export function SamlSettings() {
           For identity providers without OpenID Connect (AD FS, Shibboleth, PingFederate …). Responses must be signed (RSA-SHA256 or
           stronger) and unencrypted; sign-in starts at CopperHound (IdP-initiated sign-in is refused).
         </p>
+        {data.identity_error && (
+          <div className="notice warn small-text" role="status">
+            <div>
+              <strong>SAML sign-in cannot be used yet.</strong> The server needs a fixed address. Either set the environment variable{" "}
+              <code>COPPERHOUND_PUBLIC_URL</code> to the address people use and restart, or fill in both <em>SP entity ID</em> and{" "}
+              <em>ACS URL</em> under “Attributes and endpoints”.
+            </div>
+          </div>
+        )}
         <label className="toggle">
           <input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} />
           Enable SAML sign-on
@@ -124,7 +133,7 @@ export function SamlSettings() {
             </dd>
           </dl>
         )}
-        <details className="advanced">
+        <details className="advanced" open={!!data.identity_error}>
           <summary>Attributes and endpoints</summary>
           <div className="form-stack">
             <label className="form-field">
@@ -199,7 +208,11 @@ export function SamlSettings() {
       </form>
       <section className="card form-stack">
         <h2>Register at the IdP</h2>
-        <p className="muted small-text">Give the IdP these values (or the metadata URL):</p>
+        {data.identity_error ? (
+          <p className="small-text warn-text">These are only a guess from the address you use now. Set the server&apos;s address first, then register them.</p>
+        ) : (
+          <p className="muted small-text">Give the IdP these values (or the metadata URL):</p>
+        )}
         <span className="field-title">SP metadata</span>
         <Copyable value={data.metadata_url} />
         <span className="field-title">Entity ID (audience)</span>

@@ -14,7 +14,7 @@
 
 use ch_engine::net::{svc, NetModel, NO_ZONE};
 use ch_query::{run_capped, Cancel};
-use ch_store::Graph;
+use ch_store::{filter::Val, Graph};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -88,24 +88,20 @@ impl Conduits {
     }
 }
 
-fn esc(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "\\'")
-}
-
-/// Distinct `net_zone` values and the nodes carrying each.
-fn graph_zones(g: &Graph) -> Result<Vec<(String, Vec<u32>)>, String> {
+/// The zone of every node with a `net_zone`, in id order. Surrounding spaces
+/// don't count; of a list of zones the first one does.
+fn node_zones(g: &Graph) -> Result<Vec<(u32, String)>, String> {
     let cap = g.node_count().max(1);
-    let never = Cancel::never();
-    let r = run_capped(g, "MATCH (n) WHERE n.net_zone IS NOT NULL RETURN DISTINCT n.net_zone", cap, cap, &never)
-        .map_err(|e| format!("net_zone lookup: {e}"))?;
-    let mut out = Vec::new();
-    for row in r.rows {
-        let Some(name) = row.first().and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else { continue };
-        let q = format!("MATCH (n) WHERE n.net_zone = '{}' RETURN n", esc(name));
-        let nodes = run_capped(g, &q, cap, cap, &never).map_err(|e| format!("net_zone lookup: {e}"))?.nodes;
-        out.push((name.to_string(), nodes));
-    }
-    Ok(out)
+    let nodes = run_capped(g, "MATCH (n) WHERE n.net_zone IS NOT NULL RETURN n", cap, cap, &Cancel::never())
+        .map_err(|e| format!("net_zone lookup: {e}"))?
+        .nodes;
+    let name = |v: Val| match v {
+        Val::Str(s) => Some(s),
+        Val::List(l) => l.into_iter().find_map(|x| if let Val::Str(s) = x { Some(s) } else { None }),
+        _ => None,
+    };
+    let zone = |n: u32| name(g.node_value(n, "net_zone")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Ok(nodes.into_iter().filter_map(|n| Some((n, zone(n)?))).collect())
 }
 
 /// Resolve the configuration against a graph.
@@ -134,16 +130,28 @@ pub fn build_model(g: &Graph, c: &Conduits) -> Result<(NetModel, Vec<ZoneInfo>),
         }
     }
     let mut zone_of = vec![NO_ZONE; g.node_count()];
-    let mut hosts = Vec::new();
-    for (name, nodes) in graph_zones(g)? {
-        let z = index(&mut zones, &name);
-        for &n in &nodes {
-            zone_of[n as usize] = z;
-        }
-        hosts.push((z, nodes.len() as u64));
+    let mut by_name: std::collections::HashMap<String, u16> = std::collections::HashMap::new();
+    for (n, name) in node_zones(g)? {
+        // One lookup per distinct spelling; `index` ignores case.
+        let z = match by_name.get(&name) {
+            Some(&z) => z,
+            None => {
+                let z = index(&mut zones, &name);
+                if zones.len() >= NO_ZONE as usize {
+                    return Err("too many zones".into());
+                }
+                by_name.insert(name, z);
+                z
+            }
+        };
+        zone_of[n as usize] = z;
     }
     if zones.len() >= NO_ZONE as usize {
         return Err("too many zones".into());
+    }
+    let mut hosts = vec![0u64; zones.len()];
+    for &z in zone_of.iter().filter(|&&z| z != NO_ZONE) {
+        hosts[z as usize] += 1;
     }
     let all: Vec<u16> = (0..zones.len() as u16).collect();
     let pick = |name: &str, zones: &[String]| -> Vec<u16> {
@@ -164,8 +172,37 @@ pub fn build_model(g: &Graph, c: &Conduits) -> Result<(NetModel, Vec<ZoneInfo>),
     }
     let info = zones
         .iter()
-        .enumerate()
-        .map(|(i, name)| ZoneInfo { name: name.clone(), hosts: hosts.iter().filter(|h| h.0 == i as u16).map(|h| h.1).sum() })
+        .zip(hosts)
+        .map(|(name, hosts)| ZoneInfo { name: name.clone(), hosts })
         .collect();
     Ok((NetModel::new(g, zones, zone_of, &rules, origin), info))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zone_spellings_are_one_zone() {
+        let props = [r#""OT-L2""#, r#""ot-l2""#, r#"" OT-L2 ""#, r#"["OT-L2","IT"]"#, r#""IT""#, r#""  ""#, "null"];
+        let n = props.len();
+        let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+        let (g, _) = Graph::build(ch_store::GraphParts {
+            sessions: Vec::new(),
+            kinds: vec![3; n],
+            flags: vec![0; n],
+            names: vec![None; n],
+            oids: (0..n).map(|i| format!("S-{i}")).collect(),
+            props: props.iter().map(|p| Some(format!(r#"{{"net_zone":{p}}}"#))).collect(),
+            edge_chunks: vec![],
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        })
+        .unwrap();
+        let c: Conduits = serde_json::from_value(serde_json::json!({"attacker_zone": "IT", "conduits": []})).unwrap();
+        let (_, info) = build_model(&g, &c).unwrap();
+        let zones: Vec<(&str, u64)> = info.iter().map(|z| (z.name.as_str(), z.hosts)).collect();
+        assert_eq!(zones, [("IT", 1), ("OT-L2", 4)]);
+    }
 }

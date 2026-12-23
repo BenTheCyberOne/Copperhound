@@ -7,5 +7,5 @@ then open http://localhost:8080
 {{- end }}
 {{- if not (or .Values.adminPassword .Values.existingAdminSecret) }}
 Admin password (generated on first start):
-  kubectl logs deploy/{{ include "copperhound.fullname" . }} | grep "Initial admin password"
+  kubectl exec deploy/{{ include "copperhound.fullname" . }} -- cat /data/admin_password
 {{- end }}

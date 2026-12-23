@@ -16,7 +16,7 @@
 
 use crate::api::{ApiError, St};
 use crate::auth::Principal;
-use crate::state::{load_json, now_rfc3339, store_json, AppState};
+use crate::state::{now_rfc3339, AppState};
 use axum::extract::State;
 use axum::{Extension, Json};
 use ch_analysis::posture::Snapshot;
@@ -148,13 +148,14 @@ pub fn pass(st: &AppState, r: &RetentionSettings, now: SystemTime, apply: bool) 
     let mut rep = Report::default();
     // Posture history: by snapshot time, newest always kept.
     if let Some(before) = cutoff(now, r.history_days) {
-        let mut history: Vec<Snapshot> = load_json(&st.posture_path());
-        let newest = history.iter().filter_map(|s| parse(&s.created_at)).max();
-        let old = |s: &Snapshot| parse(&s.created_at).is_some_and(|t| t < before && Some(t) != newest);
-        rep.snapshots = history.iter().filter(|s| old(s)).map(|s| s.snapshot_id.clone()).collect();
-        if apply && !rep.snapshots.is_empty() {
+        crate::posture::change(st, |history| {
+            let newest = history.iter().filter_map(|s| parse(&s.created_at)).max();
+            let old = |s: &Snapshot| parse(&s.created_at).is_some_and(|t| t < before && Some(t) != newest);
+            rep.snapshots = history.iter().filter(|s| old(s)).map(|s| s.snapshot_id.clone()).collect();
             history.retain(|s| !old(s));
-            store_json(&st.posture_path(), &history)?;
+            apply && !rep.snapshots.is_empty()
+        })?;
+        if apply {
             for id in &rep.snapshots {
                 let _ = std::fs::remove_file(st.snapshot_items_path(id));
             }
@@ -262,8 +263,8 @@ pub fn run(st: &Arc<AppState>, who: &str) -> anyhow::Result<Report> {
             )),
         });
     }
-    if !rep.uploads.is_empty() && crate::api::queue_ingest(st, "retention").is_err() {
-        st.ingest_rerun.store(true, std::sync::atomic::Ordering::SeqCst);
+    if !rep.uploads.is_empty() {
+        crate::api::queue_ingest_or_later(st, "retention");
     }
     Ok(rep)
 }

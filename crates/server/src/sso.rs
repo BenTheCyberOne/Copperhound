@@ -54,8 +54,8 @@ pub static TLS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub const CALLBACK_PATH: &str = "/api/v1/auth/oidc/callback";
 const LOGIN_TTL: Duration = Duration::from_secs(10 * 60);
 const EXCHANGE_TTL: Duration = Duration::from_secs(60);
-/// Bound on in-flight logins / unredeemed exchange codes (oldest evicted).
-const MAX_PENDING: usize = 10_000;
+/// Bound on in-flight logins / unredeemed exchange codes (see [`insert_bounded`]).
+pub(crate) const MAX_PENDING: usize = 10_000;
 const DISCOVERY_TTL: Duration = Duration::from_secs(3600);
 const JWKS_TTL: Duration = Duration::from_secs(3600);
 /// Minimum interval between JWKS refetches triggered by an unknown `kid`.
@@ -111,6 +111,10 @@ pub struct SsoConfig {
     pub default_role: String,
     /// If set, only users whose (verified) `email` is in one of these domains.
     pub allowed_email_domains: Vec<String>,
+    /// Take an e-mail address as verified when the ID token has no
+    /// `email_verified` claim. Not needed for a single Entra tenant, which
+    /// never sends it. `email_verified: false` is refused either way.
+    pub accept_missing_email_verified: bool,
     /// Local (non-SSO) accounts other than the built-in `admin` may sign in
     /// with a password.
     pub allow_password_login: bool,
@@ -137,6 +141,7 @@ impl Default for SsoConfig {
             role_mapping: RoleMapping::default(),
             default_role: "deny".into(),
             allowed_email_domains: Vec::new(),
+            accept_missing_email_verified: false,
             allow_password_login: true,
             disable_admin_password_login: false,
             allow_insecure_http: false,
@@ -190,7 +195,7 @@ pub(crate) fn break_glass_env() -> bool {
     std::env::var("COPPERHOUND_SSO_BREAK_GLASS").ok().as_deref().and_then(parse_bool).unwrap_or(false)
 }
 
-fn parse_bool(s: &str) -> Option<bool> {
+pub(crate) fn parse_bool(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),
@@ -236,6 +241,7 @@ pub fn apply_env(c: &mut SsoConfig, get: impl Fn(&str) -> Option<String>) -> Vec
     for (env, flag, name) in [
         ("ALLOW_PASSWORD_LOGIN", &mut c.allow_password_login, "allow_password_login"),
         ("ALLOW_INSECURE_HTTP", &mut c.allow_insecure_http, "allow_insecure_http"),
+        ("ACCEPT_MISSING_EMAIL_VERIFIED", &mut c.accept_missing_email_verified, "accept_missing_email_verified"),
     ] {
         if let Some(b) = var(env).as_deref().and_then(parse_bool) {
             *flag = b;
@@ -264,6 +270,11 @@ fn is_loopback(u: &url::Url) -> bool {
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     }
+}
+
+/// `http://` to another computer: what is sent there can be read on the way.
+pub(crate) fn plain_http(u: &str) -> bool {
+    url::Url::parse(u.trim()).is_ok_and(|u| u.scheme() == "http" && !is_loopback(&u))
 }
 
 /// Parse an absolute URL; `https` unless loopback or explicitly allowed.
@@ -372,11 +383,52 @@ fn sanitize_username(s: &str) -> String {
 
 /// Username from `username_claim`, then `email`, then `sub`.
 pub fn pick_username(claims: &Value, username_claim: &str) -> Option<String> {
+    pick_username_from(claims, username_claim).map(|(u, _)| u)
+}
+
+/// [`pick_username`], and the claim it came from.
+fn pick_username_from<'a>(claims: &Value, username_claim: &'a str) -> Option<(String, &'a str)> {
     [username_claim, "email", "sub"]
-        .iter()
-        .filter_map(|n| claim_path(claims, n).and_then(Value::as_str))
-        .map(sanitize_username)
-        .find(|u| !u.is_empty() && u.chars().any(|c| c.is_ascii_alphanumeric()))
+        .into_iter()
+        .filter_map(|n| Some((sanitize_username(claim_path(claims, n)?.as_str()?), n)))
+        .find(|(u, _)| !u.is_empty() && u.chars().any(|c| c.is_ascii_alphanumeric()))
+}
+
+/// The issuer is one Microsoft Entra tenant (not the shared one for personal
+/// accounts). Entra never sends `email_verified`.
+fn single_entra_tenant(issuer: &str) -> bool {
+    const HOSTS: &[&str] = &["login.microsoftonline.com", "login.microsoftonline.us", "login.partner.microsoftonline.cn", "sts.windows.net"];
+    const PERSONAL: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+    let Ok(u) = url::Url::parse(issuer) else { return false };
+    let mut path = u.path().trim_matches('/').split('/');
+    let tenant = path.next().unwrap_or("").to_ascii_lowercase();
+    let guid = tenant.len() == 36 && tenant.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() });
+    let rest: Vec<&str> = path.collect();
+    u.scheme() == "https" && u.host_str().is_some_and(|h| HOSTS.contains(&h)) && guid && tenant != PERSONAL && matches!(rest[..], [] | ["v2.0"])
+}
+
+/// Whether the `email` claim of a token from `issuer` counts as verified, or
+/// why not.
+fn email_verified(c: &SsoConfig, issuer: &str, claims: &Value) -> Result<(), String> {
+    let email = claims.get("email").and_then(Value::as_str).unwrap_or_default();
+    match claims.get("email_verified") {
+        Some(Value::Bool(true)) => Ok(()),
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("true") => Ok(()),
+        None | Some(Value::Null) if c.accept_missing_email_verified || single_entra_tenant(issuer) => Ok(()),
+        None | Some(Value::Null) => {
+            Err(format!("the ID token does not say whether email {email} is verified (no email_verified claim; see accept_missing_email_verified)"))
+        }
+        Some(_) => Err(format!("email {email} is not verified")),
+    }
+}
+
+/// Whether the username may claim an account provisioned under that name: not
+/// when it is an e-mail address that is not verified. A name from another claim
+/// that repeats an address the provider calls unverified is no better.
+fn username_verified(c: &SsoConfig, issuer: &str, claims: &Value, username: &str, from: &str) -> bool {
+    let is_email = claims.get("email").and_then(Value::as_str).is_some_and(|e| sanitize_username(e).eq_ignore_ascii_case(username));
+    let denied = !matches!(claims.get("email_verified"), None | Some(Value::Null));
+    !(from == "email" || is_email && denied) || email_verified(c, issuer, claims).is_ok()
 }
 
 /// Only same-origin relative paths (`/…`, not `//host` or `/\host`).
@@ -388,20 +440,18 @@ pub fn valid_return_to(s: &str) -> bool {
         && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// `allowed_email_domains` check on `claims.email` (also used by SAML).
+/// `allowed_email_domains` check on `claims.email` (also used by SAML, with
+/// `accept_missing_email_verified` on: the identity provider's assertion counts).
 pub fn email_domain_check(c: &SsoConfig, claims: &Value) -> Result<(), String> {
-    email_domain_allowed(c, claims)
+    email_domain_allowed(c, "", claims)
 }
 
-fn email_domain_allowed(c: &SsoConfig, claims: &Value) -> Result<(), String> {
+fn email_domain_allowed(c: &SsoConfig, issuer: &str, claims: &Value) -> Result<(), String> {
     if c.allowed_email_domains.is_empty() {
         return Ok(());
     }
     let email = claims.get("email").and_then(Value::as_str).ok_or("no email claim (allowed_email_domains is set)")?;
-    let verified = claims.get("email_verified");
-    if verified == Some(&Value::Bool(false)) || verified.and_then(Value::as_str) == Some("false") {
-        return Err(format!("email {email} is not verified"));
-    }
+    email_verified(c, issuer, claims)?;
     let domain = email.rsplit_once('@').map(|(_, d)| d.to_ascii_lowercase()).unwrap_or_default();
     if c.allowed_email_domains.iter().any(|d| d.trim_start_matches('@').eq_ignore_ascii_case(&domain)) {
         Ok(())
@@ -477,6 +527,8 @@ struct Pending {
     return_to: String,
     /// Value of the browser-binding cookie.
     binding: String,
+    /// Who started it ([`crate::proxy::client_group`]).
+    client: String,
     created: Instant,
 }
 
@@ -493,6 +545,8 @@ pub struct Exchange {
 pub struct Sso {
     path: PathBuf,
     file: RwLock<SsoConfig>,
+    /// Held while `file` and `sso.json` are replaced, so they stay the same.
+    saving: Mutex<()>,
     /// `COPPERHOUND_OIDC_*` snapshot taken at start-up.
     env: AHashMap<String, String>,
     /// `COPPERHOUND_PUBLIC_URL`, used to derive the redirect URI.
@@ -522,13 +576,28 @@ fn http_client(ca_file: Option<&str>) -> Result<reqwest::Client> {
     b.build().context("building HTTP client")
 }
 
-/// Bounded one-time map: drop expired entries, evict the oldest when full.
-fn insert_bounded<T>(m: &mut AHashMap<String, T>, key: String, v: T, created: impl Fn(&T) -> Instant, ttl: Duration) {
+/// Bounded one-time map: drop expired entries; when full, evict the oldest of
+/// the client that has the most, so a flood from one place pushes out its own
+/// entries and not other people's sign-ins.
+pub(crate) fn insert_bounded<T>(
+    m: &mut AHashMap<String, T>,
+    max: usize,
+    key: String,
+    v: T,
+    created: impl Fn(&T) -> Instant,
+    client: impl Fn(&T) -> &str,
+    ttl: Duration,
+) {
     let now = Instant::now();
     m.retain(|_, x| now.duration_since(created(x)) < ttl);
-    if m.len() >= MAX_PENDING {
-        if let Some(oldest) = m.iter().min_by_key(|(_, x)| created(x)).map(|(k, _)| k.clone()) {
-            m.remove(&oldest);
+    if m.len() >= max {
+        let mut held: AHashMap<&str, usize> = AHashMap::new();
+        for x in m.values() {
+            *held.entry(client(x)).or_default() += 1;
+        }
+        let victim = m.iter().max_by_key(|(_, x)| (held[client(x)], std::cmp::Reverse(created(x)))).map(|(k, _)| k.clone());
+        if let Some(k) = victim {
+            m.remove(&k);
         }
     }
     m.insert(key, v);
@@ -581,6 +650,7 @@ impl Sso {
         Sso {
             path,
             file: RwLock::new(file),
+            saving: Mutex::new(()),
             env,
             public_url,
             break_glass_env,
@@ -605,15 +675,9 @@ impl Sso {
     }
 
     fn save(&self, c: SsoConfig) -> Result<()> {
+        let _one = self.saving.lock();
         if !self.path.as_os_str().is_empty() {
-            let tmp = self.path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&c)?)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-            }
-            std::fs::rename(&tmp, &self.path)?;
+            crate::state::write_private(&self.path, &serde_json::to_vec_pretty(&c)?)?;
         }
         *self.file.write() = c;
         *self.provider.lock() = None;
@@ -667,7 +731,7 @@ impl Sso {
     // ------------------------------------------------- one-time stores
 
     fn put_pending(&self, state: String, p: Pending) {
-        insert_bounded(&mut self.pending.lock(), state, p, |p| p.created, LOGIN_TTL);
+        insert_bounded(&mut self.pending.lock(), MAX_PENDING, state, p, |p| p.created, |p| &p.client, LOGIN_TTL);
     }
 
     fn take_pending(&self, state: &str, now: Instant) -> Option<Pending> {
@@ -681,7 +745,7 @@ impl Sso {
         let code = random_hex(32);
         let binding = random_hex(32);
         let x = Exchange { username: username.into(), return_to: return_to.into(), binding: binding.clone(), created: Instant::now() };
-        insert_bounded(&mut self.exchanges.lock(), code.clone(), x, |x| x.created, EXCHANGE_TTL);
+        insert_bounded(&mut self.exchanges.lock(), MAX_PENDING, code.clone(), x, |x| x.created, |x| &x.username, EXCHANGE_TTL);
         (code, binding)
     }
 
@@ -893,8 +957,21 @@ impl Sso {
         Ok(format!("{proto}://{host}"))
     }
 
+    /// `COPPERHOUND_PUBLIC_URL`, if set.
+    pub fn public_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
+    }
+
+    /// The browser reaches the server over HTTPS (directly, through a proxy
+    /// that says so, or by the public URL): cookies are marked `Secure`.
+    pub fn over_https(&self, headers: &HeaderMap) -> bool {
+        self.public_url().is_some_and(|u| u.to_ascii_lowercase().starts_with("https://"))
+            || TLS_ON.load(std::sync::atomic::Ordering::Relaxed)
+            || headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()).is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+    }
+
     /// Start a login: returns the authorization URL and the binding cookie value.
-    async fn begin(&self, c: &SsoConfig, redirect_uri: String, return_to: String) -> Result<(String, String)> {
+    async fn begin(&self, c: &SsoConfig, redirect_uri: String, return_to: String, client: String) -> Result<(String, String)> {
         let prov = self.provider(c).await?;
         let state = random_hex(32);
         let nonce = random_hex(32);
@@ -913,7 +990,7 @@ impl Sso {
             .append_pair("code_challenge_method", "S256");
         self.put_pending(
             state,
-            Pending { nonce, verifier, redirect_uri, return_to, binding: binding.clone(), created: Instant::now() },
+            Pending { nonce, verifier, redirect_uri, return_to, binding: binding.clone(), client, created: Instant::now() },
         );
         Ok((url.to_string(), binding))
     }
@@ -948,9 +1025,10 @@ impl Sso {
         let id_token = self.redeem_code(&c, &prov, code, &p.verifier, &p.redirect_uri).await.map_err(|e| fail("token", e))?;
         let claims = self.validate_id_token(&c, &prov, &id_token, &p.nonce).await.map_err(|e| fail("token", e))?;
         let sub = claims.get("sub").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| fail("token", "ID token has no sub"))?;
-        let username = pick_username(&claims, &c.username_claim).ok_or_else(|| fail("token", "no usable username claim"))?;
+        let (username, from) = pick_username_from(&claims, &c.username_claim).ok_or_else(|| fail("token", "no usable username claim"))?;
+        let name_verified = username_verified(&c, &prov.meta.issuer, &claims, &username, from);
         let user_fail = |code, reason: String| Fail { code, reason, user: username.clone() };
-        email_domain_allowed(&c, &claims).map_err(|r| user_fail("denied", r))?;
+        email_domain_allowed(&c, &prov.meta.issuer, &claims).map_err(|r| user_fail("denied", r))?;
         let groups = extract_groups(&claims, &c.groups_claim);
         let Some(role) = map_role(&c, &groups) else {
             let overage = claims.get("_claim_names").is_some_and(|n| n.get("groups").is_some());
@@ -966,7 +1044,7 @@ impl Sso {
             }
             return Err(user_fail("denied", reason));
         };
-        let user = auth.upsert_oidc_user(&prov.meta.issuer, sub, &username, role).map_err(|e| match e {
+        let user = auth.upsert_sso_user(&prov.meta.issuer, sub, &username, role, name_verified).map_err(|e| match e {
             OidcLinkError::Disabled(u) => Fail { code: "disabled_user", reason: "account is disabled".into(), user: u },
             OidcLinkError::Conflict(r) => user_fail("conflict", r),
             OidcLinkError::Other(r) => user_fail("server", r),
@@ -1027,15 +1105,15 @@ fn cookie_header(base: &str, value: &str, secure: bool, max_age: u64) -> String 
     format!("{COOKIE}={value}; Path={base}/api/v1/auth/oidc; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}")
 }
 
-fn error_redirect(base: &str, code: &str) -> Response {
-    redirect(&format!("{base}/#/login?sso_error={code}"), cookie_header(base, "", false, 0))
+fn error_redirect(base: &str, code: &str, secure: bool) -> Response {
+    redirect(&format!("{base}/#/login?sso_error={code}"), cookie_header(base, "", secure, 0))
 }
 
 /// Cookie binding an exchange code to the browser that finished sign-in;
 /// sent only to `/api/v1/auth/oidc/…`, where the code is redeemed (OIDC and
 /// SAML alike).
-pub(crate) fn exchange_cookie(base: &str, binding: &str) -> String {
-    cookie_header(base, binding, false, EXCHANGE_TTL.as_secs())
+pub(crate) fn exchange_cookie(base: &str, binding: &str, secure: bool) -> String {
+    cookie_header(base, binding, secure, EXCHANGE_TTL.as_secs())
 }
 
 async fn providers(State(st): St) -> Json<Value> {
@@ -1065,26 +1143,29 @@ struct LoginQ {
     return_to: Option<String>,
 }
 
-async fn oidc_login(State(st): St, headers: HeaderMap, Query(q): Query<LoginQ>) -> Response {
+async fn oidc_login(State(st): St, headers: HeaderMap, Query(q): Query<LoginQ>, req: Request) -> Response {
+    let client = crate::proxy::client_group(client_ip(&req).as_deref());
+    drop(req);
     let c = st.sso.effective();
+    let https = st.sso.over_https(&headers);
     if !c.is_usable() {
-        return error_redirect("", "disabled");
+        return error_redirect("", "disabled", https);
     }
     let return_to = q.return_to.filter(|r| valid_return_to(r)).unwrap_or_else(|| "/".into());
     let redirect_uri = match st.sso.redirect_uri(&c, &headers) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("single sign-on: cannot derive redirect URI: {e:#}");
-            return error_redirect("", "config");
+            return error_redirect("", "config", https);
         }
     };
     let base = app_base_path(&redirect_uri);
-    let secure = redirect_uri.starts_with("https://");
-    match st.sso.begin(&c, redirect_uri, return_to).await {
+    let secure = https || redirect_uri.starts_with("https://");
+    match st.sso.begin(&c, redirect_uri, return_to, client).await {
         Ok((url, binding)) => redirect(&url, cookie_header(&base, &binding, secure, LOGIN_TTL.as_secs())),
         Err(e) => {
             tracing::warn!("single sign-on: identity provider unavailable: {e:#}");
-            error_redirect(&base, "idp_unreachable")
+            error_redirect(&base, "idp_unreachable", secure)
         }
     }
 }
@@ -1094,6 +1175,7 @@ async fn oidc_callback(State(st): St, req: Request) -> Response {
     let q: AHashMap<String, String> =
         url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
     let cookie = cookie_value(req.headers(), COOKIE);
+    let secure = st.sso.over_https(req.headers()) || st.sso.effective().redirect_url.starts_with("https://");
     let (base, res) = st.sso.complete(&st.auth, &q, cookie).await;
     let entry = |action: &str, user: String, role: &str, status: u16, detail: String| AuditEntry {
         ts: now_rfc3339(),
@@ -1111,12 +1193,12 @@ async fn oidc_callback(State(st): St, req: Request) -> Response {
             tracing::info!("single sign-on: {} signed in as {}", d.username, d.role.as_str());
             st.audit.record(entry("sso-login", d.username, d.role.as_str(), 303, d.detail));
             // The login cookie becomes the exchange binding (same path).
-            redirect(&format!("{base}/#/sso?code={}", d.code), exchange_cookie(&base, &d.binding))
+            redirect(&format!("{base}/#/sso?code={}", d.code), exchange_cookie(&base, &d.binding, secure))
         }
         Err(f) => {
             tracing::warn!("single sign-on failed ({}): {}", f.code, f.reason);
             st.audit.record(entry("sso-login-failed", f.user, "", 303, format!("{}: {}", f.code, f.reason)));
-            error_redirect(&base, f.code)
+            error_redirect(&base, f.code, secure)
         }
     }
 }
@@ -1365,6 +1447,7 @@ mod tests {
             redirect_uri: "https://ch.example/api/v1/auth/oidc/callback".into(),
             return_to: "/".into(),
             binding: "b".into(),
+            client: String::new(),
             created: Instant::now(),
         };
         s.put_pending("s1".into(), mk());
@@ -1372,6 +1455,87 @@ mod tests {
         assert!(s.take_pending("s1", Instant::now()).is_none());
         s.put_pending("s2".into(), mk());
         assert!(s.take_pending("s2", Instant::now() + LOGIN_TTL).is_none());
+    }
+
+    /// A flood of sign-ins from one address pushes out its own, not the one
+    /// somebody else is in the middle of.
+    #[test]
+    fn a_flood_does_not_evict_other_sign_ins() {
+        let mut m: AHashMap<String, (Instant, String)> = AHashMap::new();
+        let mut put = |key: &str, client: &str| insert_bounded(&mut m, 20, key.into(), (Instant::now(), client.into()), |x| x.0, |x| &x.1, LOGIN_TTL);
+        put("alice", "192.0.2.1");
+        put("bob", "192.0.2.2");
+        for i in 0..100 {
+            put(&format!("f{i}"), "203.0.113.9");
+        }
+        assert_eq!(m.len(), 20);
+        assert!(m.contains_key("alice") && m.contains_key("bob") && m.contains_key("f99") && !m.contains_key("f0"));
+    }
+
+    #[test]
+    fn verified_email_addresses() {
+        const ENTRA: &str = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0";
+        const OTHER: &str = "https://idp.example";
+        assert!(single_entra_tenant(ENTRA) && single_entra_tenant("https://sts.windows.net/11111111-2222-3333-4444-555555555555/"));
+        for no in [
+            OTHER,
+            "https://login.microsoftonline.com/common/v2.0",
+            "https://login.microsoftonline.com/organizations/v2.0",
+            "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+            "https://login.microsoftonline.com.evil.example/11111111-2222-3333-4444-555555555555/v2.0",
+            "http://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+            "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/x/v2.0",
+        ] {
+            assert!(!single_entra_tenant(no), "{no}");
+        }
+        let claims = |v: Value| {
+            let mut c = json!({"sub": "s", "email": "a@corp.example"});
+            if !v.is_null() {
+                c["email_verified"] = v;
+            }
+            c
+        };
+        let mut c = cfg();
+        c.allowed_email_domains = g(&["corp.example"]);
+        for (value, accept, issuer, ok) in [
+            (json!(true), false, OTHER, true),
+            (json!("true"), false, OTHER, true),
+            (Value::Null, false, OTHER, false),
+            (Value::Null, true, OTHER, true),
+            (Value::Null, false, ENTRA, true),
+            // Never when the provider says no.
+            (json!(false), true, OTHER, false),
+            (json!("False"), true, OTHER, false),
+            (json!(false), true, ENTRA, false),
+        ] {
+            c.accept_missing_email_verified = accept;
+            let k = claims(value.clone());
+            assert_eq!(email_domain_allowed(&c, issuer, &k).is_ok(), ok, "{value} {accept} {issuer}");
+            // The same goes for a user name taken from the address.
+            let (name, from) = pick_username_from(&k, "preferred_username").unwrap();
+            assert_eq!((name.as_str(), from), ("a@corp.example", "email"));
+            assert_eq!(username_verified(&c, issuer, &k, &name, from), ok, "{value} {accept} {issuer}");
+        }
+        // Another claim is the provider's own statement, unless it repeats an address it calls unverified.
+        c.accept_missing_email_verified = false;
+        let mut k = claims(Value::Null);
+        k["preferred_username"] = json!("A@corp.example");
+        assert!(username_verified(&c, OTHER, &k, "A@corp.example", "preferred_username"));
+        k["email_verified"] = json!(false);
+        assert!(!username_verified(&c, OTHER, &k, "A@corp.example", "preferred_username"));
+        assert!(username_verified(&c, OTHER, &k, "alice", "preferred_username"));
+    }
+
+    #[test]
+    fn cookies_are_secure_over_https() {
+        let mut s = sso(cfg());
+        let mut h = HeaderMap::new();
+        assert!(!s.over_https(&h));
+        h.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert!(s.over_https(&h));
+        s.public_url = Some("https://ch.example".into());
+        assert!(s.over_https(&HeaderMap::new()));
+        assert!(exchange_cookie("", "b", true).ends_with("; Secure") && !exchange_cookie("", "b", false).contains("Secure"));
     }
 
     #[test]

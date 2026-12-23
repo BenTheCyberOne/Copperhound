@@ -1211,14 +1211,47 @@ fn path_hops(g: &Graph, paths: &[Vec<u32>], edges: &[(u32, u32, u16)]) -> Value 
     )
 }
 
+/// Running queries by `(user, client-chosen id)`, numbered: a user can send
+/// the same id again before the first query ends.
+pub type Running = ahash::AHashMap<(String, String), Vec<(u64, ch_query::Cancel)>>;
+
 /// Removes a query from the running registry when the request ends.
-struct RunningGuard(Arc<AppState>, Option<String>);
+struct RunningGuard(Arc<AppState>, Option<((String, String), u64)>);
+
+impl RunningGuard {
+    fn new(st: &Arc<AppState>, user: &str, id: Option<&str>, cancel: &ch_query::Cancel) -> RunningGuard {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let entry = id.map(|id| {
+            let (key, n) = ((user.to_string(), id.to_string()), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            st.running.lock().entry(key.clone()).or_default().push((n, cancel.clone()));
+            (key, n)
+        });
+        RunningGuard(st.clone(), entry)
+    }
+}
+
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        if let Some(id) = &self.1 {
-            self.0.running.lock().remove(id);
+        if let Some((key, n)) = &self.1 {
+            let mut m = self.0.running.lock();
+            if let Some(v) = m.get_mut(key) {
+                v.retain(|(x, _)| x != n);
+                if v.is_empty() {
+                    m.remove(key);
+                }
+            }
         }
     }
+}
+
+/// Stop `user`'s queries with this id, or for an admin without one anybody's.
+fn cancel_running(m: &Running, user: &str, admin: bool, id: &str) -> bool {
+    let mut found: Vec<_> = m.get(&(user.to_string(), id.to_string())).into_iter().flatten().collect();
+    if found.is_empty() && admin {
+        found = m.iter().filter(|((_, i), _)| i == id).flat_map(|(_, v)| v).collect();
+    }
+    found.iter().for_each(|(_, c)| c.cancel());
+    !found.is_empty()
 }
 
 pub async fn query(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Json(r): Json<QueryReq>) -> ApiResult {
@@ -1227,10 +1260,7 @@ pub async fn query(State(st): St, axum::Extension(who): axum::Extension<crate::a
     }
     let timeout = r.timeout_ms.unwrap_or(DEFAULT_QUERY_TIMEOUT_MS).clamp(1, MAX_QUERY_TIMEOUT_MS);
     let cancel = ch_query::Cancel::new(Some(std::time::Duration::from_millis(timeout)));
-    if let Some(id) = &r.query_id {
-        st.running.lock().insert(id.clone(), cancel.clone());
-    }
-    let guard = RunningGuard(st.clone(), r.query_id.clone());
+    let guard = RunningGuard::new(&st, &who.username, r.query_id.as_deref(), &cancel);
     // cheapestPath / stealthiestPath / cost() use the admin's path-cost overrides.
     let opts = ch_query::ExecOptions { costs: Some(std::sync::Arc::new(crate::costs::overrides(&st))), ..Default::default() };
     let active = st.graph.read_recursive().as_ref().map(|l| l.snapshot_id());
@@ -1374,12 +1404,10 @@ pub async fn subgraph(State(st): St, axum::Extension(who): axum::Extension<crate
     .await
 }
 
-pub async fn cancel_query(State(st): St, Path(id): Path<String>) -> Json<Value> {
-    let found = st.running.lock().get(&id).cloned();
-    if let Some(c) = &found {
-        c.cancel();
-    }
-    Json(json!({ "cancelled": found.is_some() }))
+pub async fn cancel_query(State(st): St, axum::Extension(who): axum::Extension<crate::auth::Principal>, Path(id): Path<String>) -> Json<Value> {
+    let admin = who.role == crate::auth::Role::Admin;
+    let found = cancel_running(&st.running.lock(), &who.username, admin, &id);
+    Json(json!({ "cancelled": found }))
 }
 
 // ------------------------------------------------------------ batch nodes
@@ -1536,18 +1564,18 @@ pub async fn upload(State(st): St, axum::Extension(who): axum::Extension<crate::
             .ok_or_else(|| {
                 ApiError::bad(format!("'{raw}': accepted files are {}", UPLOAD_EXTENSIONS.join(", ")))
             })?;
-        let tmp = dir.join(format!(".{name}.part"));
-        let mut f = tokio::fs::File::create(&tmp).await.map_err(|e| anyhow::anyhow!(e))?;
+        let part = crate::state::Part::new(&dir);
+        let tmp = &part.0;
+        let mut f = tokio::fs::File::create(tmp).await.map_err(|e| anyhow::anyhow!(e))?;
         while let Some(chunk) = field.chunk().await.map_err(|e| ApiError::bad(e.to_string()))? {
             f.write_all(&chunk).await.map_err(|e| anyhow::anyhow!(e))?;
         }
         f.flush().await.map_err(|e| anyhow::anyhow!(e))?;
         drop(f);
-        if !upload_content_ok(&name, &tmp) {
-            let _ = tokio::fs::remove_file(&tmp).await;
+        if !upload_content_ok(&name, tmp) {
             return Err(ApiError::bad(format!("'{raw}': a .txt upload must be a DSInternals Test-PasswordQuality report")));
         }
-        tokio::fs::rename(&tmp, dir.join(&name)).await.map_err(|e| anyhow::anyhow!(e))?;
+        tokio::fs::rename(tmp, dir.join(&name)).await.map_err(|e| anyhow::anyhow!(e))?;
         saved.push(name);
     }
     if saved.is_empty() {
@@ -1629,10 +1657,59 @@ pub async fn start_ingest(State(st): St) -> ApiResult {
 
 /// Queue an ingest of everything in the uploads directory.
 pub fn queue_ingest(st: &Arc<AppState>, trigger: &str) -> Result<String, ApiError> {
+    enqueue(st, trigger, false)
+}
+
+/// Queue an ingest, or when one is running have another start after it
+/// (`None`): it may already have read the uploads.
+pub fn queue_ingest_or_later(st: &Arc<AppState>, trigger: &str) -> Option<String> {
+    enqueue(st, trigger, true).ok()
+}
+
+fn busy(st: &AppState, jobs: &[Job]) -> Result<(), ApiError> {
+    if jobs.iter().any(|j| j.state == "queued" || j.state == "running") {
+        return Err(ApiError::new(StatusCode::CONFLICT, "an ingest job is already running"));
+    }
+    if st.ingest_hold.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "the stored data is being changed; try again in a moment"));
+    }
+    Ok(())
+}
+
+/// Keeps ingests from starting until dropped; those asked for with
+/// [`queue_ingest_or_later`] start then.
+pub struct IngestHold(Arc<AppState>);
+
+/// `409` while an ingest runs or somebody else holds them.
+pub fn hold_ingest(st: &Arc<AppState>) -> Result<IngestHold, ApiError> {
+    let jobs = st.jobs.lock();
+    busy(st, &jobs)?;
+    st.ingest_hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(IngestHold(st.clone()))
+}
+
+impl Drop for IngestHold {
+    fn drop(&mut self) {
+        let again = {
+            let _jobs = self.0.jobs.lock();
+            self.0.ingest_hold.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.0.ingest_rerun.swap(false, std::sync::atomic::Ordering::SeqCst)
+        };
+        if again {
+            queue_ingest_or_later(&self.0, "agent");
+        }
+    }
+}
+
+fn enqueue(st: &Arc<AppState>, trigger: &str, later: bool) -> Result<String, ApiError> {
     let id = {
         let mut jobs = st.jobs.lock();
-        if jobs.iter().any(|j| j.state == "queued" || j.state == "running") {
-            return Err(ApiError::new(StatusCode::CONFLICT, "an ingest job is already running"));
+        if let Err(e) = busy(st, &jobs) {
+            if later {
+                // Under the lock the running job ends with: it cannot miss this.
+                st.ingest_rerun.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            return Err(e);
         }
         let mut seq = st.job_seq.lock();
         *seq += 1;
@@ -1681,8 +1758,9 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
             j.message = format!("{phase}…");
         })
     };
-    let result = (|| -> anyhow::Result<Value> {
+    let ingest = || -> anyhow::Result<Value> {
         let opts = st.settings.lock().ingest.options();
+        crate::state::at(&st, "ingest");
         let built = ch_ingest::build_graph_with_progress(&[st.uploads_dir()], &opts, &progress)?;
         // Extension schemas among the uploads apply to this graph already.
         let schema_notes = crate::extensions::install_uploaded(&st, &built.ingest.extension_schemas);
@@ -1726,8 +1804,11 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
             "sysvol": built.post.sysvol,
             "seconds": t.elapsed().as_secs_f64(),
         }))
-    })();
-    update_job(&st, &id, |j| {
+    };
+    // A panic fails this job; left "running" it would block every later one.
+    let result = crate::state::no_panic(ingest).unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+    let mut jobs = st.jobs.lock();
+    if let Some(j) = jobs.iter_mut().find(|j| j.id == id) {
         j.finished_at = Some(now_rfc3339());
         match result {
             Ok(rep) => {
@@ -1752,11 +1833,11 @@ fn run_ingest_job(st: Arc<AppState>, id: String) {
                 j.message = format!("{e:#}");
             }
         }
-    });
-    if st.ingest_rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        if let Err(e) = queue_ingest(&st, "agent") {
-            tracing::warn!("re-queueing the ingest for agent uploads: {:?}", e.1);
-        }
+    }
+    let again = st.ingest_rerun.swap(false, std::sync::atomic::Ordering::SeqCst);
+    drop(jobs);
+    if again {
+        queue_ingest_or_later(&st, "agent");
     }
 }
 
@@ -1807,5 +1888,65 @@ mod upload_name_tests {
             taken.push(f);
         }
         assert_eq!(taken[0], "a_b.zip");
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    fn wait(st: &AppState, jobs: usize) {
+        let t = Instant::now();
+        while st.jobs.lock().len() < jobs || st.jobs.lock().iter().any(|j| j.finished_at.is_none()) {
+            assert!(t.elapsed().as_secs() < 30, "{:?}", st.jobs.lock());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A panic fails the job and later ones run; an ingest asked for while one
+    /// runs follows it.
+    #[test]
+    fn ingests_survive_a_panic_and_queue_up() {
+        let data = std::env::temp_dir().join(format!("ch-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (st, _) = AppState::new(data.clone(), None).unwrap();
+        st.hooks.lock().insert("ingest", Box::new(|| panic!("a bug in ingest")));
+        queue_ingest(&st, "manual").map_err(|_| "queue").unwrap();
+        wait(&st, 1);
+        {
+            let jobs = st.jobs.lock();
+            assert_eq!((jobs[0].state, jobs[0].message.as_str()), ("failed", "internal error: a bug in ingest"));
+        }
+        // Asked for while the next one runs.
+        let st2 = st.clone();
+        st.hooks.lock().insert("ingest", Box::new(move || assert!(queue_ingest_or_later(&st2, "retention").is_none())));
+        assert!(queue_ingest_or_later(&st, "manual").is_some());
+        wait(&st, 3);
+        assert!(!st.ingest_rerun.load(std::sync::atomic::Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Query ids are per user: the same id neither hides nor stops another's.
+    #[test]
+    fn query_ids_belong_to_their_user() {
+        let data = std::env::temp_dir().join(format!("ch-qid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (st, _) = AppState::new(data.clone(), None).unwrap();
+        let new = ch_query::Cancel::never;
+        let (a, a2, b) = (new(), new(), new());
+        let ga = RunningGuard::new(&st, "alice", Some("q"), &a);
+        let ga2 = RunningGuard::new(&st, "alice", Some("q"), &a2);
+        let gb = RunningGuard::new(&st, "bob", Some("q"), &b);
+        assert!(!cancel_running(&st.running.lock(), "carol", false, "q"));
+        // The first to end leaves the second of the same id cancellable.
+        drop(ga);
+        assert!(cancel_running(&st.running.lock(), "alice", false, "q"));
+        assert_eq!((a.hit(), a2.hit(), b.hit()), (false, true, false));
+        drop(ga2);
+        // An admin may stop anybody's.
+        assert!(cancel_running(&st.running.lock(), "root", true, "q") && b.hit());
+        drop(gb);
+        assert!(st.running.lock().is_empty());
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

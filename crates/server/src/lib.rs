@@ -24,6 +24,7 @@ pub mod hmac_auth;
 pub mod kindstyle;
 pub mod entracollect;
 pub mod ldapcollect;
+pub mod posture;
 pub mod probe;
 pub mod costs;
 pub mod mcp;
@@ -176,7 +177,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/node-kinds", get(api::node_kinds))
         .route("/upload", post(api::upload).layer(DefaultBodyLimit::disable()))
         .route("/agent/targets", get(agent::targets))
-        .route("/agent/upload", post(agent::upload).layer(DefaultBodyLimit::max(1 << 30)))
+        .route("/agent/upload", post(agent::upload).layer(DefaultBodyLimit::disable()))
         .route("/uploads", get(api::list_uploads))
         .route("/sources", get(api::sources))
         .route("/uploads/{name}", delete(api::delete_upload))
@@ -241,7 +242,29 @@ pub fn router(st: Arc<AppState>) -> Router {
     if st.web.is_some() {
         app = app.layer(axum::middleware::from_fn(web_cache_headers));
     }
-    app.layer(CompressionLayer::new()).layer(TraceLayer::new_for_http()).with_state(st)
+    app.layer(axum::middleware::map_response(security_headers)).layer(CompressionLayer::new()).layer(TraceLayer::new_for_http()).with_state(st)
+}
+
+/// Browsers take responses as the type they are sent with, and only the app
+/// itself may show them in a frame (clickjacking). A policy a handler set
+/// itself (the HTML report) is kept and extended.
+async fn security_headers(mut res: axum::response::Response) -> axum::response::Response {
+    use axum::http::header::{HeaderValue, CONTENT_SECURITY_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS};
+    let h = res.headers_mut();
+    h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    let own = h.get(CONTENT_SECURITY_POLICY).and_then(|v| v.to_str().ok()).map(|v| format!("{v}; frame-ancestors 'self'"));
+    let policy = own.and_then(|v| HeaderValue::from_str(&v).ok()).unwrap_or(HeaderValue::from_static("frame-ancestors 'self'"));
+    h.insert(CONTENT_SECURITY_POLICY, policy);
+    res
+}
+
+/// How long to wait after a failed `accept`: not at all when it was that one
+/// connection, a second when the server is out of something (file handles),
+/// which would fail again at once.
+fn accept_pause(e: &std::io::Error) -> Option<std::time::Duration> {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset, Interrupted};
+    (!matches!(e.kind(), ConnectionAborted | ConnectionRefused | ConnectionReset | Interrupted)).then_some(std::time::Duration::from_secs(1))
 }
 
 /// Cache rules for the web UI: build assets have content-hashed names, so they
@@ -266,11 +289,14 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
         return Ok(());
     };
     let (st, generated) = AppState::new(cfg.data_dir.clone(), web::resolve(cfg.web_dir))?;
-    if let Some(p) = generated {
-        // Shown once, like a first-boot credential; also saved in the data dir.
+    if generated.is_some() {
+        // Not the password itself: logs are kept and shipped elsewhere.
+        let file = cfg.data_dir.join("admin_password");
+        let file = std::path::absolute(&file).unwrap_or(file);
         tracing::info!("################################################################");
-        tracing::info!("#  Initial admin password: {p}");
-        tracing::info!("#  (stored in {})", cfg.data_dir.join("admin_password").display());
+        tracing::info!("#  First start: sign in as 'admin' with the generated password in");
+        tracing::info!("#  Initial admin password file: {}", file.display());
+        tracing::info!("#  Docker: docker compose exec copperhound cat {}", file.display());
         tracing::info!("################################################################");
     }
     watch::spawn(&st);
@@ -324,7 +350,16 @@ pub async fn serve(cfg: ServerConfig) -> Result<()> {
         tokio::select! {
             _ = &mut shutdown => break,
             r = listener.accept() => {
-                let Ok((tcp, addr)) = r else { continue };
+                let (tcp, addr) = match r {
+                    Ok(x) => x,
+                    Err(e) => {
+                        if let Some(pause) = accept_pause(&e) {
+                            tracing::error!("accepting a connection: {e}");
+                            tokio::time::sleep(pause).await;
+                        }
+                        continue;
+                    }
+                };
                 let acc = acceptor.acceptor();
                 let app = app.clone();
                 tokio::spawn(async move {
@@ -366,4 +401,30 @@ pub fn init_tracing() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,tower_http=warn")))
         .try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind};
+
+    #[tokio::test]
+    async fn pages_cannot_be_framed_and_policies_are_kept() {
+        use axum::http::header::CONTENT_SECURITY_POLICY;
+        let report = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+        for (own, want) in [(None, "frame-ancestors 'self'".to_string()), (Some(report), format!("{report}; frame-ancestors 'self'"))] {
+            let mut r = axum::response::Response::new(axum::body::Body::empty());
+            if let Some(p) = own {
+                r.headers_mut().insert(CONTENT_SECURITY_POLICY, p.parse().unwrap());
+            }
+            let r = super::security_headers(r).await;
+            assert_eq!(r.headers()[CONTENT_SECURITY_POLICY], want.as_str());
+            assert_eq!((r.headers()["x-content-type-options"].as_bytes(), r.headers()["x-frame-options"].as_bytes()), (&b"nosniff"[..], &b"SAMEORIGIN"[..]));
+        }
+    }
+
+    #[test]
+    fn accept_errors_do_not_spin() {
+        assert!(super::accept_pause(&Error::from(ErrorKind::ConnectionReset)).is_none());
+        assert!(super::accept_pause(&Error::other("too many open files")).is_some());
+    }
 }

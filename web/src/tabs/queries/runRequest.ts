@@ -18,6 +18,13 @@ export function requestQueryRun(query: string, title?: string): void {
   listeners.forEach((l) => l());
 }
 
+/** Drops a request once it runs: the next sign-in in this tab must not run it again. */
+export function clearQueryRun(r: QueryRunRequest): void {
+  if (current !== r) return;
+  current = null;
+  listeners.forEach((l) => l());
+}
+
 export function useQueryRunRequest(): QueryRunRequest | null {
   return useSyncExternalStore(
     (l) => {

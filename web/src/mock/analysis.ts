@@ -6,6 +6,7 @@ import type {
   FindingDetail,
   FindingItem,
   FindingsResponse,
+  NotEvaluated,
   ItemLabel,
   NodeId,
   PlanRequest,
@@ -462,6 +463,11 @@ export const itemAcceptances = new Map<string, Map<string, RiskAcceptance>>();
 /** Stable key of a finding item (mirrors the server's item labels). */
 export const mockItemKey = (i: FindingItem): string => ("node" in i ? i.node.objectid : `${i.src.objectid}|${i.kind}|${i.dst.objectid}`);
 
+/** A check that failed in the current graph: unknown, not resolved. */
+export const NOT_EVALUATED: NotEvaluated[] = [
+  { id: "shadow-admins", title: "Accounts with hidden control of Tier Zero", error: "query timed out after 60 s" },
+];
+
 export function findingsResponse(): FindingsResponse {
   const all = FINDINGS.map(evaluate).filter((f) => f.count > 0);
   const summary: SeverityCounts = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -477,6 +483,7 @@ export function findingsResponse(): FindingsResponse {
     summary,
     summary_all: summaryAll,
     accepted_count: all.filter((f) => acceptances.has(f.id)).length,
+    not_evaluated: NOT_EVALUATED,
     findings: all.map(({ items: _items, ...f }) => ({ ...f, accepted: acceptances.get(f.id) ?? null, accepted_items: itemAcceptances.get(f.id)?.size ?? 0 })),
   };
 }
@@ -751,7 +758,8 @@ function recordSnapshot(): void {
 const strip = ({ items: _items, ...s }: StoredSnapshot): Snapshot => s;
 
 export function posture(): Snapshot[] {
-  return [...historyList(), snapshotOf(state.snapshotId, state.loadedAt, currentItems())].map(strip);
+  const now = { ...snapshotOf(state.snapshotId, state.loadedAt, currentItems()), not_evaluated: NOT_EVALUATED.map((n) => n.id) };
+  return [...historyList(), now].map(strip);
 }
 
 export function deleteSnapshot(id: string): boolean {
@@ -782,6 +790,7 @@ export function postureDiff(from: string, to: string): PostureDiff | null {
       removed: removed.length,
       added_items: added.slice(0, 200),
       removed_items: removed.slice(0, 200),
+      ...(def.id === "acl-write-users" ? { truncated: true } : {}),
     });
   }
   return out;

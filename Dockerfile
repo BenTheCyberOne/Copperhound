@@ -20,8 +20,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo install --locked cargo-auditable@0.7.8
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# One target directory per platform: a multi-platform build runs this at once for each.
+ARG TARGETPLATFORM
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+    --mount=type=cache,id=copperhound-target-$TARGETPLATFORM,target=/src/target \
     cargo auditable build --release --locked -p copperhound \
  && cp target/release/copperhound /copperhound
 

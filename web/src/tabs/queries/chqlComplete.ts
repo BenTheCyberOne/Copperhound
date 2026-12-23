@@ -20,6 +20,7 @@ export const BUILTIN_PROPERTIES = [
   "tier0",
   "owned",
   "enabled",
+  "isdisabled",
   "admincount",
   "highvalue",
   "unconstraineddelegation",

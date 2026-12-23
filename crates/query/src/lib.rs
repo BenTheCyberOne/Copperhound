@@ -107,16 +107,20 @@ impl Cancel {
             c.set(v);
             v
         });
-        if n.is_multiple_of(1024) {
-            if let Some(d) = self.deadline {
-                if Instant::now() >= d {
-                    self.timed_out.store(true, Ordering::Relaxed);
-                    self.flag.store(true, Ordering::Relaxed);
-                    return true;
-                }
-            }
+        n.is_multiple_of(1024) && self.past_deadline()
+    }
+    /// [`Cancel::hit`] that always reads the clock, for loops whose single
+    /// steps are expensive (one graph search each).
+    pub fn check(&self) -> bool {
+        self.flag.load(Ordering::Relaxed) || self.past_deadline()
+    }
+    fn past_deadline(&self) -> bool {
+        let past = self.deadline.is_some_and(|d| Instant::now() >= d);
+        if past {
+            self.timed_out.store(true, Ordering::Relaxed);
+            self.flag.store(true, Ordering::Relaxed);
         }
-        false
+        past
     }
     fn error(&self) -> Option<QueryError> {
         if !self.flag.load(Ordering::Relaxed) && !self.deadline.is_some_and(|d| Instant::now() >= d) {
@@ -331,6 +335,65 @@ mod tests {
         assert_eq!(names(&g, &r.nodes), ["BOB@CORP", "CAROL@CORP"]);
         let r = run(&g, "MATCH (c:Computer) WHERE c.operatingsystem CONTAINS '11' RETURN c", 100).unwrap();
         assert_eq!(names(&g, &r.nodes), ["WS1.CORP"]);
+    }
+
+    /// Null equals nothing in simple CASE and `IN` either, with and without
+    /// property columns.
+    #[test]
+    fn null_equals_nothing() {
+        let g = graph();
+        let q = "MATCH (u:User) RETURN CASE u.nope WHEN u.nothere THEN 'same' ELSE 'other' END AS x, u.nope IN null AS y, null IN u.nope AS z LIMIT 1";
+        assert_eq!(run(&g, q, 10).unwrap().rows[0], [serde_json::json!("other"), serde_json::json!(false), serde_json::json!(false)]);
+        let q = "MATCH (u:User) WHERE u.nope IN null RETURN u";
+        assert!(run(&g, q, 10).unwrap().nodes.is_empty());
+        g.columns();
+        let opts = ExecOptions { pushdown: true, verify: true, costs: None };
+        assert!(run_opts(&g, q, 10, 10, &Cancel::never(), &opts).unwrap().nodes.is_empty());
+    }
+
+    /// A pattern read from the data matches lists as a literal one does.
+    #[test]
+    fn dynamic_regex_matches_lists() {
+        let g = graph();
+        for q in ["RETURN ['http/a','mssql/b'] =~ 'MSSQL.*' AS x", "WITH 'MSSQL.*' AS p RETURN ['http/a','mssql/b'] =~ p AS x"] {
+            assert_eq!(run(&g, q, 10).unwrap().rows, vec![vec![serde_json::json!(true)]], "{q}");
+        }
+        // The compiled pattern is kept between rows: changing ones still work.
+        let q = "UNWIND ['a.*','(','b.*','b.*'] AS p WITH p WHERE 'BC' =~ p RETURN count(p)";
+        assert_eq!(run(&g, q, 10).unwrap().rows, vec![vec![serde_json::json!(2)]]);
+        // `=~` ignores the case of all letters, `=` of ASCII ones (docs/CHQL.md).
+        let q = "RETURN 'MÜLLER' =~ 'müller' AS a, 'MÜLLER' = 'müller' AS b, 'MULLER' = 'muller' AS c";
+        assert_eq!(run(&g, q, 10).unwrap().rows, vec![vec![serde_json::json!(true), serde_json::json!(false), serde_json::json!(true)]]);
+    }
+
+    /// Loops that run one graph search per step look at the clock every time;
+    /// `hit` alone reads it every 1024 calls.
+    #[test]
+    fn searches_stop_at_the_deadline() {
+        let g = graph();
+        let late = || Cancel::new(Some(Duration::ZERO));
+        assert!(late().check());
+        for f in ["shortestPath", "allShortestPaths", "cheapestPath"] {
+            let q = parse(&format!("MATCH p = {f}((u:User)-[*1..]->(t {{tier0:true}})) RETURN p")).unwrap();
+            let run = |c: &Cancel| exec::execute(&g, &q, 100, 100, c, &ExecOptions::default()).unwrap();
+            assert!(!run(&Cancel::never()).nodes.is_empty(), "{f}");
+            assert!(run(&late()).nodes.is_empty(), "{f} searched past the deadline");
+        }
+    }
+
+    /// Reaching the row bound is reported wherever the count stops (the bound
+    /// is 100,000 rows in this crate's unit tests).
+    #[test]
+    fn row_bound_marks_the_result_truncated() {
+        let g = graph();
+        let run = |n: usize| {
+            let q = format!("UNWIND range(1,{n}) AS i MATCH (a) RETURN count(*)");
+            let r = run(&g, &q, 10).unwrap();
+            (r.rows[0][0].as_u64().unwrap(), r.truncated)
+        };
+        assert_eq!(run(10_000), (60_000, false));
+        let (count, truncated) = run(40_000);
+        assert!(count < 240_000 && truncated, "{count} rows, truncated: {truncated}");
     }
 
     #[test]

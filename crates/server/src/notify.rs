@@ -276,9 +276,14 @@ pub fn merge_channel(old: Option<&Channel>, i: ChannelIn) -> Result<Channel, Str
     let old = old.filter(|o| o.kind == i.kind);
     let keep = |new: Option<String>, old: Option<&String>| new.unwrap_or_else(|| old.cloned().unwrap_or_default());
     let security = i.smtp_security.or(old.map(|o| o.smtp_security)).unwrap_or_default();
+    let port = i.smtp_port.filter(|p| *p != 0).unwrap_or(match security {
+        SmtpSecurity::Starttls => 587,
+        SmtpSecurity::Tls => 465,
+        SmtpSecurity::None => 25,
+    });
     let same_smtp = old.is_some_and(|o| {
         i.smtp_host.as_deref().map(str::trim).is_some_and(|h| h.eq_ignore_ascii_case(o.smtp_host.trim()))
-            && i.smtp_port.unwrap_or(0) == o.smtp_port
+            && port == o.smtp_port
             && security == o.smtp_security
     });
     let mut c = Channel {
@@ -290,7 +295,7 @@ pub fn merge_channel(old: Option<&Channel>, i: ChannelIn) -> Result<Channel, Str
         secret: keep(i.secret, old.map(|o| &o.secret)),
         teams_format: i.teams_format.or(old.map(|o| o.teams_format)).unwrap_or_default(),
         smtp_host: i.smtp_host.unwrap_or_default().trim().to_string(),
-        smtp_port: i.smtp_port.unwrap_or(0),
+        smtp_port: port,
         smtp_security: security,
         smtp_username: i.smtp_username.unwrap_or_default().trim().to_string(),
         // The stored password goes only to the server it was entered for.
@@ -314,13 +319,6 @@ pub fn merge_channel(old: Option<&Channel>, i: ChannelIn) -> Result<Channel, Str
             c.secret.clear();
             if c.smtp_host.is_empty() || c.smtp_host.len() > 253 || c.smtp_host.contains(['/', ' ', ':']) {
                 return Err(format!("channel '{}': smtp_host must be a host name or address", c.name));
-            }
-            if c.smtp_port == 0 {
-                c.smtp_port = match c.smtp_security {
-                    SmtpSecurity::Starttls => 587,
-                    SmtpSecurity::Tls => 465,
-                    SmtpSecurity::None => 25,
-                };
             }
             if c.smtp_security == SmtpSecurity::None && !c.smtp_username.is_empty() {
                 return Err(format!("channel '{}': refusing to send SMTP credentials without TLS", c.name));
@@ -768,6 +766,24 @@ mod tests {
         let part = raw.split("Content-Transfer-Encoding: base64").nth(1).expect("base64 part");
         let b64: String = part.split("\r\n\r\n").nth(1).unwrap().split("--").next().unwrap().chars().filter(|c| !c.is_whitespace()).collect();
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(b64).unwrap(), body);
+    }
+
+    /// A port left out means the default one, also when comparing servers.
+    #[test]
+    fn an_omitted_port_keeps_the_smtp_password() {
+        let mail = |extra: Value| {
+            let mut v = json!({"name": "mail", "type": "email", "smtp_host": "smtp.example.com", "smtp_username": "ch", "email_from": "ch@example.com", "email_to": ["soc@example.com"]});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            input(v)
+        };
+        for (security, port) in [("starttls", 587), ("tls", 465)] {
+            let c = merge_channel(None, mail(json!({"smtp_security": security, "smtp_password": "pw"}))).unwrap();
+            assert_eq!(c.smtp_port, port);
+            let same = merge_channel(Some(&c), mail(json!({"id": c.id, "smtp_security": security}))).unwrap();
+            assert_eq!((same.smtp_port, same.smtp_password.as_str()), (port, "pw"));
+            let other = merge_channel(Some(&c), mail(json!({"id": c.id, "smtp_security": security, "smtp_port": 2525}))).unwrap();
+            assert_eq!(other.smtp_password, "", "another server");
+        }
     }
 
     #[test]

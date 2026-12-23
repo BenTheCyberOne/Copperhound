@@ -395,7 +395,7 @@ graph, follow paths and read findings for you. Everything it can do is read-only
 2. Add CopperHound to the assistant. If it supports remote MCP servers, use
    `https://<your server>/api/v1/mcp` with the header `Authorization: Bearer <token>`.
    Otherwise let it start `copperhound mcp --server https://<your server>`, with the
-   token in the `COPPERHOUND_TOKEN` environment variable. The `copperhound` binary
+   token in the `COPPERHOUND_TOKEN` environment variable or in a file (`--token-file`). The `copperhound` binary
    comes with each release download; on a laptop that only talks to the server,
    that one file is all you need.
 
@@ -419,13 +419,13 @@ Database management (clearing data) is on the **Data** page for admins.
 
 ```sh
 docker compose up -d --build
-docker compose logs copperhound | grep "Initial admin password"
+docker compose exec copperhound cat /data/admin_password; echo
 ```
 
-Open <http://127.0.0.1:8090> and sign in as `admin` with that password (or set
-`COPPERHOUND_ADMIN_PASSWORD` before the first start). Change it under **Account & API
+Open <http://127.0.0.1:8090> and sign in as `admin` with that password. Change it under **Account & API
 tokens**, and turn on **two-factor sign-in** there too. For HTTPS, single sign-on, air-gapped
-installs and the optional update check, see [DEPLOYMENT.md](DEPLOYMENT.md).
+installs and the optional update check, see [DEPLOYMENT.md](DEPLOYMENT.md). You can also set
+the password with `COPPERHOUND_ADMIN_PASSWORD`; it then applies at every start, so change it there.
 
 ## Roles
 

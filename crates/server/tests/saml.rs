@@ -188,3 +188,43 @@ async fn saml_sign_in_end_to_end() {
     assert!(body.contains(ACS) && body.contains(SP), "{body}");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// Without a configured address the service provider's identity would follow
+/// the Host header: enabling SAML and signing in are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn saml_needs_a_configured_identity() {
+    let data = std::env::temp_dir().join(format!("ch-server-saml-id-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
+    // Enabled by an older version, which did not ask for it.
+    let md = std::fs::read_to_string(format!("{FIX}idp_metadata.xml")).unwrap();
+    let cfg = json!({"enabled": true, "idp_metadata": md, "groups_attribute": "groups", "default_role": "viewer"});
+    std::fs::write(data.join("saml.json"), cfg.to_string()).unwrap();
+    let (st, _) = AppState::new(data.clone(), None).unwrap();
+    let app = ch_server::router(st);
+    let get = |uri: &str| Request::builder().uri(uri).header(header::HOST, "staging.example.com").body(Body::empty()).unwrap();
+    let (s, h, _) = send(&app, get("/api/v1/auth/saml/login")).await;
+    assert_eq!((s, h[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/#/login?sso_error=config"));
+    let (s, _, v) = send(&app, get("/api/v1/auth/saml/metadata")).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(v["error"].as_str().unwrap().contains("COPPERHOUND_PUBLIC_URL"), "{v}");
+
+    let (_, _, v) = send(&app, json_req("POST", "/api/v1/login", None, json!({"username":"admin","password":"test-password"}))).await;
+    let admin = v["token"].as_str().unwrap().to_string();
+    let (_, _, v) = send(&app, json_req("GET", "/api/v1/settings/saml", Some(&admin), json!({}))).await;
+    assert_eq!(v["identity_configured"], false);
+    assert!(v["identity_error"].as_str().unwrap().contains("COPPERHOUND_PUBLIC_URL"), "{v}");
+    let (s, _, v) = send(&app, json_req("PUT", "/api/v1/settings/saml", Some(&admin), cfg.clone())).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v["error"].as_str().unwrap().contains("acs_url"), "{v}");
+    // Both addresses set by hand are enough.
+    let mut full = cfg;
+    full["sp_entity_id"] = json!(SP);
+    full["acs_url"] = json!(ACS);
+    let (s, _, v) = send(&app, json_req("PUT", "/api/v1/settings/saml", Some(&admin), full)).await;
+    assert_eq!((s, v["identity_configured"].clone(), v["identity_error"].clone()), (StatusCode::OK, json!(true), Value::Null), "{v}");
+    let (_, h, _) = send(&app, get("/api/v1/auth/saml/login")).await;
+    assert!(h[header::LOCATION].to_str().unwrap().starts_with("https://idp.example.com/"));
+    let _ = std::fs::remove_dir_all(&data);
+}

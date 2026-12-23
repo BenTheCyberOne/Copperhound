@@ -1,7 +1,7 @@
 # CopperHound — single container, no external database.
 #
 #   docker compose up -d --build
-#   docker compose logs copperhound | grep "Initial admin password"
+#   docker compose exec copperhound cat /data/admin_password; echo
 #
 # Then open http://127.0.0.1:8090 and log in as `admin`.
 # Data (uploads, graphs, marks, generated admin password) lives in the
@@ -18,7 +18,8 @@ services:
       # on your network (put TLS in front of it if you do).
       - "${COPPERHOUND_HOST:-127.0.0.1}:${COPPERHOUND_PORT:-8090}:8080"
     environment:
-      # Leave empty to have a random password generated on first start.
+      # Leave empty to have a random password generated on first start. While set,
+      # it applies at every start and replaces a password changed in the UI.
       - COPPERHOUND_ADMIN_PASSWORD=${COPPERHOUND_ADMIN_PASSWORD:-}
       # Auto-ingest: files dropped here are ingested once they finish copying.
       # Enable/configure under Admin → Settings (default folder /data/watch).

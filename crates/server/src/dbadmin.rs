@@ -13,7 +13,7 @@
 //! Users, SSO and notification settings and the audit log are never touched.
 //! Refused (`409`) while an ingest job is queued or running.
 
-use crate::api::{queue_ingest, ApiError, St};
+use crate::api::{queue_ingest_or_later, ApiError, St};
 use crate::audit::AuditEntry;
 use crate::auth::Principal;
 use crate::state::{now_rfc3339, store_json, store_saved, Analysis, AppState, Marks, ZoneDef};
@@ -72,6 +72,7 @@ pub(crate) fn reload_graph(st: &Arc<AppState>) {
     // Not while an ingest installs a graph: this would put the old one back.
     let _writing = st.graph_write.lock();
     let dir = st.graph.read().as_ref().map(|l| l.dir.clone());
+    crate::state::at(st, "reload");
     if let Some(dir) = dir {
         match Graph::open(&dir) {
             Ok(g) => {
@@ -88,9 +89,9 @@ pub async fn clear(State(st): St, Extension(who): Extension<Principal>, Json(r):
     if r.confirm != "DELETE" {
         return Err(ApiError::bad(r#"set "confirm": "DELETE" to clear data"#));
     }
-    if st.jobs.lock().iter().any(|j| j.state == "queued" || j.state == "running") {
-        return Err(ApiError::new(StatusCode::CONFLICT, "an ingest job is running; try again when it has finished"));
-    }
+    // No ingest starts until everything is cleared: it would read files being
+    // deleted and bring back a graph just removed.
+    let hold = crate::api::hold_ingest(&st)?;
     let flags = [
         (r.uploads.is_some(), "uploads"),
         (r.graph, "graph"),
@@ -137,8 +138,7 @@ pub async fn clear(State(st): St, Extension(who): Extension<Principal>, Json(r):
             out.insert("marks_cleared".into(), json!(true));
         }
         if r.posture_history {
-            let _ = std::fs::remove_file(st.posture_path());
-            let _ = std::fs::remove_dir_all(st.data_dir.join("snapshots"));
+            crate::posture::clear(&st);
             out.insert("posture_history_cleared".into(), json!(true));
         }
         if r.saved_queries {
@@ -169,10 +169,14 @@ pub async fn clear(State(st): St, Extension(who): Extension<Principal>, Json(r):
     if rebuild {
         let any_left = std::fs::read_dir(st.uploads_dir()).map(|mut d| d.any(|e| e.is_ok_and(|e| e.path().is_file()))).unwrap_or(false);
         if any_left {
-            out["job_id"] = json!(queue_ingest(&st, "database-clear")?);
+            drop(hold);
+            out["job_id"] = json!(queue_ingest_or_later(&st, "database-clear"));
         } else {
             out["graph_snapshots_removed"] = json!(unload_graph(&st));
+            drop(hold);
         }
+    } else {
+        drop(hold);
     }
     let what: Vec<&str> = flags
         .into_iter()
@@ -207,15 +211,15 @@ const LEGACY_DEMO_DIR: &str = "demo-synthetic";
 /// Delete it later under Data → Uploads (`demo-synthetic.zip`) or the Danger zone.
 pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result<Json<Value>, ApiError> {
     let dir = st.uploads_dir();
-    let busy = st.jobs.lock().iter().any(|j| j.state == "queued" || j.state == "running");
+    let hold = crate::api::hold_ingest(&st).ok();
     let has_uploads = std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false);
     let has_graph = st.graph.read().is_some() || std::fs::read_dir(st.graphs_dir()).map(|mut d| d.next().is_some()).unwrap_or(false);
-    if busy || has_uploads || has_graph {
+    let Some(hold) = hold.filter(|_| !has_uploads && !has_graph) else {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "demo data only loads into an empty server: clear the uploads and the loaded graph first (Data → Danger zone)",
         ));
-    }
+    };
     let tmp = st.data_dir.join("demo-tmp");
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         use std::io::Write;
@@ -224,8 +228,8 @@ pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result
         let made = ch_synth::generate_with(&cfg, &ch_synth::SynthOptions { domains: 1, rich_props: true }, &tmp)?;
         std::fs::create_dir_all(&dir)?;
         // Written under another name, then renamed: never a half-written upload.
-        let part = dir.join(format!("{DEMO_FILE}.part"));
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&part)?);
+        let part = crate::state::Part::new(&dir);
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&part.0)?);
         // Entries dated now (UTC): ingest reads a zip entry's time as the
         // collection time, and the zip default (1980) would make it stale.
         let now = now_rfc3339();
@@ -239,14 +243,15 @@ pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result
             zip.write_all(&std::fs::read(f)?)?;
         }
         zip.finish()?;
-        std::fs::rename(&part, dir.join(DEMO_FILE))?;
+        std::fs::rename(&part.0, dir.join(DEMO_FILE))?;
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(())
     })
     .await
     .map_err(|e| ApiError::from(anyhow::anyhow!("task: {e}")))?
     .map_err(ApiError::from)?;
-    let job = queue_ingest(&st, "demo")?;
+    drop(hold);
+    let job = queue_ingest_or_later(&st, "demo");
     st.audit.record(AuditEntry {
         ts: now_rfc3339(),
         user: who.username,
@@ -259,4 +264,65 @@ pub async fn demo(State(st): St, Extension(who): Extension<Principal>) -> Result
         detail: Some(format!("made-up demo data written to uploads/{DEMO_FILE}")),
     });
     Ok(Json(json!({ "job_id": job, "file": DEMO_FILE })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An ingest that finishes during a reload is not undone by it (B27).
+    #[test]
+    fn a_reload_does_not_put_an_old_graph_back() {
+        let data = std::env::temp_dir().join(format!("ch-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        ch_synth::generate(&ch_synth::SynthConfig { users: 30, computers: 5, groups: 10, seed: 3 }, &data.join("in")).unwrap();
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        let write = |id: &str| {
+            let dir = st.graphs_dir().join(id);
+            ch_ingest::build_graph(&[data.join("in")], &Default::default()).unwrap().graph.write(&dir).unwrap();
+            (Graph::open(&dir).unwrap(), dir)
+        };
+        let (g, dir) = write("g-1000");
+        st.install(g, dir);
+        let (g, dir) = write("g-2000");
+        let (st2, (done, installed)) = (st.clone(), std::sync::mpsc::channel());
+        // The ingest gets all the time it needs, if it is let in.
+        st.hooks.lock().insert("reload", Box::new(move || {
+            let (ended, end) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _writing = st2.graph_write.lock();
+                st2.install(g, dir);
+                let _ = ended.send(());
+                done.send(()).unwrap();
+            });
+            let _ = end.recv_timeout(std::time::Duration::from_millis(500));
+        }));
+        reload_graph(&st);
+        installed.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert_eq!(st.graph.read().as_ref().unwrap().snapshot_id(), "g-2000");
+        *st.graph.write() = None;
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Nothing is ingested while data is being cleared; what was asked for
+    /// meanwhile follows.
+    #[test]
+    fn no_ingest_starts_while_data_is_held() {
+        let data = std::env::temp_dir().join(format!("ch-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (st, _) = AppState::new(data.clone(), None).unwrap();
+        let hold = crate::api::hold_ingest(&st).map_err(|_| "held").unwrap();
+        assert!(crate::api::queue_ingest(&st, "manual").is_err());
+        assert!(crate::api::hold_ingest(&st).is_err());
+        assert!(st.jobs.lock().is_empty());
+        assert!(crate::api::queue_ingest_or_later(&st, "agent").is_none());
+        drop(hold);
+        assert_eq!(st.jobs.lock().len(), 1);
+        let t = std::time::Instant::now();
+        while st.jobs.lock().iter().any(|j| j.finished_at.is_none()) {
+            assert!(t.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

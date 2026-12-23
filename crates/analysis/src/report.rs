@@ -178,6 +178,15 @@ pub fn grade(exposure_percent: f64, critical: usize, high: usize) -> (char, &'st
     }
 }
 
+/// [`grade`], or `-` when the data has no Tier Zero objects (a partial
+/// collection): nothing can reach what is not there, which is no good news.
+pub fn grade_for(tier0_nodes: u64, exposure_percent: f64, critical: usize, high: usize) -> (char, &'static str) {
+    if tier0_nodes == 0 {
+        return ('-', "the data has no Tier Zero objects, so exposure cannot be measured: check that domains and groups were collected");
+    }
+    grade(exposure_percent, critical, high)
+}
+
 struct Summary {
     exposure_percent: f64,
     by_sev: [usize; 4],
@@ -190,13 +199,13 @@ fn summary(r: &ReportInput) -> Summary {
         by_sev[f.def.severity as usize] += 1;
     }
     let exposure_percent = pct(r.tier0.exposed_principals, r.tier0.total_principals);
-    Summary { exposure_percent, by_sev, grade: grade(exposure_percent, by_sev[0], by_sev[1]) }
+    Summary { exposure_percent, by_sev, grade: grade_for(r.tier0.tier0_nodes, exposure_percent, by_sev[0], by_sev[1]) }
 }
 
 fn item_lines(g: &Graph, f: &FindingResult, limit: usize) -> Vec<String> {
     match &f.items {
         Items::Edges(es) => es.iter().take(limit).map(|&e: &EdgeKey| edge_label(g, e)).collect(),
-        Items::Nodes(ns) => ns.iter().take(limit).map(|&n| format!("{} ({})", g.name(n), g.kind(n).as_str())).collect(),
+        Items::Nodes(ns) => ns.iter().take(limit).map(|&n| format!("{} ({})", g.name(n), g.kind_name(n))).collect(),
     }
 }
 
@@ -776,10 +785,10 @@ pub fn render_csv_with_status(g: &Graph, findings: &[FindingResult], accepted: &
                         c,
                         "{head},edge,{},{},{},{},{},{},{},{}",
                         csv_field(g.name(s)),
-                        g.kind(s).as_str(),
+                        csv_field(g.kind_name(s)),
                         csv_field(g.edge_kind_name(k)),
                         csv_field(g.name(d)),
-                        g.kind(d).as_str(),
+                        csv_field(g.kind_name(d)),
                         csv_field(g.oid(s)),
                         csv_field(g.oid(d)),
                         status(id, &crate::edge_key(g, (s, d, k)))
@@ -788,7 +797,7 @@ pub fn render_csv_with_status(g: &Graph, findings: &[FindingResult], accepted: &
             }
             Items::Nodes(ns) => {
                 for &n in ns {
-                    let _ = writeln!(c, "{head},node,{},{},,,,{},,{}", csv_field(g.name(n)), g.kind(n).as_str(), csv_field(g.oid(n)), status(id, g.oid(n)));
+                    let _ = writeln!(c, "{head},node,{},{},,,,{},,{}", csv_field(g.name(n)), csv_field(g.kind_name(n)), csv_field(g.oid(n)), status(id, g.oid(n)));
                 }
             }
         }
@@ -1172,6 +1181,7 @@ fn grade_tone(g: char) -> Tone {
         'A' | 'B' => Tone::Good,
         'C' => Tone::Sev(Severity::Medium),
         'D' => Tone::Sev(Severity::High),
+        '-' => Tone::Normal,
         _ => Tone::Sev(Severity::Critical),
     }
 }
@@ -1262,6 +1272,7 @@ pub fn executive_doc(r: &ReportInput) -> Doc {
         },
     ]));
     let verdict = match sm.grade.0 {
+        '-' => format!("No grade: {}.", sm.grade.1),
         'A' => "No account or computer outside Tier Zero has an attack path to it.".to_string(),
         'B' => format!(
             "A small number of principals ({}) can reach Tier Zero; no critical or high finding is open.",
@@ -1545,6 +1556,8 @@ mod tests {
         assert_eq!(grade(1.0, 0, 1).0, 'C');
         assert_eq!(grade(1.0, 1, 0).0, 'D');
         assert_eq!(grade(60.0, 0, 0).0, 'F');
+        assert_eq!(grade_for(1, 0.0, 0, 0).0, 'A');
+        assert_eq!(grade_for(0, 0.0, 0, 0).0, '-', "no Tier Zero in the data");
     }
 
     #[test]

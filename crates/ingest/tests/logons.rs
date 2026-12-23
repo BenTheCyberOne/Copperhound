@@ -191,6 +191,25 @@ fn superseded_collector_sessions_leave_no_metadata() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Logon exports and Defender CSV / JSON in UTF-16 give the same sessions.
+#[test]
+fn utf16_logon_files() {
+    let d = dir("logons-utf16");
+    fixture(&d);
+    let a = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    for f in ["logons.json", "DeviceLogonEvents.csv", "defender.json"] {
+        let text = fs::read_to_string(d.join(f)).unwrap();
+        let bytes: Vec<u8> = std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        fs::write(d.join(f), bytes).unwrap();
+    }
+    let b = build_graph(std::slice::from_ref(&d), &IngestOptions::default()).unwrap();
+    assert_eq!(b.ingest.files, a.ingest.files);
+    assert_eq!(b.ingest.parse_errors, 0, "{:?}", b.ingest.first_error);
+    assert!(!a.graph.sessions().is_empty());
+    assert_eq!(a.graph.sessions(), b.graph.sessions());
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn reingest_is_deterministic() {
     let d = dir("logons-det");

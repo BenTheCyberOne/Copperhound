@@ -1,16 +1,15 @@
 {{- if .Values.ingress.enabled }}
+{{- /* Large collection uploads; the user's annotations win. */}}
+{{- $annotations := dict "nginx.ingress.kubernetes.io/proxy-body-size" "0" "nginx.ingress.kubernetes.io/proxy-read-timeout" "600" }}
+{{- range $k, $v := .Values.ingress.annotations }}
+{{- $_ := set $annotations $k $v }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ include "copperhound.fullname" . }}
   labels: {{- include "copperhound.labels" . | nindent 4 }}
-  annotations:
-    # Large collection uploads.
-    nginx.ingress.kubernetes.io/proxy-body-size: "0"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
-    {{- with .Values.ingress.annotations }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+  annotations: {{- toYaml $annotations | nindent 4 }}
 spec:
   {{- with .Values.ingress.className }}
   ingressClassName: {{ . }}

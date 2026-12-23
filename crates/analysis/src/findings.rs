@@ -4,7 +4,7 @@
 
 use crate::simulate::exposure_in;
 use crate::{edge_key, edge_label, EdgeKey, Removal};
-use ch_query::{run_capped, Cancel};
+use ch_query::{run_capped, Cancel, QueryError};
 
 /// Items collected per finding (counts beyond this are reported as truncated).
 pub const FINDING_ITEM_CAP: usize = 10_000_000;
@@ -396,7 +396,7 @@ pub const CATALOG: &[FindingDef] = &[
        impact: "Vault contents often include credentials for other systems and service principals.",
        fix: "Move vaults to Azure RBAC, grant secret access per application identity, and remove broad access policies."),
     f!("az-disabled-with-roles", Low, "Azure", Edges, "Disabled users still holding roles", ["T1078.004"],
-       "MATCH (u:AZUser)-[r:AZHasRole]->(role:AZRole) WHERE NOT u.enabled RETURN r",
+       "MATCH (u:AZUser)-[r:AZHasRole]->(role:AZRole) WHERE u.isdisabled RETURN r",
        desc: "Disabled accounts keep their directory role assignments.",
        impact: "Re-enabling the account (or a sync mistake) restores privileged access silently.",
        fix: "Remove role assignments when accounts are disabled; automate in the leaver process."),
@@ -576,7 +576,8 @@ pub fn baseline_in(g: &Graph, f: &ch_engine::EdgeFilter, tier0: &[u32]) -> u64 {
     exposure_in(g, f, tier0, &Removal::default(), 0).exposed_principals
 }
 
-/// Evaluate one finding; `None` when it has no items (or the query failed).
+/// Evaluate one finding; `None` when it has no items (or the query failed:
+/// [`try_evaluate_one_in`] tells the two apart).
 /// `tier0` and `baseline` are the default target; findings with their own
 /// [`Target`] measure against it.
 pub fn evaluate_one(g: &Graph, def: &'static FindingDef, tier0: &[u32], baseline: u64, cancel: &Cancel) -> Option<FindingResult> {
@@ -593,14 +594,28 @@ pub fn evaluate_one_in(
     baseline: u64,
     cancel: &Cancel,
 ) -> Option<FindingResult> {
-    let res = run_capped(g, def.query, FINDING_ITEM_CAP, FINDING_ITEM_CAP, cancel).ok()?;
+    try_evaluate_one_in(g, f, def, tier0, baseline, cancel).ok().flatten()
+}
+
+/// [`evaluate_one_in`], with the error of a finding query that failed or was
+/// stopped: such a finding was not evaluated, which is not "no items". When
+/// only the impact cannot be measured the items are returned without one.
+pub fn try_evaluate_one_in(
+    g: &Graph,
+    f: &ch_engine::EdgeFilter,
+    def: &'static FindingDef,
+    tier0: &[u32],
+    baseline: u64,
+    cancel: &Cancel,
+) -> Result<Option<FindingResult>, QueryError> {
+    let res = run_capped(g, def.query, FINDING_ITEM_CAP, FINDING_ITEM_CAP, cancel)?;
     // One item per edge / node, however many matches reach it.
     let items = match def.kind {
         ItemKind::Edges => Items::Edges(dedup_keep_order(&res.edges)),
         ItemKind::Nodes => Items::Nodes(dedup_keep_order(&res.nodes)),
     };
     if items.is_empty() {
-        return None;
+        return Ok(None);
     }
     let own_target;
     let (targets, baseline, label): (&[u32], u64, &'static str) = match def.target {
@@ -615,9 +630,10 @@ pub fn evaluate_one_in(
         }
     };
     // Impact edges: the finding's own items, or a dedicated measurement query.
-    let measured: Option<Vec<EdgeKey>> = match def.impact_query {
-        Some(q) => run_capped(g, q, FINDING_ITEM_CAP, FINDING_ITEM_CAP, cancel).ok().map(|r| r.edges),
-        None => None,
+    let measured: Option<Vec<EdgeKey>> = match (def.impact_query, &items) {
+        (Some(q), _) => run_capped(g, q, FINDING_ITEM_CAP, FINDING_ITEM_CAP, cancel).ok().map(|r| r.edges),
+        (None, Items::Edges(es)) => Some(es.clone()),
+        (None, Items::Nodes(_)) => None,
     };
     let measure = |es: Vec<EdgeKey>| {
         let through = principals_through_in(g, f, targets, &es);
@@ -626,12 +642,8 @@ pub fn evaluate_one_in(
         let cut = baseline.saturating_sub(after);
         Exposure { principals_cut: cut, principals_through: through, percent_of_exposed: 100.0 * cut as f64 / baseline as f64, target: label }
     };
-    let exposure = match (&items, measured) {
-        (_, Some(es)) if baseline > 0 => Some(measure(es)),
-        (Items::Edges(es), None) if baseline > 0 => Some(measure(es.clone())),
-        _ => None,
-    };
-    Some(FindingResult { def, items, truncated: res.truncated, exposure })
+    let exposure = measured.filter(|_| baseline > 0).map(measure);
+    Ok(Some(FindingResult { def, items, truncated: res.truncated, exposure }))
 }
 
 /// Principals (enabled, outside the targets and Tier Zero) with a path to
@@ -659,10 +671,10 @@ pub fn principals_through_in(g: &Graph, f: &ch_engine::EdgeFilter, targets: &[u3
     for &t in targets {
         is_target[t as usize] = true;
     }
-    // Walk back from the sources without passing through the targets or Tier
-    // Zero: a path that already got there does not need these edges.
-    let stop = |v: u32| is_target[v as usize] || g.has_flag(v, ch_model::flags::TIER0);
-    let reach = par_bfs(g, &sources, Dir::Reverse, &|s: u32, d: u32, k: u16| f.permits(g, s, d, k) && !stop(s));
+    // Walk back from the sources without passing through the targets: a path
+    // that already got there does not need these edges. Tier Zero objects relay
+    // paths to other targets (OT controllers), as they do for the exposure.
+    let reach = par_bfs(g, &sources, Dir::Reverse, &|s: u32, d: u32, k: u16| f.permits(g, s, d, k) && !is_target[s as usize]);
     reach
         .order
         .iter()
@@ -699,18 +711,38 @@ pub fn evaluate_in(
     cancel: &Cancel,
     progress: &dyn Fn(usize, usize),
 ) -> Vec<FindingResult> {
+    evaluate_all_in(g, f, tier0, cancel, progress).0
+}
+
+/// A finding whose query failed or was stopped: whether it has items is
+/// unknown.
+#[derive(Debug, Clone, Serialize)]
+pub struct NotEvaluated {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub error: QueryError,
+}
+
+/// [`evaluate_in`], and the findings that could not be evaluated.
+pub fn evaluate_all_in(
+    g: &Graph,
+    f: &ch_engine::EdgeFilter,
+    tier0: &[u32],
+    cancel: &Cancel,
+    progress: &dyn Fn(usize, usize),
+) -> (Vec<FindingResult>, Vec<NotEvaluated>) {
     let base = baseline_in(g, f, tier0);
-    let mut out = Vec::new();
+    let (mut out, mut failed) = (Vec::new(), Vec::new());
     for (i, def) in CATALOG.iter().enumerate() {
         progress(i, CATALOG.len());
-        if cancel.hit() {
-            break;
+        match try_evaluate_one_in(g, f, def, tier0, base, cancel) {
+            Ok(r) => out.extend(r),
+            Err(error) => failed.push(NotEvaluated { id: def.id, title: def.title, error }),
         }
-        out.extend(evaluate_one_in(g, f, def, tier0, base, cancel));
     }
     progress(CATALOG.len(), CATALOG.len());
     sort_results(&mut out);
-    out
+    (out, failed)
 }
 
 #[cfg(test)]
@@ -733,5 +765,53 @@ mod tests {
             };
             assert!(ret_ok, "{} returns the wrong item kind", d.id);
         }
+    }
+
+    /// User 0 is a member of the Tier Zero group 1, which administers 2; 3
+    /// is reached from 2.
+    fn small() -> Graph {
+        use ch_model::{ek, flags};
+        use ch_store::Edge;
+        let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+        Graph::build(ch_store::GraphParts {
+            sessions: Vec::new(),
+            kinds: vec![1, 2, 3, 3],
+            flags: vec![flags::ENABLED, flags::TIER0, 0, 0],
+            names: vec![None; 4],
+            oids: (0..4).map(|i| format!("S-{i}")).collect(),
+            props: vec![None; 4],
+            edge_chunks: vec![vec![Edge::new(0, 1, ek::GENERIC_ALL), Edge::new(1, 2, ek::ADMIN_TO), Edge::new(2, 3, ek::ADMIN_TO)]],
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        })
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    fn paths_through_tier_zero_count_for_other_targets() {
+        let g = small();
+        let f = ch_engine::EdgeFilter::traversable(&g);
+        let edge = (1, 2, ch_model::ek::ADMIN_TO);
+        let removal = Removal { edges: [edge].into_iter().collect(), ..Default::default() };
+        let cut = baseline_in(&g, &f, &[3]) - exposure_in(&g, &f, &[3], &removal, 0).exposed_principals;
+        assert!(cut > 0);
+        assert!(principals_through_in(&g, &f, &[3], &[edge]) >= cut, "fewer principals through the edge than removing it cuts");
+        // Tier Zero as the target: whoever got there does not need the edge.
+        assert_eq!(principals_through_in(&g, &f, &[1], &[edge]), 0);
+    }
+
+    #[test]
+    fn stopped_findings_are_not_empty_ones() {
+        let g = small();
+        let f = ch_engine::EdgeFilter::traversable(&g);
+        let (_, failed) = evaluate_all_in(&g, &f, &[1], &Cancel::never(), &|_, _| {});
+        assert!(failed.is_empty(), "{failed:?}");
+        let c = Cancel::never();
+        c.cancel();
+        let (res, failed) = evaluate_all_in(&g, &f, &[1], &c, &|_, _| {});
+        assert_eq!((res.len(), failed.len()), (0, CATALOG.len()));
+        assert!(failed.iter().all(|x| x.error.code == "cancelled"));
     }
 }

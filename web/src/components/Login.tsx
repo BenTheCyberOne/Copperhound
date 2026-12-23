@@ -18,7 +18,8 @@ function sentence(text: string): string {
 /** Friendly text for /#/login?sso_error=<code> (details are only in the audit log). */
 const SSO_ERRORS: Record<string, string> = {
   disabled: "Single sign-on is not enabled on this server.",
-  config: "Single sign-on is misconfigured on the server (the redirect URL could not be determined). Ask an administrator.",
+  config:
+    "Single sign-on is not fully set up on the server. Ask an administrator to check that the server's address is set (COPPERHOUND_PUBLIC_URL, or the addresses in the single sign-on settings) and that the identity provider's metadata is valid.",
   idp_unreachable: "The identity provider could not be reached. Try again later or ask an administrator.",
   state: "The sign-in attempt expired or was started in another browser. Please try again.",
   idp_error: "The identity provider did not complete the sign-in (it was cancelled or consent was denied).",

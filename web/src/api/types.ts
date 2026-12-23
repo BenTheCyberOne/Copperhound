@@ -636,8 +636,8 @@ export interface ClearResponse {
   zones_cleared?: boolean;
   saved_queries_cleared?: boolean;
   posture_history_cleared?: boolean;
-  /** Rebuild ingest job. */
-  job_id?: string;
+  /** Rebuild ingest job; null when another ingest that covers it follows. */
+  job_id?: string | null;
 }
 
 export interface UploadResponse {
@@ -831,7 +831,7 @@ export interface SiemStatus {
   /** Events recorded but not yet delivered. */
   pending: number;
   delivered: number;
-  /** Lost to queue rotation or dropped with "Skip backlog". */
+  /** Not received: lost to queue rotation, dropped with "Skip backlog" or refused by the destination. */
   skipped: number;
   last_ok: string | null;
   last_error: string | null;
@@ -1011,7 +1011,11 @@ export interface FindingHistory {
     removed: number;
     added_sample: string[];
     removed_sample: string[];
+    /** The finding has more items than a snapshot keeps: changes among the others are not counted. */
+    truncated?: boolean;
   } | null;
+  /** Snapshots in which the finding could not be checked; they have no point. */
+  not_evaluated?: string[];
 }
 
 /** GET /findings/accepted: one acceptance (a whole finding, or one item when `item` is set). */
@@ -1033,6 +1037,13 @@ export interface RiskAcceptance {
   expires_at?: string;
 }
 
+/** A finding whose check failed this time (a timeout or an error): unknown, not resolved. */
+export interface NotEvaluated {
+  id: string;
+  title: string;
+  error: string;
+}
+
 export interface FindingsResponse {
   status: "ready";
   snapshot_id: string;
@@ -1043,6 +1054,8 @@ export interface FindingsResponse {
   summary: SeverityCounts;
   summary_all?: SeverityCounts;
   accepted_count?: number;
+  /** Not in `findings` or the counts (absent on older servers). */
+  not_evaluated?: NotEvaluated[];
   findings: Finding[];
 }
 
@@ -1324,6 +1337,8 @@ export interface Snapshot {
   exposure_percent: number;
   findings: SeverityCounts;
   finding_counts: Record<string, number>;
+  /** Ids of findings that could not be checked; their counts are the last known ones. */
+  not_evaluated?: string[];
   /** Hygiene and framework scores (`hygiene`, `cis`, `nist`, `anssi`); absent before 1.0. */
   scores?: Record<string, number>;
 }
@@ -1343,6 +1358,8 @@ export interface FindingDiff {
   removed_items: ItemLabel[];
   /** Data the finding needs shrank: its removed items may be gone from the data, not fixed. */
   unmeasurable?: string;
+  /** More items than a snapshot keeps: changes among the others are not counted. */
+  truncated?: boolean;
 }
 
 export interface PostureDiff {
@@ -1646,6 +1663,8 @@ export interface SamlSettingsResponse {
   sp_entity_id_effective: string;
   acs_url_effective: string;
   metadata_url: string;
+  /** Why SAML cannot be used yet: the server has no fixed address (absent on older servers). */
+  identity_error?: string | null;
   /** Parsed IdP metadata, null when missing or invalid. */
   idp: { entity_id: string; sso_url: string; certificates: string[] } | null;
 }
@@ -1677,6 +1696,8 @@ export interface SsoConfig {
   allow_password_login: boolean;
   disable_admin_password_login: boolean;
   allow_insecure_http: boolean;
+  /** Accept tokens without an email_verified claim (absent on older servers). */
+  accept_missing_email_verified?: boolean;
 }
 
 export interface SsoSettingsResponse {

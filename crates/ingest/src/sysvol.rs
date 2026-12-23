@@ -27,6 +27,7 @@
 //! Files are matched to GPO nodes by the folder name in the GPO's `gpcpath`
 //! property (the GPO's `cn`, not its object GUID).
 
+use crate::ldap::ldif::{utf16_bom, utf16_text};
 use ahash::{AHashMap, AHashSet};
 use ch_model::{ek, flags, NodeKind};
 use ch_store::{Edge, Graph};
@@ -129,12 +130,18 @@ pub fn sniff_file(path: &std::path::Path) -> bool {
     if (&mut f).take(4096).read_to_end(&mut head).is_err() {
         return false;
     }
-    if sniff(&head) {
+    let utf16 = utf16_bom(&head).is_some();
+    if sniff(&if utf16 { utf16_text(&head) } else { head.clone() }) {
         return true;
     }
     let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
     let mut tail = Vec::with_capacity(4096);
-    f.seek(SeekFrom::Start(len.saturating_sub(4096))).is_ok() && f.take(4096).read_to_end(&mut tail).is_ok() && sniff_tail(&tail)
+    if utf16 {
+        tail.extend_from_slice(&head[..2]); // the byte order
+    }
+    // At a whole UTF-16 unit.
+    let read = f.seek(SeekFrom::Start(len.saturating_sub(4096) & !1)).is_ok() && f.take(4096).read_to_end(&mut tail).is_ok();
+    read && sniff_tail(&if utf16 { utf16_text(&tail) } else { tail })
 }
 
 pub fn read(path: &std::path::Path) -> Result<Export, String> {
@@ -146,6 +153,8 @@ pub fn read(path: &std::path::Path) -> Result<Export, String> {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Export, String> {
+    let utf8 = utf16_bom(bytes).map(|_| utf16_text(bytes));
+    let bytes = utf8.as_deref().unwrap_or(bytes);
     let b = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let f: File = serde_json::from_slice(b).map_err(|e| e.to_string())?;
     let ty = f.meta.as_ref().and_then(|m| m.get("type")).and_then(|t| t.as_str()).unwrap_or("");
@@ -480,5 +489,26 @@ mod tests {
         assert!(!sniff_tail(br#"{"data":[{"description":"copperhound-sysvol"}],"meta":{"type":"users"}}"#));
         assert!(!sniff_tail(br#"{"data":[{"meta":{"type":"copperhound-sysvol"}}]}"#), "not the top-level object");
         assert!(!sniff_tail(br#"{"description":"\"meta\":{copperhound-sysvol}}"#));
+    }
+
+    /// UTF-16 exports are recognised by a `meta` at either end, and read.
+    #[test]
+    fn utf16_export() {
+        let meta = r#""meta":{"type":"copperhound-sysvol","domain":"corp.local"}"#;
+        let data = format!(r#""data":[{{"gpo":"{{A}}","path":"machine/x.txt","content":"{}"}}]"#, "\u{e9}".repeat(9001));
+        let p = std::env::temp_dir().join(format!("ch-sysvol-utf16-{}.json", std::process::id()));
+        for text in [format!("{{{meta},{data}}}"), format!("{{{data},{meta}}}")] {
+            for be in [false, true] {
+                let bytes: Vec<u8> = std::iter::once(0xFEFF)
+                    .chain(text.encode_utf16())
+                    .flat_map(|u: u16| if be { u.to_be_bytes() } else { u.to_le_bytes() })
+                    .collect();
+                std::fs::write(&p, bytes).unwrap();
+                assert!(sniff_file(&p));
+                let e = read(&p).unwrap();
+                assert_eq!((e.domain.as_deref(), e.gpos.len()), (Some("CORP.LOCAL"), 1));
+            }
+        }
+        let _ = std::fs::remove_file(&p);
     }
 }

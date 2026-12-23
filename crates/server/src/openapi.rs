@@ -152,7 +152,7 @@ const OPS: &[Op] = &[
     op("GET", "/api/v1/network", "Graph", "Network conduits (segmentation between zones)", "network-conduits", &[], Empty, Json),
     op("PUT", "/api/v1/network", "Graph", "Replace the network conduits", "network-conduits", &[], Json, Any),
     op("DELETE", "/api/v1/network", "Graph", "Remove the network conduits", "network-conduits", &[], Empty, Any),
-    op("GET", "/api/v1/network/exposure", "Graph", "Exposure with network conduits applied", "network-conduits", &[], Empty, Json),
+    op("GET", "/api/v1/network/exposure", "Graph", "Exposure with network conduits applied", "network-conduits", &["zone"], Empty, Json),
     op("GET", "/api/v1/kind-styles", "Graph", "Icons and colours of node kinds", "node-kind-styles", &[], Empty, Json),
     op("PUT", "/api/v1/kind-styles", "Graph", "Change node kind styles", "node-kind-styles", &[], Json, Any),
     op("GET", "/api/v1/extensions", "Graph", "Installed OpenGraph extension schemas", "extension-schemas", &[], Empty, Json),

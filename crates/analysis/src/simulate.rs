@@ -102,7 +102,8 @@ pub fn simulate_in(g: &Graph, f: &EdgeFilter, targets: &[u32], added_targets: &[
     let reduction_percent = if before.exposed_principals == 0 {
         0.0
     } else {
-        100.0 * (before.exposed_principals as f64 - after.exposed_principals as f64) / before.exposed_principals as f64
+        // Like `reduction`, 0 when `added_targets` expose more principals.
+        100.0 * reduction as f64 / before.exposed_principals as f64
     };
     SimResult { before, after, reduction, reduction_percent }
 }
@@ -211,7 +212,8 @@ pub fn expand_membership(g: &Graph, targets: &[u32]) -> Vec<u32> {
 const UNDEF: u32 = u32::MAX;
 /// `pre` marker for a reached leaf (leaves get no preorder number).
 const LEAF_REACHED: u32 = u32::MAX - 1;
-/// Candidates the planner inspects per step for one whose edges are all removable.
+/// Best candidates the planner ranks and inspects per step for one whose edges
+/// are all removable; the others are only looked at when none of these is.
 const PICK_WINDOW: usize = 256;
 
 /// Compact adjacency lists over planner-local node ids.
@@ -261,7 +263,7 @@ impl Csr {
 struct DomResult {
     exposed: u64,
     /// `(node, principals it alone cuts off)`, best first (ties: lower id);
-    /// only the top [`PICK_WINDOW`].
+    /// only the top [`PICK_WINDOW`] of those not in Tier Zero (`skip`).
     ranked: Vec<(u32, u64)>,
 }
 
@@ -539,7 +541,7 @@ impl Planner {
         }
     }
 
-    fn dominate(&mut self, cancel: &Cancel) -> Option<DomResult> {
+    fn dominate(&mut self, skip: &dyn Fn(u32) -> bool, cancel: &Cancel) -> Option<DomResult> {
         let Planner {
             nodes, ncore, succ, pred, principal, target, dead, fresh, pre, vert, parent, semi, link, idom, cnt, ..
         } = self;
@@ -634,20 +636,15 @@ impl Planner {
             cnt[idom[w] as usize] += cnt[w];
         }
         let mut ranked: Vec<(u32, u64)> =
-            (1..nn).filter(|&w| cnt[w] > 0 && !target[vert[w] as usize]).map(|w| (nodes[vert[w] as usize], cnt[w])).collect();
+            (1..nn).filter(|&w| cnt[w] > 0 && !target[vert[w] as usize]).map(|w| (nodes[vert[w] as usize], cnt[w])).filter(|c| !skip(c.0)).collect();
         // A leaf cuts only itself; it can only make the window if fewer than
         // PICK_WINDOW core candidates cut more.
         if ranked.iter().filter(|c| c.1 > 1).count() < PICK_WINDOW {
             ranked.extend(
-                (ncore..nodes.len()).filter(|&l| principal[l] && pre[l] == LEAF_REACHED).map(|l| (nodes[l], 1)),
+                (ncore..nodes.len()).filter(|&l| principal[l] && pre[l] == LEAF_REACHED).map(|l| (nodes[l], 1)).filter(|c| !skip(c.0)),
             );
         }
-        let order = |a: &(u32, u64), b: &(u32, u64)| b.1.cmp(&a.1).then(a.0.cmp(&b.0));
-        if ranked.len() > PICK_WINDOW {
-            ranked.select_nth_unstable_by(PICK_WINDOW - 1, order);
-            ranked.truncate(PICK_WINDOW);
-        }
-        ranked.sort_unstable_by(order);
+        split_window(&mut ranked);
         Some(DomResult { exposed, ranked })
     }
 }
@@ -682,6 +679,48 @@ fn eval(v: u32, last: u32, link: &mut [[u32; 2]], stack: &mut Vec<u32>) -> u32 {
     best
 }
 
+/// Best first; ties go to the lower node id.
+fn by_cut(a: &(u32, u64), b: &(u32, u64)) -> std::cmp::Ordering {
+    b.1.cmp(&a.1).then(a.0.cmp(&b.0))
+}
+
+/// Leaves the best [`PICK_WINDOW`] candidates, sorted; returns the others,
+/// unsorted.
+fn split_window(ranked: &mut Vec<(u32, u64)>) -> Vec<(u32, u64)> {
+    let mut rest = Vec::new();
+    if ranked.len() > PICK_WINDOW {
+        ranked.select_nth_unstable_by(PICK_WINDOW - 1, by_cut);
+        rest = ranked.split_off(PICK_WINDOW);
+    }
+    ranked.sort_unstable_by(by_cut);
+    rest
+}
+
+/// `(node, score, onward edges, needs_window)` of a chosen choke object.
+type Pick = (u32, u64, Vec<EdgeKey>, bool);
+
+/// [`pick_candidate`] among `best`, then among `rest()` (the candidates beyond
+/// the window) when none of `best` qualifies or, with `live_first`, only ones
+/// that need a maintenance window do.
+fn pick_ranked(
+    opts: &PlanOptions,
+    best: &[(u32, u64)],
+    rest: impl FnOnce() -> Vec<(u32, u64)>,
+    onward: impl Fn(u32) -> Vec<EdgeKey>,
+    cancel: &Cancel,
+) -> Option<Pick> {
+    let first = pick_candidate(opts, best.iter().copied(), &onward);
+    if best.len() < PICK_WINDOW || first.as_ref().is_some_and(|p| !(p.3 && opts.live_first)) {
+        return first;
+    }
+    let mut rest = rest();
+    rest.par_sort_unstable_by(by_cut);
+    match (first, pick_candidate(opts, rest.into_iter().take_while(|_| !cancel.hit()), &onward)) {
+        (Some(f), Some(n)) if n.3 => Some(f),
+        (f, n) => n.or(f),
+    }
+}
+
 /// The best qualifying choke object among `ranked` (best first): all its
 /// onward attack edges (from `onward`) are removable — none of a
 /// `fixed_kinds` kind, no end with fix cost `Fixed`. With `live_first`, the
@@ -691,7 +730,7 @@ fn pick_candidate(
     opts: &PlanOptions,
     ranked: impl Iterator<Item = (u32, u64)>,
     onward: impl Fn(u32) -> Vec<EdgeKey>,
-) -> Option<(u32, u64, Vec<EdgeKey>, bool)> {
+) -> Option<Pick> {
     let cost = |n: u32| opts.node_cost.as_ref().map_or(FixCost::Live as u8, |c| c[n as usize]);
     let mut window_pick = None;
     for (d, score) in ranked {
@@ -790,7 +829,7 @@ pub fn plan_weighted_in(g: &Graph, f: &EdgeFilter, zones: &[WeightedZone<'_>], o
         let mut exposed = vec![0u64; zones.len()];
         for (i, p) in planners.iter_mut().enumerate() {
             let Some(p) = p else { continue };
-            let Some(dom) = p.dominate(cancel) else {
+            let Some(dom) = p.dominate(&|_| false, cancel) else {
                 truncated = true;
                 break;
             };
@@ -822,17 +861,12 @@ pub fn plan_weighted_in(g: &Graph, f: &EdgeFilter, zones: &[WeightedZone<'_>], o
             score[v as usize] = 0;
         }
         touched.clear();
-        let order = |a: &(u32, u64), b: &(u32, u64)| b.1.cmp(&a.1).then(a.0.cmp(&b.0));
-        if ranked.len() > PICK_WINDOW {
-            ranked.select_nth_unstable_by(PICK_WINDOW - 1, order);
-            ranked.truncate(PICK_WINDOW);
-        }
-        ranked.sort_unstable_by(order);
+        let rest = split_window(&mut ranked);
         // Severing `d` deletes it from every zone it is not a member of, so its
         // fix is every onward edge into a node that reaches such a zone without
         // `d` (an edge into a node that needs `d` itself leads nowhere then).
         let live: Vec<&Planner> = planners.iter().flatten().collect();
-        let pick = pick_candidate(opts, ranked.into_iter(), |d| {
+        let onward = |d: u32| {
             let own: Vec<&&Planner> = live.iter().filter(|p| p.reachable(d) && !p.is_target(d)).collect();
             let (ds, ks) = g.out_edges(d);
             ds.iter()
@@ -840,7 +874,12 @@ pub fn plan_weighted_in(g: &Graph, f: &EdgeFilter, zones: &[WeightedZone<'_>], o
                 .filter(|(&v, &k)| f.permits(g, d, v, k) && own.iter().any(|p| p.reachable(v) && !p.dominated_by(v, d)))
                 .map(|(&v, &k)| (d, v, k))
                 .collect()
-        });
+        };
+        let pick = pick_ranked(opts, &ranked, || rest, onward, cancel);
+        if cancel.hit() {
+            truncated = true;
+            break;
+        }
         let Some((node, s, onward, needs_window)) = pick else { break };
         let cuts: Vec<ZoneCut> = planners
             .iter()
@@ -887,14 +926,15 @@ pub fn plan_in(g: &Graph, f: &EdgeFilter, targets: &[u32], opts: &PlanOptions, c
     let mut planner = if opts.steps > 0 { Planner::new(g, &zone, f, cancel) } else { None };
     let mut truncated = opts.steps > 0 && planner.is_none();
     while let Some(planner) = planner.as_mut().filter(|_| steps.len() < opts.steps) {
-        let Some(dom) = planner.dominate(cancel) else {
+        // Tier Zero objects are never proposed as a fix.
+        let tier0 = |v: u32| g.has_flag(v, ch_model::flags::TIER0);
+        let Some(dom) = planner.dominate(&tier0, cancel) else {
             truncated = true;
             break;
         };
         let base = *baseline.get_or_insert(dom.exposed);
         let pl = &*planner;
-        let candidates = dom.ranked.iter().copied().filter(|&(d, _)| !g.has_flag(d, ch_model::flags::TIER0));
-        let pick = pick_candidate(opts, candidates, |d| {
+        let onward = |d: u32| {
             let (ds, ks) = g.out_edges(d);
             // Edges into nodes that only get to the zone through `d` can stay.
             ds.iter()
@@ -902,7 +942,21 @@ pub fn plan_in(g: &Graph, f: &EdgeFilter, targets: &[u32], opts: &PlanOptions, c
                 .filter(|(&v, &k)| f.permits(g, d, v, k) && pl.reachable(v) && !pl.dominated_by(v, d))
                 .map(|(&v, &k)| (d, v, k))
                 .collect()
-        });
+        };
+        let rest = || {
+            let mut all = Vec::new();
+            pl.for_each_cut(|v, c| {
+                if !tier0(v) {
+                    all.push((v, c));
+                }
+            });
+            split_window(&mut all)
+        };
+        let pick = pick_ranked(opts, &dom.ranked, rest, onward, cancel);
+        if cancel.hit() {
+            truncated = true;
+            break;
+        }
         let Some((node, cut, onward, needs_window)) = pick else { break };
         planner.kill(node);
         let exposed_after = dom.exposed - cut;
@@ -1096,7 +1150,6 @@ mod tests {
             let candidates: Vec<(u32, u64, Vec<EdgeKey>, u8)> = dom
                 .ranked
                 .iter()
-                .take(256)
                 .filter_map(|&(d, cut)| {
                     let (ds, ks) = g.out_edges(d);
                     let onward: Vec<EdgeKey> = ds
@@ -1361,7 +1414,6 @@ mod tests {
             let is_t = |z: usize, v: u32| zs[z].contains(&v);
             let candidates: Vec<(u32, u64, Vec<EdgeKey>, u8)> = ranked
                 .iter()
-                .take(256)
                 .filter_map(|&(d, s)| {
                     let own: Vec<usize> =
                         (0..zones.len()).filter(|&z| doms[z].as_ref().is_some_and(|x| x.reachable[d as usize]) && !is_t(z, d)).collect();
@@ -1479,6 +1531,84 @@ mod tests {
         let c = Cancel::never();
         c.cancel();
         assert!(plan_weighted(&g, &zs, &opts, &c).truncated);
+    }
+
+    /// Users 0, 1 -> 2 -> 3 -> chain of `len` -> target, user 4 -> chain.
+    /// Every chain object cuts more than the removable 2.
+    fn long_chain(len: u32, chain_flags: u32) -> Graph {
+        let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
+        let n = 5 + len + 1;
+        let mut edges = vec![
+            Edge::new(0, 2, ek::MEMBER_OF),
+            Edge::new(1, 2, ek::MEMBER_OF),
+            Edge::new(2, 3, ek::GENERIC_ALL),
+            Edge::new(3, 5, ek::ADMIN_TO),
+            Edge::new(4, 5, ek::ADMIN_TO),
+        ];
+        edges.extend((5..n - 1).map(|i| Edge::new(i, i + 1, ek::ADMIN_TO)));
+        let mut fl = vec![0; n as usize];
+        for u in [0, 1, 4] {
+            fl[u] = flags::ENABLED;
+        }
+        fl[5..n as usize - 1].fill(chain_flags);
+        fl[n as usize - 1] = flags::TIER0;
+        Graph::build(GraphParts { sessions: Vec::new(),
+            kinds: (0..n).map(|i| if [0, 1, 4].contains(&i) { 1 } else { 2 }).collect(),
+            flags: fl,
+            names: vec![None; n as usize],
+            oids: (0..n).map(|i| format!("S-{i}")).collect(),
+            props: vec![None; n as usize],
+            edge_chunks: vec![edges],
+            edge_kinds,
+            traversable,
+            node_kinds: Vec::new(),
+        })
+        .unwrap()
+        .0
+    }
+
+    /// A removable choke object behind more than [`PICK_WINDOW`] better ones
+    /// that cannot be used is still found.
+    #[test]
+    fn candidates_beyond_the_window() {
+        let len = PICK_WINDOW as u32 + 40;
+        let target = 5 + len;
+        let first = |g: &Graph, opts: &PlanOptions, ctx: &str| {
+            assert_same(g, &[target], opts, ctx);
+            let p = plan(g, &[target], opts, &Cancel::never());
+            let w = plan_weighted(g, &[WeightedZone { weight: 1, targets: &[target] }], opts, &Cancel::never());
+            let s = p.steps.first().map(|s| (s.node, s.principals_cut, s.needs_window));
+            assert_eq!(w.steps.first().map(|s| (s.node, s.score, s.needs_window)), s, "{ctx}: weighted");
+            s
+        };
+        let opts = PlanOptions { steps: 1, ..Default::default() };
+        let g = long_chain(len, 0);
+        let fixed = PlanOptions { fixed_kinds: vec![ek::ADMIN_TO], ..opts.clone() };
+        assert_eq!(first(&g, &fixed, "fixed kind"), Some((2, 2, false)));
+        // Chain objects need a window: the live fix comes first when asked for.
+        let mut cost = vec![FixCost::Live as u8; g.node_count()];
+        cost[5..].fill(FixCost::Window as u8);
+        let window = PlanOptions { node_cost: Some(cost), ..opts.clone() };
+        assert_eq!(first(&g, &window, "window"), Some((5, 3, true)));
+        assert_eq!(first(&g, &PlanOptions { live_first: true, ..window }, "live first"), Some((2, 2, false)));
+        // Tier Zero objects outside the targets are never proposed.
+        let g = long_chain(len, flags::TIER0);
+        let p = plan(&g, &[target], &opts, &Cancel::never());
+        assert_eq!(p.steps.first().map(|s| (s.node, s.principals_cut)), Some((2, 2)));
+        let w = plan_weighted(&g, &[WeightedZone { weight: 1, targets: &[target] }], &opts, &Cancel::never());
+        assert_eq!(w.steps.first().map(|s| (s.node, s.score)), Some((2, 2)));
+    }
+
+    #[test]
+    fn more_exposure_is_no_negative_reduction() {
+        let g = long_chain(3, 0);
+        // 0 and 1 reach 3; user 4 only reaches the added target 8.
+        let mut r = Removal::default();
+        r.edges.insert((2, 3, ek::GENERIC_ALL));
+        let s = simulate(&g, &[3], &[8], &Removal::default());
+        assert!(s.after.exposed_principals > s.before.exposed_principals);
+        assert_eq!((s.reduction, s.reduction_percent), (0, 0.0));
+        assert_eq!(simulate(&g, &[3], &[], &r).reduction_percent, 100.0);
     }
 
     #[test]

@@ -67,6 +67,16 @@ fn address(s: &str) -> Option<IpAddr> {
     ip.or_else(|| s.strip_prefix('[')?.strip_suffix(']')?.parse().ok()).map(|i| i.to_canonical())
 }
 
+/// What counts as one client for limits: an IPv4 address, or an IPv6 /64 (one
+/// host can use every address of its network).
+pub fn client_group(ip: Option<&str>) -> String {
+    match ip.and_then(|i| i.parse::<IpAddr>().ok()) {
+        Some(IpAddr::V6(a)) => a.segments()[..4].iter().map(|s| format!("{s:x}:")).collect(),
+        Some(a) => a.to_string(),
+        None => String::new(),
+    }
+}
+
 /// The configured proxies; a setting that does not parse trusts none.
 pub fn trusted() -> &'static Trusted {
     static T: OnceLock<Trusted> = OnceLock::new();
@@ -81,6 +91,14 @@ pub fn from_env() -> Result<Trusted> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_groups() {
+        assert_eq!(client_group(Some("192.0.2.7")), "192.0.2.7");
+        assert_eq!(client_group(Some("2001:db8:1:2:aaaa::1")), client_group(Some("2001:db8:1:2::9")));
+        assert_ne!(client_group(Some("2001:db8:1:2::1")), client_group(Some("2001:db8:1:3::1")));
+        assert_eq!(client_group(None), "");
+    }
 
     #[test]
     fn forwarded_addresses() {

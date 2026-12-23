@@ -33,6 +33,7 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 macro_rules! attrs {
     ($($v:ident => $n:literal $(: $bin:ident)?),* $(,)?) => {
@@ -255,13 +256,15 @@ impl Input {
 }
 
 /// Open a detected LDIF / gzip / snapshot input. Gzip-compressed LDIF is
-/// decompressed into `tmp` first so it can be memory-mapped like any other
-/// input. Returns `None` for gzip files that are not LDIF.
+/// decompressed, and UTF-16 LDIF converted to UTF-8, into `tmp` first so it
+/// can be memory-mapped like any other input. Returns `None` for gzip files
+/// that are not LDIF.
 pub fn open(path: &Path, kind: InputKind, tmp: &Path) -> Result<Option<Input>> {
     let display = path.display().to_string();
     let src = match kind {
         InputKind::Ldif => Source::Ldif(ldif::LdifFile::open(path)?),
         InputKind::AdExplorer => Source::Snapshot(adexplorer::Snapshot::open(path)?),
+        InputKind::LdifUtf16 => Source::Ldif(ldif::LdifFile::open(&utf16_to_utf8(path, tmp)?)?),
         InputKind::Gzip => {
             let Some(out) = gunzip_ldif(path, tmp)? else { return Ok(None) };
             Source::Ldif(ldif::LdifFile::open(&out)?)
@@ -271,25 +274,58 @@ pub fn open(path: &Path, kind: InputKind, tmp: &Path) -> Result<Option<Input>> {
     Ok(Some(Input { display, source: 0, src }))
 }
 
+/// Whether a file starts with a UTF-16 byte order mark.
+pub(crate) fn is_utf16(path: &Path) -> bool {
+    let mut b = [0u8; 2];
+    File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && ldif::utf16_bom(&b).is_some()
+}
+
+/// Convert a UTF-16 file (with byte order mark) to a UTF-8 file in `tmp`.
+pub(crate) fn utf16_to_utf8(path: &Path, tmp: &Path) -> Result<PathBuf> {
+    let out = tmp_file(path, tmp, "u16");
+    // UTF-8 takes at most 3 bytes for a 2-byte unit.
+    let limit = std::fs::metadata(path)?.len().saturating_mul(2);
+    write_utf8(File::open(path)?, &out, limit, path).with_context(|| format!("converting {} from UTF-16", path.display()))?;
+    Ok(out)
+}
+
+/// A new file name in `tmp` for the unpacked `path`.
+fn tmp_file(path: &Path, tmp: &Path, prefix: &str) -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let base = path.file_name().map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    // Counted: files of one name are unpacked in parallel.
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    tmp.join(format!("{prefix}{nanos}_{n}_{}", base.trim_end_matches(".gz")))
+}
+
+/// Write the text of `r` (UTF-8, or UTF-16 with a byte order mark) to `out`
+/// as UTF-8, at most `limit` bytes of it.
+fn write_utf8(r: impl Read, out: &Path, limit: u64, path: &Path) -> Result<()> {
+    let mut w = BufWriter::with_capacity(1 << 20, File::create(out)?);
+    let what = path.display().to_string();
+    let res = ldif::Utf8Reader::new(r)
+        .map_err(anyhow::Error::from)
+        .and_then(|r| crate::copy_limited(r, &mut w, limit, &what))
+        .and_then(|_| Ok(w.flush()?));
+    if res.is_err() {
+        drop(w);
+        let _ = std::fs::remove_file(out);
+    }
+    res
+}
+
 fn gunzip_ldif(path: &Path, tmp: &Path) -> Result<Option<PathBuf>> {
     let open = || -> Result<_> { Ok(flate2::read::MultiGzDecoder::new(std::io::BufReader::new(File::open(path)?))) };
     let mut head = Vec::with_capacity(4096);
-    open()?.take(4096).read_to_end(&mut head).with_context(|| format!("decompressing {}", path.display()))?;
+    let context = || format!("decompressing {}", path.display());
+    ldif::Utf8Reader::new(open()?).and_then(|r| r.take(4096).read_to_end(&mut head)).with_context(context)?;
     if !ldif::looks_like(&head) {
         return Ok(None);
     }
-    let base = path.file_name().map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let out = tmp.join(format!("gz{nanos}_{}", base.trim_end_matches(".gz")));
-    let mut w = BufWriter::with_capacity(1 << 20, File::create(&out)?);
+    let out = tmp_file(path, tmp, "gz");
     let limit = crate::expansion_limit(std::fs::metadata(path)?.len());
-    let res = crate::copy_limited(open()?, &mut w, limit, &path.display().to_string()).with_context(|| format!("decompressing {}", path.display()));
-    if let Err(e) = res {
-        drop(w);
-        let _ = std::fs::remove_file(&out);
-        return Err(e);
-    }
-    w.flush()?;
+    write_utf8(open()?, &out, limit, path).with_context(context)?;
     Ok(Some(out))
 }
 

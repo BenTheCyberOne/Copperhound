@@ -378,3 +378,31 @@ fn data_drops(st: &AppState) -> Vec<ch_analysis::posture::DataDrop> {
         _ => Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The age of the data counts from today, not from the first look (B28).
+    #[tokio::test]
+    async fn a_result_of_another_day_is_computed_again() {
+        let data = std::env::temp_dir().join(format!("ch-quality-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        ch_synth::generate(&ch_synth::SynthConfig { users: 30, computers: 5, groups: 10, seed: 3 }, &data.join("in")).unwrap();
+        let (st, _) = AppState::new(data.join("srv"), None).unwrap();
+        let g = ch_ingest::build_graph(&[data.join("in")], &Default::default()).unwrap().graph;
+        st.install(g, data.join("g-1"));
+        let who = crate::auth::Principal { username: "t".into(), role: crate::auth::Role::Admin, via_token: false, envs: None };
+        let get = || quality(State(st.clone()), axum::Extension(who.clone()));
+        let key = || cache().lock().as_ref().map(|(k, _)| *k).unwrap();
+        assert!(get().await.map_err(|_| "quality").unwrap().0.get("old").is_none());
+        let (graph, day) = key();
+        *cache().lock() = Some(((graph, day - 1), Arc::new(json!({"old": true}))));
+        assert!(get().await.map_err(|_| "quality").unwrap().0.get("old").is_none());
+        assert!(key().1 >= day);
+        // Cached within the day.
+        *cache().lock() = Some((key(), Arc::new(json!({"old": true}))));
+        assert_eq!(get().await.map_err(|_| "quality").unwrap().0["old"], true);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+}

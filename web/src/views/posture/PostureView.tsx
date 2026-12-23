@@ -9,6 +9,7 @@ import { useApp } from "../../state/AppContext";
 import { useCatalog } from "../../state/CatalogContext";
 import { useSession } from "../../state/SessionContext";
 import { SEVERITY_LABEL } from "../findings/findingParts";
+import { SnapshotNotEvaluated } from "../findings/NotEvaluatedNotice";
 import { PostureDiffView } from "./PostureDiffView";
 import { PqcCard } from "./PqcCard";
 import { ComplianceCard } from "./ComplianceCard";
@@ -30,6 +31,7 @@ export function PostureView({ route }: { route: Route }) {
   const to = route.params.get("to");
   const selected = [from, to].filter((x): x is string => !!x);
   const current = snaps[snaps.length - 1]?.snapshot_id;
+  const unchecked = snaps[snaps.length - 1]?.not_evaluated ?? [];
 
   const toggle = (id: string) => {
     let next = selected.includes(id) ? selected.filter((s) => s !== id) : [...selected, id].slice(-2);
@@ -71,6 +73,7 @@ export function PostureView({ route }: { route: Route }) {
       </header>
       <StatusView state={state} what="posture history" />
       {state.data && snaps.length === 0 && <EmptyState title="No snapshots yet">Ingest data to record the first snapshot.</EmptyState>}
+      {current && unchecked.length > 0 && <SnapshotNotEvaluated ids={unchecked} snapshot={current} />}
       {snaps.length === 1 && (
         <p className="notice-card card small-text" role="status">
           <strong>Trends appear after the next ingest.</strong> There is one snapshot so far: {pctText(snaps[0]!.exposure_percent)} of{" "}
@@ -176,6 +179,11 @@ export function PostureView({ route }: { route: Route }) {
                             {s.findings[sev]}
                           </span>
                         ))}
+                        {(s.not_evaluated?.length ?? 0) > 0 && (
+                          <div className="muted small-text" title={`Could not be checked, last known result used: ${s.not_evaluated!.join(", ")}`}>
+                            {s.not_evaluated!.length} not checked
+                          </div>
+                        )}
                       </td>
                       <td>
                         {s.snapshot_id !== current && isAdmin && (

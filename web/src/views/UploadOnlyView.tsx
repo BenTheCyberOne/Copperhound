@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { ApiTokenInfo, Job, UploadInfo } from "../api/types";
 import { Logo } from "../components/Logo";
+import { when } from "../util/format";
 import { acceptAttr, DEFAULT_EXTENSIONS } from "../util/uploads";
 
 function humanSize(n: number): string {
@@ -43,7 +44,7 @@ function TokensCard() {
         <ul className="plain-list">
           {tokens.map((t) => (
             <li key={t.id} className="row gap">
-              <code>{t.prefix}…</code> {t.name} <span className="muted small-text">{t.last_used ? `last used ${t.last_used}` : "never used"}</span>
+              <code>{t.prefix}…</code> {t.name} <span className="muted small-text">{t.last_used ? `last used ${when(t.last_used)}` : "never used"}</span>
               <button
                 type="button"
                 className="link-btn"
@@ -195,7 +196,7 @@ export function UploadOnlyView({ username, onLogout }: { username: string; onLog
                 <tr key={u.name}>
                   <td>{u.name}</td>
                   <td className="num">{humanSize(u.size)}</td>
-                  <td>{u.uploaded_at}</td>
+                  <td>{when(u.uploaded_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -224,7 +225,7 @@ export function UploadOnlyView({ username, onLogout }: { username: string; onLog
                   <td>
                     <span className={`tag ${j.state === "done" ? "ok" : j.state === "failed" ? "off" : ""}`}>{j.state}</span>
                   </td>
-                  <td>{j.started_at ?? j.created_at}</td>
+                  <td>{when(j.started_at ?? j.created_at)}</td>
                   <td>{j.message ?? ""}</td>
                 </tr>
               ))}

@@ -113,11 +113,12 @@ pub(crate) fn immutable_id_to_guid(s: &str) -> Option<String> {
     ))
 }
 
-/// AD objects of `kind` by `objectguid` property (built only when needed).
+/// AD objects of `kind` by `objectguid` property (built only when needed;
+/// ldapdomaindump writes it in braces).
 fn by_guid(g: &Graph, kind: NodeKind) -> AHashMap<String, u32> {
     (0..g.node_count() as u32)
         .filter(|&i| g.kind(i) == kind)
-        .filter_map(|i| str_prop(&props(g, i), "objectguid").map(|s| (s.to_ascii_uppercase(), i)))
+        .filter_map(|i| str_prop(&props(g, i), "objectguid").map(|s| (s.trim_matches(['{', '}']).to_ascii_uppercase(), i)))
         .collect()
 }
 

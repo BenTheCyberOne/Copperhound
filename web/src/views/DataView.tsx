@@ -282,6 +282,7 @@ function GraphReady({ stats, generation }: { stats: Stats; generation: number })
   }, [generation]);
   const sum = findings.data?.summary;
   const severe = sum ? sum.critical + sum.high : null;
+  const unchecked = findings.data?.not_evaluated?.length ?? 0;
   const gaps = quality ? (quality.not_checked ?? []).length : null;
   return (
     <section className="card graph-ready" aria-labelledby="graph-ready-title">
@@ -292,11 +293,14 @@ function GraphReady({ stats, generation }: { stats: Stats; generation: number })
       </p>
       <ul className="next-steps">
         <li>
-          {severe === null ? (
+          {severe === null && findings.error ? (
+            <span className="error">Could not load the findings: {findings.error}</span>
+          ) : severe === null ? (
             <span className="muted">{findings.progress !== null ? `Findings are being computed (${Math.round(findings.progress)}%)…` : "Counting findings…"}</span>
           ) : (
             <a href={routeHref("findings")}>
-              {fmt.format(severe)} critical or high finding{severe === 1 ? "" : "s"} → Findings
+              {fmt.format(severe)} critical or high finding{severe === 1 ? "" : "s"}
+              {unchecked > 0 && `, ${fmt.format(unchecked)} could not be checked`} → Findings
             </a>
           )}
         </li>

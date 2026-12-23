@@ -6,6 +6,7 @@ import { api, errorMessage } from "../../api/client";
 import type { ScimConfig } from "../../api/types";
 import { useApp } from "../../state/AppContext";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { day } from "../../util/format";
 
 export function ScimSettings() {
   const [confirm, confirmDialog] = useConfirm();
@@ -63,7 +64,7 @@ export function ScimSettings() {
           {c.token_set ? "New token" : "Make token"}
         </button>
         <span className="muted small-text">
-          {c.users} account{c.users === 1 ? "" : "s"} provisioned{c.token_created ? ` · token made ${c.token_created.slice(0, 10)}` : ""}
+          {c.users} account{c.users === 1 ? "" : "s"} provisioned{c.token_created ? ` · token made ${day(c.token_created)}` : ""}
         </span>
       </div>
       {token && (

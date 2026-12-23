@@ -921,6 +921,11 @@ async fn hmac_signed_requests() {
     let (s, v) = call(&app, signed("GET", "/api/v1/me", "", &now, None)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
     assert!(v["error"].as_str().unwrap().contains("replayed"));
+    // Nor after a restart: the used signatures are on disk.
+    let (st2, _) = AppState::new(data.clone(), None).unwrap();
+    let (s, v) = call(&ch_server::router(st2), signed("GET", "/api/v1/me", "", &now, None)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("replayed"));
     // Signed body.
     let body = r#"{"name":"q","query":"MATCH (n) RETURN n"}"#;
     let (s, v) = call(&app, signed("POST", "/api/v1/saved-queries", body, &now, None)).await;
@@ -1292,6 +1297,10 @@ async fn bloodhound_compatible_upload_api() {
     let (s, v) = call(&app, signed("POST", &format!("/api/v2/file-upload/{job}"), big, "application/json", &key)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(spools(), 0, "spool left after the upload");
+    // Routes that take no files do not read that much before checking.
+    let (s, _) = call(&app, signed("POST", "/api/v2/file-upload/start", vec![b' '; (16 << 20) + 1], "application/json", "nope")).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(spools(), 0);
     // Bearer API token works too.
     let req = Request::builder()
         .method("POST")
@@ -2061,6 +2070,9 @@ async fn mcp_endpoint() {
     assert!(v["result"]["capabilities"]["tools"].is_object());
     let (s, v) = mcp(t.into(), rpc(1, "initialize", json!({"protocolVersion": "1999-01-01"}))).await;
     assert_eq!((s, v["result"]["protocolVersion"].as_str()), (StatusCode::OK, Some(ch_server::mcp::PROTOCOL_VERSIONS[0])));
+    // A misspelt argument is named, not ignored.
+    let (err, text) = tool("search_objects", json!({"query": "a", "limits": 5})).await;
+    assert!(err && text.contains("'limits'"), "{text}");
     // Notifications get 202 and no body.
     let resp = app.clone().oneshot(json_req("POST", "/api/v1/mcp", Some(t), json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))).await.unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);

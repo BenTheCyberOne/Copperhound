@@ -370,7 +370,8 @@ impl Test {
                 Op::In => match &lit.v {
                     // Like CHQL, a null value is in no list (not even `[null]`).
                     Val::List(_) => !matches!(a, V::Null) && lit.items.iter().any(|x| val_eq(a, x)),
-                    _ => val_eq(a, lit),
+                    // `x IN y` for a scalar y is `x = y`; null equals nothing.
+                    lit_v => !matches!(a, V::Null) && !matches!(lit_v, Val::Null) && val_eq(a, lit),
                 },
             },
         }
@@ -396,6 +397,8 @@ pub fn flag_key(key_lower: &str) -> Option<u32> {
         "tier0" | "highvalue_tier0" | "istierzero" => flags::TIER0,
         "owned" => flags::OWNED,
         "enabled" => flags::ENABLED,
+        // Reported disabled; `NOT enabled` also holds when nothing is known.
+        "isdisabled" => flags::DISABLED,
         "admincount" => flags::ADMINCOUNT,
         "highvalue" => flags::HIGHVALUE,
         "unconstraineddelegation" => flags::UNCONSTRAINED_DELEGATION,

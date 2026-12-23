@@ -111,8 +111,8 @@ interface FixListState {
   clear: () => void;
   /** Puts back a whole list (Undo after Clear; "Remove resolved" after a re-ingest). */
   replace: (l: FixList) => void;
-  /** Builds a request with ids valid for the current graph; reports items no longer found. */
-  prepare: () => Promise<{ request: SimulateRequest; missing: number }>;
+  /** Builds a request with ids valid for the current graph; reports items no longer found and the list it was built from. */
+  prepare: () => Promise<{ request: SimulateRequest; missing: number; list: FixList }>;
 }
 
 const Ctx = createContext<FixListState | null>(null);
@@ -365,7 +365,8 @@ export function FixListProvider({ username, children }: { username: string; chil
       if (changed) {
         const next = { ...current, edges, nodes, generation };
         current = next;
-        update(() => next);
+        // Not over a change made while the lookup ran.
+        update((l) => (l === list ? next : l));
       }
     }
     return {
@@ -376,6 +377,7 @@ export function FixListProvider({ username, children }: { username: string; chil
         remove_nodes: current.nodes.map((n) => n.id),
       },
       missing,
+      list: current,
     };
   }, [generation, list, update]);
 

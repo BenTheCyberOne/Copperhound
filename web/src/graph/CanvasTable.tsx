@@ -48,13 +48,14 @@ function baseValue(r: Row, key: BaseKey): unknown {
   return r.node[key];
 }
 
-function compare(a: unknown, b: unknown): number {
+/** `dir` is 1 or -1 (descending); blanks come last either way. */
+function compare(a: unknown, b: unknown, dir: number): number {
   const na = a === null || a === undefined || a === "";
   const nb = b === null || b === undefined || b === "";
-  if (na || nb) return na === nb ? 0 : na ? 1 : -1; // blanks last
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "boolean" && typeof b === "boolean") return Number(b) - Number(a);
-  return cellText(a).localeCompare(cellText(b), undefined, { numeric: true, sensitivity: "base" });
+  if (na || nb) return na === nb ? 0 : na ? 1 : -1;
+  if (typeof a === "number" && typeof b === "number") return dir * (a - b);
+  if (typeof a === "boolean" && typeof b === "boolean") return dir * (Number(b) - Number(a));
+  return dir * cellText(a).localeCompare(cellText(b), undefined, { numeric: true, sensitivity: "base" });
 }
 
 function display(key: string, v: unknown): { text: string; title?: string } {
@@ -146,7 +147,7 @@ export function CanvasTable({ tabs, onClose }: { tabs?: ReactNode; onClose: () =
     });
     const dir = sort.desc ? -1 : 1;
     // Tie-break on node id keeps the order deterministic.
-    return list.sort((a, b) => dir * compare(value(a, sort.key), value(b, sort.key)) || a.node.id - b.node.id);
+    return list.sort((a, b) => compare(value(a, sort.key), value(b, sort.key), dir) || a.node.id - b.node.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, filter, kindFilter, sort, values]);
 

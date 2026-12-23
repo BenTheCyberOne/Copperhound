@@ -53,12 +53,13 @@ export function NodePicker({ label, placeholder, value, onSelect, onClear, clear
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    // Also when the text was cleared: a search still under way is for the old text.
+    const mine = ++seq.current;
     if (q.length < 2) {
       setResults([]);
       setError(null);
       return;
     }
-    const mine = ++seq.current;
     api
       .search(q, 12, kind)
       .then((r) => {

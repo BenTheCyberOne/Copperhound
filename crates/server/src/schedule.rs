@@ -9,7 +9,7 @@
 
 use crate::api::{ApiError, St};
 use crate::notify::{public_url, send_to, Attachment, Delivery, Message};
-use crate::state::{load_json, now_rfc3339, store_json, AppState};
+use crate::state::{now_rfc3339, store_json, AppState};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -170,10 +170,22 @@ pub fn spawn(st: &Arc<AppState>) {
                 .map(|s| s.id.clone())
                 .collect();
             for id in due {
-                run_schedule(st.clone(), id, true).await;
+                run_guarded(&st, id).await;
             }
         }
     });
+}
+
+/// [`run_schedule`] when due; one that panics must not end the others.
+async fn run_guarded(st: &Arc<AppState>, id: String) {
+    use futures_util::FutureExt;
+    let started = unix_now();
+    let run = std::panic::AssertUnwindSafe(run_schedule(st.clone(), id.clone(), true)).catch_unwind();
+    if let Err(p) = run.await {
+        let e = crate::state::panic_text(p);
+        tracing::error!("schedule {id}: {e}");
+        finish(st, &id, started, true, ("failed", Some(e), Vec::new()));
+    }
 }
 
 fn save(st: &AppState, list: &[Schedule]) {
@@ -187,12 +199,12 @@ fn severity_of(s: &Snapshot, sev: &str) -> usize {
 }
 
 pub fn snapshot_grade(s: &Snapshot) -> char {
-    ch_analysis::report::grade(s.exposure_percent, severity_of(s, "critical"), severity_of(s, "high")).0
+    ch_analysis::report::grade_for(s.tier0, s.exposure_percent, severity_of(s, "critical"), severity_of(s, "high")).0
 }
 
 /// Summary message for the current analysis (no attachment).
 pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title: &str) -> Message {
-    let history: Vec<Snapshot> = load_json(&st.posture_path());
+    let history = crate::posture::history(st);
     let idx = history.iter().rposition(|s| s.snapshot_id == res.snapshot_id);
     let cur = idx.map(|i| &history[i]);
     let prev = idx.and_then(|i| i.checked_sub(1)).map(|i| &history[i]);
@@ -202,14 +214,20 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
     let open: Vec<&ch_analysis::findings::FindingResult> = res.findings.iter().filter(|f| !is_accepted(f.def.id)).collect();
     let grade_of = |s: &Snapshot| {
         let c = ch_analysis::report::open_counts(s, &is_accepted);
-        ch_analysis::report::grade(s.exposure_percent, c[0], c[1]).0
+        ch_analysis::report::grade_for(s.tier0, s.exposure_percent, c[0], c[1]).0
     };
     let mut by_sev = [0usize; 4];
     for f in &open {
         by_sev[f.def.severity as usize] += 1;
     }
+    // Findings that could not be evaluated count as they were last known.
+    for n in &res.not_evaluated {
+        if let Some(d) = ch_analysis::findings::CATALOG.iter().find(|d| d.id == n.id && !is_accepted(d.id)) {
+            by_sev[d.severity as usize] += usize::from(cur.is_some_and(|c| c.finding_counts.get(d.id).is_some_and(|&n| n > 0)));
+        }
+    }
     let exposure = cur.map(|c| c.exposure_percent).unwrap_or(0.0);
-    let grade = ch_analysis::report::grade(exposure, by_sev[0], by_sev[1]).0;
+    let grade = ch_analysis::report::grade_for(cur.map_or(1, |c| c.tier0), exposure, by_sev[0], by_sev[1]).0;
     let mut lines = Vec::new();
     let mut facts = vec![("Grade".to_string(), grade.to_string())];
     if let Some(c) = cur {
@@ -227,6 +245,10 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
         lines.push(format!("Grade {grade}."));
     }
     lines.push(format!("Open findings: {} critical, {} high, {} medium, {} low.", by_sev[0], by_sev[1], by_sev[2], by_sev[3]));
+    if !res.not_evaluated.is_empty() {
+        let titles: Vec<&str> = res.not_evaluated.iter().map(|n| n.title).collect();
+        lines.push(format!("Could not be evaluated this time, counted as last known: {}.", titles.join("; ")));
+    }
     let top: Vec<Value> = open
         .iter()
         .take(5)
@@ -283,6 +305,7 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
         color: match grade {
             'A' | 'B' => "30A46C",
             'C' => "FFC53D",
+            '-' => "8D8D8D",
             _ => "E5484D",
         },
         data: json!({
@@ -293,6 +316,7 @@ pub fn summary_message(st: &AppState, res: &crate::state::AnalysisResult, title:
             "total_principals": cur.map(|c| c.total_principals),
             "findings": {"critical": by_sev[0], "high": by_sev[1], "medium": by_sev[2], "low": by_sev[3]},
             "top_findings": top,
+            "not_evaluated": res.not_evaluated.iter().map(|n| n.id).collect::<Vec<_>>(),
             "delta": delta,
         }),
         attachment: None,
@@ -319,6 +343,7 @@ pub async fn run_schedule(st: Arc<AppState>, id: String, scheduled: bool) {
         s.clone()
     };
     let started = unix_now();
+    crate::state::at(&st, "schedule");
     let (status, error, deliveries) = match crate::analysis::current_analysis(&st) {
         None => ("skipped", Some("no analysis available (no graph loaded, or analysis still running)".to_string()), Vec::new()),
         Some(res) => {
@@ -369,6 +394,11 @@ pub async fn run_schedule(st: Arc<AppState>, id: String, scheduled: bool) {
         }
     };
     tracing::info!("schedule '{}' ran: {status}", sched.name);
+    finish(&st, &id, started, scheduled, (status, error, deliveries));
+}
+
+/// Record how a run ended and when the next one is due.
+fn finish(st: &AppState, id: &str, started: i64, scheduled: bool, (status, error, deliveries): (&str, Option<String>, Vec<crate::notify::Delivery>)) {
     let mut list = st.notify.schedules.lock();
     if let Some(s) = list.iter_mut().find(|s| s.id == id) {
         s.running = false;
@@ -379,7 +409,7 @@ pub async fn run_schedule(st: Arc<AppState>, id: String, scheduled: bool) {
         if scheduled || s.next_run.is_none() || matches!(s.when, When::Interval { .. }) {
             s.next_run = next_run(&s.when, unix_now(), Some(started)).ok().map(fmt_ts);
         }
-        save(&st, &list);
+        save(st, &list);
     }
 }
 
@@ -572,6 +602,24 @@ mod tests {
         *st.graph.write() = None;
         run_schedule(st.clone(), "s-1".into(), true).await;
         assert_ne!(now().next_run.as_deref(), Some(due));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A schedule that panics is recorded as failed and moves on.
+    #[tokio::test]
+    async fn a_panicking_schedule_is_finished() {
+        let data = std::env::temp_dir().join(format!("ch-sched-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (st, _) = AppState::new(data.clone(), None).unwrap();
+        let due = "2026-11-09T07:00:00Z";
+        let s: Schedule = serde_json::from_value(json!({"id": "s-1", "name": "Weekly", "enabled": true, "when": {"kind": "weekly", "weekday": "mon", "at": "07:00"},
+            "format": "html", "title": "", "plan_steps": 3, "channels": [], "created_at": due, "next_run": due})).unwrap();
+        st.notify.schedules.lock().push(s);
+        st.hooks.lock().insert("schedule", Box::new(|| panic!("a bug")));
+        run_guarded(&st, "s-1".into()).await;
+        let s = st.notify.schedules.lock()[0].clone();
+        assert_eq!((s.running, s.last_status.as_deref(), s.last_error.as_deref()), (false, Some("failed"), Some("internal error: a bug")));
+        assert_ne!(s.next_run.as_deref(), Some(due));
         let _ = std::fs::remove_dir_all(&data);
     }
 

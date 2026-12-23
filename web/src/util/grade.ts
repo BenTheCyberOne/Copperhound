@@ -1,5 +1,7 @@
-/** Posture grade, the same rule as the report's (crates/analysis/src/report.rs `grade`). */
-export function postureGrade(exposurePercent: number, critical: number, high: number): { letter: string; why: string } {
+/** Posture grade, the same rule as the report's (crates/analysis/src/report.rs `grade_for`). */
+export function postureGrade(tier0Nodes: number, exposurePercent: number, critical: number, high: number): { letter: string; why: string } {
+  if (tier0Nodes === 0)
+    return { letter: "-", why: "the data has no Tier Zero objects, so exposure cannot be measured: check that domains and groups were collected" };
   if (exposurePercent >= 50 || critical >= 3)
     return { letter: "F", why: "half or more of all principals can reach Tier Zero, or three or more critical findings are open" };
   if (exposurePercent >= 20 || critical > 0)

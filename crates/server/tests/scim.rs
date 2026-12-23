@@ -115,6 +115,13 @@ async fn scim_provisioning() {
     assert_eq!(s, StatusCode::CREATED, "{v}");
     assert_eq!(call(&app, "GET", "/api/v1/me/fixlist", &eve, Value::Null).await.1, json!({"kinds": ["AdminTo"]}));
     assert_eq!(call(&app, "DELETE", &format!("/scim/v2/Users/{}", v["id"].as_str().unwrap()), t, Value::Null).await.0, StatusCode::NO_CONTENT);
+    // Not one whose name is an e-mail address nobody verified.
+    st.auth.upsert_sso_user("https://idp.example", "sub-sam", "sam@corp.example", Role::Viewer, false).unwrap();
+    assert_eq!(call(&app, "POST", "/scim/v2/Users", t, user("sam@corp.example", "oid-7", json!([]))).await.0, StatusCode::CONFLICT);
+    st.auth.upsert_sso_user("https://idp.example", "sub-sam", "sam@corp.example", Role::Viewer, true).unwrap();
+    let (s, v, _) = call(&app, "POST", "/scim/v2/Users", t, user("sam@corp.example", "oid-7", json!([]))).await;
+    assert_eq!(s, StatusCode::CREATED, "verified since: {v}");
+    assert_eq!(call(&app, "DELETE", &format!("/scim/v2/Users/{}", v["id"].as_str().unwrap()), t, Value::Null).await.0, StatusCode::NO_CONTENT);
     st.auth.upsert_oidc_user("https://idp.example", "sub-bob", "bob@corp.example", Role::Viewer).unwrap();
     let (s, v, _) = call(&app, "POST", "/scim/v2/Users", t, user("bob@corp.example", "oid-3", json!([]))).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
@@ -126,6 +133,7 @@ async fn scim_provisioning() {
     let (_, users, _) = call(&app, "GET", "/api/v1/users", a, Value::Null).await;
     let row = users["users"].as_array().unwrap().iter().find(|u| u["username"] == "alice@corp.example").unwrap().clone();
     assert_eq!((row["source"].clone(), row["scim"].clone()), (json!("oidc"), json!(true)));
+    assert!(st.auth.upsert_sso_user("https://idp.example", "sub-eve2", "alice@corp.example", Role::Admin, false).is_err(), "not by an unverified e-mail address");
     let linked = st.auth.upsert_oidc_user("https://idp.example", "sub-alice", "alice@corp.example", Role::Analyst).unwrap();
     assert_eq!((linked.scim_id.as_deref(), linked.environments.len()), (Some(id.as_str()), 1));
     assert!(st.auth.upsert_oidc_user("https://idp.example", "sub-mallory", "alice@corp.example", Role::Admin).is_err(), "only the first identity links");
@@ -150,6 +158,18 @@ async fn scim_provisioning() {
     assert_eq!(s, StatusCode::BAD_REQUEST, "PatchOp schema required");
     let (s, v, _) = call(&app, "PATCH", &format!("/scim/v2/Users/{id}"), t, patch(json!([{"op": "replace", "path": "active", "value": "maybe"}]))).await;
     assert_eq!((s, v["scimType"].clone()), (StatusCode::BAD_REQUEST, json!("invalidValue")));
+    // A request with one bad value changes nothing.
+    let (sess, _) = st.auth.start_session("alice@corp.example").unwrap();
+    let ops = json!([{"op": "replace", "path": "userName", "value": "renamed@corp.example"}, {"op": "replace", "path": "active", "value": "maybe"}]);
+    let (s, _, _) = call(&app, "PATCH", &format!("/scim/v2/Users/{id}"), t, patch(ops)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let mut body = user("renamed@corp.example", "oid-1", json!([]));
+    body["active"] = json!("maybe");
+    let (s, _, _) = call(&app, "PUT", &format!("/scim/v2/Users/{id}"), t, body).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, v, _) = call(&app, "GET", &format!("/scim/v2/Users/{id}"), t, Value::Null).await;
+    assert_eq!(v["userName"], "alice@corp.example", "{v}");
+    assert_eq!(call(&app, "GET", "/api/v1/me", &sess, Value::Null).await.0, StatusCode::OK, "session kept");
 
     // A renamed account keeps its fix list; a later account of the old name starts without one.
     let (s, v, _) = call(&app, "POST", "/scim/v2/Users", t, user("jsmith@corp.example", "oid-9", json!([]))).await;

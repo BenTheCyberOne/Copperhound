@@ -52,14 +52,15 @@ signed with a long-lived key: signatures are tied to the release workflow.
 Binaries and SBOMs, with the [GitHub CLI](https://cli.github.com/):
 
 ```sh
-gh attestation verify copperhound-v1.0.0-x86_64-unknown-linux-gnu --repo BenTheCyberOne/Copperhound
+VERSION=1.0.2   # the release you downloaded
+gh attestation verify copperhound-v$VERSION-x86_64-unknown-linux-gnu --repo BenTheCyberOne/Copperhound
 ```
 
 or with [cosign](https://docs.sigstore.dev/):
 
 ```sh
-cosign verify-blob copperhound-v1.0.0-x86_64-unknown-linux-gnu \
-  --bundle copperhound-v1.0.0-x86_64-unknown-linux-gnu.sigstore.json \
+cosign verify-blob copperhound-v$VERSION-x86_64-unknown-linux-gnu \
+  --bundle copperhound-v$VERSION-x86_64-unknown-linux-gnu.sigstore.json \
   --certificate-identity-regexp '^https://github.com/BenTheCyberOne/Copperhound/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --check --ignore-missing SHA256SUMS
@@ -68,7 +69,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 The container image:
 
 ```sh
-IMAGE=ghcr.io/benthecyberone/copperhound:1.0.0
+IMAGE=ghcr.io/benthecyberone/copperhound:$VERSION
 cosign verify "$IMAGE" \
   --certificate-identity-regexp '^https://github.com/BenTheCyberOne/Copperhound/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com

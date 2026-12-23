@@ -5,6 +5,12 @@ export function when(iso: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
+/** Local date for an ISO timestamp (the day `when` shows). */
+export function day(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString();
+}
+
 /** A collection time: like {@link when}, but a date-only time read from a file
  * name (`20261109_…`, midnight UTC) shows as that date, not as the evening
  * before in time zones west of UTC. */

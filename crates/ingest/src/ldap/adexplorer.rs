@@ -23,7 +23,8 @@
 //!          u32 objSize            (whole object, including this header)
 //!          u32 tableSize
 //!          { u32 attrIndex; i32 attrOffset }[tableSize]
-//!                                 (attrOffset is relative to the object start)
+//!                                 (attrOffset is relative to the object start;
+//!                                 negative: a value stored with an earlier object)
 //!          attribute values …
 //! props  u32 numProperties, then per property:
 //!          u32 nameLen (bytes) ; WCHAR name[nameLen/2] ; i32 unknown
@@ -53,6 +54,15 @@ use std::path::Path;
 
 pub const HEADER_LEN: usize = 0x43e;
 const CHUNK_BYTES: usize = 4 << 20;
+
+/// Bytes of values (see [`values`]) one object may take from earlier objects
+/// (negative `attrOffset`).
+const SHARED_MAX: usize = 16 << 20;
+/// The same for all objects of a chunk together: this many times its size
+/// (an 8-byte table entry can stand for a long value), at least
+/// [`SHARED_MIN`]. Keeps the work linear in the file size.
+const SHARED_FACTOR: usize = 64;
+const SHARED_MIN: usize = 64 << 20;
 
 pub const ADS_DN_STRING: u32 = 1;
 pub const ADS_CASE_EXACT_STRING: u32 = 2;
@@ -208,9 +218,17 @@ impl Snapshot {
     pub fn read(&self, chunk: usize, need: Need, f: &mut Sink) {
         let b = &self.map[..];
         let (mut off, count) = self.chunks[chunk];
+        let end = self.chunks.get(chunk + 1).map_or(b.len(), |c| c.0);
+        let mut shared = (end - off).saturating_mul(SHARED_FACTOR).max(SHARED_MIN);
         for _ in 0..count {
             let size = u32_at(b, off).unwrap_or(0) as usize;
-            match self.object(b, off, need) {
+            // Values lie inside their object, each stored once, or in an
+            // earlier object that has the same value.
+            let from_earlier = shared.min(SHARED_MAX);
+            let mut budget = size + from_earlier;
+            let entry = self.object(b, off, need, &mut budget);
+            shared -= from_earlier - budget.min(from_earlier);
+            match entry {
                 Some(e) => {
                     if !e.dn.is_empty() {
                         f(Ok(e))
@@ -222,7 +240,9 @@ impl Snapshot {
         }
     }
 
-    fn object<'a>(&self, b: &'a [u8], off: usize, need: Need) -> Option<Entry<'a>> {
+    /// `budget`: bytes of values the object may hold. Offsets that point many
+    /// values at the same large block are malformed: they run out of it.
+    fn object<'a>(&self, b: &'a [u8], off: usize, need: Need, budget: &mut usize) -> Option<Entry<'a>> {
         let size = u32_at(b, off)? as usize;
         let obj = b.get(off..off + size)?;
         let table = u32_at(obj, 4)? as usize;
@@ -230,11 +250,8 @@ impl Snapshot {
             return None;
         }
         let mut e = Entry::default();
-        // Values lie inside their object and each is stored once, so the
-        // text decoded from one object never exceeds its size; offsets that
-        // point many values at the same long string are malformed.
         let ob = b.get(..off + size)?;
-        let mut budget = size;
+        let mut seen: Need = 0;
         for t in 0..table {
             let idx = u32_at(obj, 8 + t * 8)? as usize;
             let rel = u32_at(obj, 12 + t * 8)? as i32 as i64;
@@ -249,13 +266,20 @@ impl Snapshot {
             }
             // Only the first DN value is used unless the attribute is wanted.
             let max = if wanted.is_some() { usize::MAX } else { 1 };
-            let vals = values(ob, at as usize, p.ads, max, &mut budget)?;
+            let vals = values(ob, at as usize, p.ads, max, budget)?;
             if p.is_dn {
                 if let Some(Cow::Owned(v)) = vals.first() {
                     e.dn = Cow::Owned(String::from_utf8_lossy(v).into_owned());
                 }
             }
             if let Some(a) = wanted {
+                // An object lists an attribute once. The bytes of octet values
+                // count only when it does not: large security descriptors are
+                // shared by many objects.
+                if seen & a.bit() != 0 {
+                    spend(budget, vals.iter().map(|v| v.len()).sum())?;
+                }
+                seen |= a.bit();
                 e.vals.extend(vals.into_iter().map(|v| (a, v)));
             }
         }
@@ -263,15 +287,30 @@ impl Snapshot {
     }
 }
 
+/// Take `n` bytes from `budget`; `None`, with nothing left, when it has less.
+fn spend(budget: &mut usize, n: usize) -> Option<()> {
+    let left = budget.checked_sub(n);
+    *budget = left.unwrap_or(0);
+    left.map(|_| ())
+}
+
 /// Decode the value block at `at` into LDAP-text / raw-binary values: at
-/// most `max` of them, and strings only while `budget` (bytes of UTF-16
-/// decoded from this object) lasts.
+/// most `max` of them, and only while `budget` lasts. It counts what is stored
+/// per value (offset and UTF-16 text, number, time), but of octet strings and
+/// security descriptors, which are not copied, only the length field. Values
+/// stored once thus never take more than the size of their object.
 fn values<'a>(b: &'a [u8], at: usize, ads: u32, max: usize, budget: &mut usize) -> Option<Vec<Cow<'a, [u8]>>> {
     let n = u32_at(b, at)? as usize;
     if n > (b.len() - at) / 2 {
         return None;
     }
     let n_read = n.min(max);
+    let stored = match ads {
+        ADS_LARGE_INTEGER => 8,
+        ADS_UTC_TIME => 16,
+        _ => 4,
+    };
+    spend(budget, n_read.saturating_mul(stored))?;
     let mut out = Vec::with_capacity(n_read.min(1024));
     let base = at + 4;
     match ads {
@@ -279,38 +318,41 @@ fn values<'a>(b: &'a [u8], at: usize, ads: u32, max: usize, budget: &mut usize) 
         | ADS_OBJECT_CLASS => {
             for i in 0..n_read {
                 let rel = u32_at(b, base + 4 * i)? as usize;
-                let s = utf16z(b, at.checked_add(rel)?, *budget)?;
-                *budget = budget.checked_sub(2 * s.encode_utf16().count() + 2)?;
+                let Some(s) = utf16z(b, at.checked_add(rel)?, *budget) else {
+                    *budget = 0; // read up to all of it
+                    return None;
+                };
+                *budget = budget.saturating_sub(2 * s.encode_utf16().count() + 2);
                 out.push(Cow::Owned(s.into_bytes()));
             }
         }
         ADS_OCTET_STRING => {
             let mut p = base + 4 * n;
-            for i in 0..n {
+            for i in 0..n_read {
                 let len = u32_at(b, base + 4 * i)? as usize;
                 out.push(Cow::Borrowed(b.get(p..p + len)?));
                 p += len;
             }
         }
         ADS_BOOLEAN => {
-            for i in 0..n {
+            for i in 0..n_read {
                 let v = u32_at(b, base + 4 * i)?;
                 out.push(Cow::Borrowed(if v != 0 { &b"TRUE"[..] } else { &b"FALSE"[..] }));
             }
         }
         ADS_INTEGER => {
-            for i in 0..n {
+            for i in 0..n_read {
                 out.push(Cow::Owned((u32_at(b, base + 4 * i)? as i32).to_string().into_bytes()));
             }
         }
         ADS_LARGE_INTEGER => {
-            for i in 0..n {
+            for i in 0..n_read {
                 let v = i64::from_le_bytes(b.get(base + 8 * i..base + 8 * i + 8)?.try_into().ok()?);
                 out.push(Cow::Owned(v.to_string().into_bytes()));
             }
         }
         ADS_UTC_TIME => {
-            for i in 0..n {
+            for i in 0..n_read {
                 let s = b.get(base + 16 * i..base + 16 * i + 16)?;
                 let w = |k: usize| u16::from_le_bytes([s[2 * k], s[2 * k + 1]]);
                 // SYSTEMTIME: year, month, dayOfWeek, day, hour, minute, second, ms
@@ -320,7 +362,7 @@ fn values<'a>(b: &'a [u8], at: usize, ads: u32, max: usize, budget: &mut usize) 
         }
         ADS_NT_SECURITY_DESCRIPTOR => {
             let mut p = base;
-            for _ in 0..n {
+            for _ in 0..n_read {
                 let len = u32_at(b, p)? as usize;
                 out.push(Cow::Borrowed(b.get(p + 4..p + 4 + len)?));
                 p += 4 + len;
@@ -509,6 +551,150 @@ pub mod testing {
 mod tests {
     use super::*;
     use crate::ldap::NEED_ALL;
+
+    /// A value stored with an earlier object may be longer than the object
+    /// that reuses it.
+    #[test]
+    fn value_shared_with_an_earlier_object() {
+        let dir = std::env::temp_dir().join(format!("ch-adx-shared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("snap.dat");
+        let long = "shared text ".repeat(200).trim().to_string();
+        let obj = |cn: &str, d: &str| -> testing::Object {
+            (format!("CN={cn},DC=corp,DC=local"), vec![("description".into(), vec![d.as_bytes().to_vec()])])
+        };
+        testing::write(&p, "dc01.corp.local", &[obj("A", &long), obj("B", "x")]).unwrap();
+        // Point the description of B (second table entry) at the one of A.
+        let mut b = std::fs::read(&p).unwrap();
+        let at = |b: &[u8], o: usize| u32_at(b, o).unwrap() as usize;
+        let second = HEADER_LEN + at(&b, HEADER_LEN);
+        let value = HEADER_LEN + at(&b, HEADER_LEN + 8 + 8 + 4);
+        assert!(at(&b, second) < 2 * long.len(), "B is smaller than the text");
+        b[second + 20..second + 24].copy_from_slice(&(value as i32 - second as i32).to_le_bytes());
+        std::fs::write(&p, b).unwrap();
+        let s = Snapshot::open(&p).unwrap();
+        let mut seen = Vec::new();
+        s.read(0, NEED_ALL, &mut |r| {
+            let e = r.unwrap();
+            assert_eq!(e.text(A::Description), Some(long.as_str()));
+            seen.push(e.dn.into_owned());
+        });
+        assert_eq!(seen, ["CN=A,DC=corp,DC=local", "CN=B,DC=corp,DC=local"]);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Index entry `i` of the object at `off` points at the block at `block`.
+    fn point(b: &mut [u8], off: usize, i: usize, block: usize) {
+        b[off + 12 + 8 * i..off + 16 + 8 * i].copy_from_slice(&(block as i32 - off as i32).to_le_bytes());
+    }
+
+    /// Decoding one block again and again stops when the budget is used up,
+    /// whatever its type, and a limited read takes only what it returns.
+    #[test]
+    fn every_value_type_uses_the_budget() {
+        const N: usize = 1000;
+        for (ads, stored) in [
+            (ADS_CASE_IGNORE_STRING, 6),
+            (ADS_BOOLEAN, 4),
+            (ADS_INTEGER, 4),
+            (ADS_LARGE_INTEGER, 8),
+            (ADS_UTC_TIME, 16),
+            (ADS_OCTET_STRING, 4),
+            (ADS_NT_SECURITY_DESCRIPTOR, 4),
+        ] {
+            // All zero after the count: every string is the empty one at the
+            // end, octet values are empty.
+            let mut b = (N as u32).to_le_bytes().to_vec();
+            b.resize(4 + 16 * N, 0);
+            if ads == ADS_CASE_IGNORE_STRING {
+                for i in 0..N {
+                    b[4 + 4 * i..8 + 4 * i].copy_from_slice(&(4 + 4 * N as u32).to_le_bytes());
+                }
+            }
+            let start = 10 * N * stored + stored;
+            let mut budget = start;
+            let mut produced = 0;
+            let mut stopped = false;
+            for _ in 0..20 {
+                match values(&b, 0, ads, usize::MAX, &mut budget) {
+                    Some(v) => produced += v.len(),
+                    None => {
+                        stopped = true;
+                        break;
+                    }
+                }
+            }
+            assert!(stopped, "type {ads}");
+            assert_eq!((produced, budget), (10 * N, 0), "type {ads}");
+            let mut budget = stored;
+            assert_eq!(values(&b, 0, ads, 1, &mut budget).map(|v| v.len()), Some(1), "type {ads}");
+            assert_eq!(budget, 0, "type {ads}");
+        }
+    }
+
+    /// Small objects that all point at one large block: the values decoded
+    /// are bounded for the whole chunk.
+    #[test]
+    fn large_block_shared_by_many_objects_is_bounded() {
+        const N: usize = 100_000;
+        const OBJECTS: usize = 300;
+        let dir = std::env::temp_dir().join(format!("ch-adx-bomb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("snap.dat");
+        let flag = |n: usize| -> (String, Vec<Vec<u8>>) { ("isDeleted".into(), vec![b"FALSE".to_vec(); n]) };
+        let mut objs: Vec<testing::Object> = vec![("CN=0,DC=x".into(), vec![flag(N)])];
+        objs.extend((1..OBJECTS).map(|i| (format!("CN={i},DC=x"), vec![flag(1)])));
+        testing::write(&p, "dc", &objs).unwrap();
+        let mut b = std::fs::read(&p).unwrap();
+        let at = |b: &[u8], o: usize| u32_at(b, o).unwrap() as usize;
+        let block = HEADER_LEN + at(&b, HEADER_LEN + 8 + 8 + 4);
+        let mut off = HEADER_LEN + at(&b, HEADER_LEN);
+        for _ in 1..OBJECTS {
+            point(&mut b, off, 1, block);
+            off += at(&b, off);
+        }
+        std::fs::write(&p, &b).unwrap();
+        let s = Snapshot::open(&p).unwrap();
+        assert_eq!(s.chunks(), 1);
+        let (mut values, mut bad) = (0, 0);
+        s.read(0, NEED_ALL, &mut |r| match r {
+            Ok(e) => values += e.vals.len(),
+            Err(_) => bad += 1,
+        });
+        assert!(values >= 10 * N, "sharing is allowed: {values}");
+        assert!(4 * values <= SHARED_MIN + b.len(), "{values} values from {} bytes", b.len());
+        assert!(bad > 0);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One attribute listed many times, each time with the same large security
+    /// descriptor: every copy would be parsed.
+    #[test]
+    fn repeated_attribute_counts_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("ch-adx-repeat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("snap.dat");
+        let sd = |n: usize| ("msDS-AllowedToActOnBehalfOfOtherIdentity".to_string(), vec![vec![1u8; n]]);
+        let objs: Vec<testing::Object> =
+            vec![("CN=0,DC=x".into(), vec![sd(60_000)]), ("CN=1,DC=x".into(), (0..1000).map(|_| sd(4)).collect())];
+        testing::write(&p, "dc", &objs).unwrap();
+        let mut b = std::fs::read(&p).unwrap();
+        let at = |b: &[u8], o: usize| u32_at(b, o).unwrap() as usize;
+        let block = HEADER_LEN + at(&b, HEADER_LEN + 8 + 8 + 4);
+        let off = HEADER_LEN + at(&b, HEADER_LEN);
+        for i in 1..=1000 {
+            point(&mut b, off, i, block);
+        }
+        std::fs::write(&p, b).unwrap();
+        let s = Snapshot::open(&p).unwrap();
+        let mut got = Vec::new();
+        s.read(0, NEED_ALL, &mut |r| got.push(r.map(|e| e.dn.into_owned()).map_err(|_| ())));
+        assert_eq!(got, [Ok("CN=0,DC=x".to_string()), Err(())]);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn roundtrip_values() {

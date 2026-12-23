@@ -465,17 +465,21 @@ impl Graph {
     }
 
     /// Persist the graph to `dir`. `meta.json` is written last so a partially
-    /// written directory never opens.
+    /// written directory never opens. A graph already there is replaced only
+    /// once every new file is complete on disk; the files are renamed into
+    /// place, so a process that has the old ones mapped keeps its data. Where
+    /// the system refuses that (Windows), the old graph stays as it was.
     pub fn write(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let _ = fs::remove_file(dir.join("meta.json"));
-        // Columns are independent files; write them concurrently.
+        // Columns are independent files; write them concurrently. The first is
+        // empty only for an empty graph: whether it can be replaced tells
+        // whether the directory is in use.
         let columns: [(&str, &[u8]); 18] = [
+            ("nodes.kind", bytemuck::cast_slice(&self.kinds)),
             ("sessions.bin", bytemuck::cast_slice(&self.sessions)),
             ("name.sorted", bytemuck::cast_slice(&self.name_sorted)),
             ("props.off", bytemuck::cast_slice(&self.props_off)),
             ("props.blob", bytemuck::cast_slice(&self.props_blob)),
-            ("nodes.kind", bytemuck::cast_slice(&self.kinds)),
             ("nodes.flags", bytemuck::cast_slice(&self.flags)),
             ("name.off", bytemuck::cast_slice(&self.name_off)),
             ("name.blob", bytemuck::cast_slice(&self.name_blob)),
@@ -490,19 +494,34 @@ impl Graph {
             ("oid.idx", bytemuck::cast_slice(&self.oid_idx)),
             ("name.idx", bytemuck::cast_slice(&self.name_idx)),
         ];
-        columns
-            .par_iter()
-            .try_for_each(|(name, data)| write_pod(dir, name, data))?;
+        let tmp = |name: &str| dir.join(format!("{name}.tmp"));
+        let clean = || columns.iter().for_each(|(name, _)| drop(fs::remove_file(tmp(name))));
+        columns.par_iter().try_for_each(|(name, data)| write_pod(&tmp(name), data)).inspect_err(|_| clean())?;
+        let meta_path = dir.join("meta.json");
+        let old_meta = fs::read(&meta_path).ok();
+        if old_meta.is_some() {
+            fs::remove_file(&meta_path).with_context(|| format!("replacing {}", meta_path.display())).inspect_err(|_| clean())?;
+        }
+        for (i, (name, _)) in columns.iter().enumerate() {
+            if let Err(e) = fs::rename(tmp(name), dir.join(name)) {
+                clean();
+                // Nothing replaced yet: the old graph is whole.
+                if let (0, Some(m)) = (i, &old_meta) {
+                    let _ = fs::write(&meta_path, m);
+                }
+                return Err(e).with_context(|| format!("replacing {} (is the graph open in another process?)", dir.join(name).display()));
+            }
+        }
         // Property columns (built now if nothing has filtered yet).
         self.columns().write(dir)?;
         let mut meta = self.meta.clone();
         meta.format_version = FORMAT_VERSION;
-        let tmp = dir.join("meta.json.tmp");
+        let tmp = tmp("meta.json");
         let mut f = File::create(&tmp)?;
         f.write_all(&serde_json::to_vec_pretty(&meta)?)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, dir.join("meta.json"))?;
+        fs::rename(&tmp, &meta_path)?;
         Ok(())
     }
 
@@ -608,6 +627,12 @@ impl Graph {
         for (name, idx) in [("oid.idx", &self.oid_idx), ("name.idx", &self.name_idx)] {
             ensure!(idx.par_iter().all(|e| (e.id as usize) < n), "{name} has node ids out of range");
         }
+        ensure!(
+            self.sessions.par_iter().all(|s| (s.computer as usize) < n && (s.user as usize) < n),
+            "sessions.bin has node ids out of range"
+        );
+        // Looked up by binary search.
+        ensure!(self.sessions.par_windows(2).all(|w| (w[0].computer, w[0].user) < (w[1].computer, w[1].user)), "sessions.bin is not sorted");
         let k = self.meta.edge_kinds.len();
         let kinds_ok = |ks: &[u16]| ks.par_iter().all(|&x| (x as usize) < k);
         ensure!(kinds_ok(&self.out_kind) && kinds_ok(&self.in_kind), "edge kinds out of range");
@@ -1071,12 +1096,12 @@ fn reverse_csr(n: usize, off: &[u64], dst: &[u32], kind: &[u16]) -> (Vec<u64>, V
     (ioff, src, k)
 }
 
-fn write_pod<T: Pod>(dir: &Path, name: &str, data: &[T]) -> Result<()> {
-    let path = dir.join(name);
-    let f = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+fn write_pod<T: Pod>(path: &Path, data: &[T]) -> Result<()> {
+    let f = File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut w = BufWriter::with_capacity(1 << 20, f);
     w.write_all(bytemuck::cast_slice(data))?;
-    w.flush()?;
+    // On disk before meta.json says the graph is complete.
+    w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     Ok(())
 }
 
@@ -1157,7 +1182,8 @@ mod tests {
     #[test]
     fn corrupt_graph_files_are_refused() {
         let (edge_kinds, traversable) = ch_model::builtin_kind_tables();
-        let parts = GraphParts { sessions: Vec::new(),
+        let session = |computer, user| SessionMeta { computer, user, first_seen: 1, last_seen: 2, sources: 0, logon_types: 0, pad: 0 };
+        let parts = GraphParts { sessions: vec![session(2, 0), session(2, 1)],
             kinds: vec![1, 2, 3],
             flags: vec![0; 3],
             names: vec![Some("A".into()), Some("B".into()), Some("C".into())],
@@ -1176,6 +1202,8 @@ mod tests {
             ("out.kind", 0, 0xFFFFu16.to_le_bytes().to_vec()),
             ("name.sorted", 0, 99u32.to_le_bytes().to_vec()),
             ("out.off", 8, 5u64.to_le_bytes().to_vec()),
+            ("sessions.bin", std::mem::offset_of!(SessionMeta, computer), 9u32.to_le_bytes().to_vec()),
+            ("sessions.bin", std::mem::offset_of!(SessionMeta, user), 2u32.to_le_bytes().to_vec()),
         ] {
             let _ = std::fs::remove_dir_all(&dir);
             g.write(&dir).unwrap();
@@ -1187,6 +1215,90 @@ mod tests {
             assert!(Graph::open(&dir).is_err(), "corrupt {file} accepted");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Damaged property columns are rebuilt, not trusted: they used to panic
+    /// or match nothing.
+    #[test]
+    fn corrupt_columns_are_rebuilt() {
+        let mut p = parts();
+        p.props = vec![
+            Some(r#"{"name":"ALICE@X","t":"a","b":true,"n":4}"#.into()),
+            Some(r#"{"t":"b","b":false}"#.into()),
+            Some(r#"{"t":"a","b":true,"n":5}"#.into()),
+        ];
+        let (g, _) = Graph::build(p).unwrap();
+        let dir = std::env::temp_dir().join(format!("ch-corrupt-cols-{}", std::process::id()));
+        let eq = |key: &str, v: serde_json::Value| Filter::Cmp { key: key.into(), op: Op::Eq, value: v };
+        let filters = [eq("t", "a".into()), eq("b", true.into()), eq("n", 5.into()), Filter::IsNull { key: "n".into(), null: false }];
+        let answers = |g: &Graph| -> Vec<Vec<u32>> { filters.iter().map(|f| g.filter(f).iter().collect()).collect() };
+        let want = answers(&g);
+        assert_eq!(want, [vec![0, 2], vec![0, 2], vec![2], vec![0, 2]]);
+        let _ = std::fs::remove_dir_all(&dir);
+        g.write(&dir).unwrap();
+        let good = std::fs::read(dir.join(columns::DATA)).unwrap();
+        let man: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(columns::MANIFEST)).unwrap()).unwrap();
+        let mut rebuilt = 0;
+        // Every section of every column overwritten in turn.
+        for (i, c) in man["columns"].as_array().unwrap().iter().enumerate() {
+            for sec in ["present", "trues", "ids", "values", "dict_off", "eq_offs", "eq_bitmaps"] {
+                let Some(off) = c[sec]["off"].as_u64() else { continue };
+                // Numbers can't be told from other numbers.
+                if sec == "values" && c["type"] != "str" {
+                    continue;
+                }
+                let mut b = good.clone();
+                b[off as usize..][..2].copy_from_slice(&[0xEE, 0xEE]);
+                std::fs::write(dir.join(columns::DATA), b).unwrap();
+                std::fs::write(dir.join(columns::MANIFEST), man.to_string()).unwrap();
+                let h = Graph::open(&dir).unwrap();
+                assert_eq!(answers(&h), want, "column {i} {sec}");
+                assert!(!h.columns().origin.loaded, "column {i} {sec} accepted");
+                rebuilt += 1;
+            }
+        }
+        assert_eq!(rebuilt, 9);
+        // Section lengths that do not fit their type.
+        for path in ["/nameless/len", "/columns/2/eq_offs/len"] {
+            let mut m = man.clone();
+            *m.pointer_mut(path).unwrap() = 3.into();
+            std::fs::write(dir.join(columns::DATA), &good).unwrap();
+            std::fs::write(dir.join(columns::MANIFEST), m.to_string()).unwrap();
+            let h = Graph::open(&dir).unwrap();
+            assert_eq!(answers(&h), want, "{path}");
+            assert!(!h.columns().origin.loaded, "{path} accepted");
+        }
+        // Untouched files load.
+        std::fs::write(dir.join(columns::DATA), &good).unwrap();
+        std::fs::write(dir.join(columns::MANIFEST), man.to_string()).unwrap();
+        let h = Graph::open(&dir).unwrap();
+        assert!(h.columns().origin.loaded);
+        drop(h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writing over a graph that is open: the reader keeps its data, and the
+    /// directory holds a whole graph afterwards, the new one or (when the
+    /// system does not let mapped files go) the old one.
+    #[test]
+    fn writing_over_an_open_graph_never_breaks_it() {
+        let dir = std::env::temp_dir().join(format!("ch-write-over-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (g, _) = Graph::build(parts()).unwrap();
+        g.write(&dir).unwrap();
+        let open = Graph::open(&dir).unwrap();
+        let mut p = parts();
+        p.names[0] = Some("BOB@X".into());
+        let (new, _) = Graph::build(p).unwrap();
+        let written = new.write(&dir);
+        assert_eq!((open.name(0), open.edge_count()), ("ALICE@X", 3));
+        let now = Graph::open(&dir).unwrap();
+        assert_eq!(now.name(0), if written.is_ok() { "BOB@X" } else { "ALICE@X" }, "{written:?}");
+        assert!(fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp")));
+        drop((open, now));
+        new.write(&dir).unwrap();
+        assert_eq!(Graph::open(&dir).unwrap().name(0), "BOB@X");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub fn os_end_of_support(os: &str, version: Option<&str>) -> Option<(i32, u32, u
             (22631, false, _) => (2025, 11, 11),
             (26100, true, _) => (2027, 10, 12),
             (26100, false, _) => (2026, 10, 13),
+            (26200, true, _) => (2028, 10, 10),
+            (26200, false, _) => (2027, 10, 12),
             _ => return None,
         });
     }
@@ -80,14 +82,16 @@ pub fn os_end_of_support_epoch(os: &str, version: Option<&str>) -> Option<i64> {
     os_end_of_support(os, version).map(|(y, m, d)| days_from_civil(y, m, d) * 86_400)
 }
 
-/// The build in `10.0 (19045)`, `10.0.19045` or `19045`.
+/// The build in `10.0 (19045)`, `10.0.19045`, `10.0.19045.3803` or `19045`:
+/// the first number of four or more digits (version numbers are smaller, the
+/// revision comes after the build).
 fn build_number(v: &str) -> Option<u32> {
     let v = v.trim();
     let inner = match (v.find('('), v.find(')')) {
         (Some(a), Some(b)) if b > a => &v[a + 1..b],
-        _ => v.rsplit('.').next().unwrap_or(v),
+        _ => v,
     };
-    inner.trim().split('.').next()?.trim().parse().ok().filter(|&b| b >= 1000)
+    inner.split('.').filter_map(|p| p.trim().parse().ok()).find(|&b| b >= 1000)
 }
 
 /// Days since 1970-01-01 (proleptic Gregorian), Howard Hinnant's algorithm.
@@ -121,6 +125,12 @@ mod tests {
         assert_eq!(os_end_of_support("Windows 11 Enterprise LTSC", Some("10.0.26100")), Some((2029, 10, 9)));
         assert_eq!(os_end_of_support("Windows 10 Enterprise LTSC", Some("10.0 (17763)")), Some((2029, 1, 9)));
         assert_eq!(os_end_of_support("Windows 10 Enterprise LTSC", None), None);
+        assert_eq!(os_end_of_support("Windows 11 Pro", Some("10.0 (26200)")), Some((2027, 10, 12)));
+        assert_eq!(os_end_of_support("Windows 11 Enterprise", Some("10.0.26200.6584")), Some((2028, 10, 10)));
+        for v in ["10.0 (19045)", "10.0.19045", "10.0.19045.3803", "10.0 (19045.3803)", " 19045 ", "19045.3803"] {
+            assert_eq!(build_number(v), Some(19045), "{v}");
+        }
+        assert_eq!(build_number("10.0"), None);
         assert_eq!(os_end_of_support("Ubuntu 22.04", None), None);
         assert_eq!(os_end_of_support("Windows Server 2025 Datacenter", None), Some((2034, 10, 10)));
     }

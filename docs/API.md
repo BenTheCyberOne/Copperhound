@@ -71,7 +71,8 @@ Every other endpoint except `/health`, `/ready`, `/login` and the single sign-on
 (see [Single sign-on](#7-single-sign-on)) requires authentication; missing/invalid credentials →
 `401 {"error":"unauthorized"}`. Three ways to authenticate a request:
 
-- `Authorization: Bearer <session token>` — a session token from `/login` or from SSO (12 h sliding expiry).
+- `Authorization: Bearer <session token>` — a session token from `/login` or from SSO. It expires after 12 h
+  without use, and 7 days after sign-in at the latest (`COPPERHOUND_SESSION_MAX_HOURS`).
 - `Authorization: Bearer cht_…` — a personal API token (see [Own account and API tokens](#own-account-and-api-tokens)).
 - `Authorization: CH-HMAC <token id>` — a request signed with an API token, without sending the token (see [Signed requests](#signed-requests-ch-hmac)).
 
@@ -85,12 +86,18 @@ until `otp` (a TOTP code or a recovery code) is sent with the password; see
 policy refuses password sign-in for an account, `/login` returns `403` (see [Sign-in providers](#sign-in-providers)).
 
 The built-in `admin` password comes from `COPPERHOUND_ADMIN_PASSWORD` (authoritative when set); if unset a
-random one is generated at first start, printed to the log, and stored in the data directory.
+random one is generated at first start and written to `<data>/admin_password`; the log says where the file
+is, not what is in it. On Unix only the server's account can read the file; on Windows it has the data
+directory's permissions. The file is deleted when the password is changed.
+
+Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and
+`Content-Security-Policy: frame-ancestors 'self'`: other sites cannot show CopperHound in a frame.
 
 ### Signed requests (CH-HMAC)
 
 A client can sign each request with an API token instead of sending it: the token never crosses the wire,
-the request cannot be altered, and each signature is accepted once within ±5 minutes.
+the request cannot be altered, and each signature is accepted once within ±5 minutes, also across a restart
+(used signatures are kept in `<data>/signed_requests.log` until they expire).
 
 ```
 Authorization:       CH-HMAC <token id>
@@ -143,8 +150,9 @@ Non-2xx responses: `{"error":"human readable message"}`. Unknown endpoints → `
 | `403` | role too low, or policy refused |
 | `404` | unknown object / endpoint |
 | `408 {"error":"...","code":"timeout"}` | query timed out |
-| `409` | conflict, e.g. a cancelled query (`{"error":"...","code":"cancelled"}`), a schedule already running, or an ingest job running during database clear |
+| `409` | conflict, e.g. a cancelled query (`{"error":"...","code":"cancelled"}`), a schedule already running, or an ingest job running during database clear (and an ingest asked for while data is being cleared) |
 | `429` | account locked after failed logins |
+| `500` | internal error, also from analysis endpoints when the analysis itself stopped with an error (the message says why; rebuild the graph to try again) |
 | `503` | `/login`: too many sign-ins at once; try again in a moment |
 
 ### Graph generations and snapshots
@@ -333,7 +341,7 @@ answers on both (`"status":"standby"` on a standby) and suits liveness checks.
 
 `GET /health` (public) →
 ```json
-{"status": "ok", "graph_loaded": true, "generation": 4, "snapshot_id": "g-…", "version": "0.2.0",
+{"status": "ok", "graph_loaded": true, "generation": 4, "snapshot_id": "g-…", "version": "1.0.3",
  "limits": {"max_query_limit": 100000, "default_query_timeout_ms": 30000,
             "max_query_timeout_ms": 300000,
             "upload_extensions": [".json", ".zip", ".ldif", ".ldf", ".ldif.gz", ".dat"],
@@ -519,7 +527,8 @@ and returns matches in node-id order, paged by `limit` (max 10 000) / `offset`. 
 | `{"and": [...]}`, `{"or": [...]}`, `{"not": {...}}` | boolean combinations |
 
 Keys are case-insensitive. `name`, `objectid`, `kind`, `id` and the flags (`enabled`, `tier0`, `owned`,
-`admincount`, `highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`, `tier1`, `tier2`) are node attributes; any
+`admincount`, `highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`, `tier1`, `tier2`) are node attributes, and so is `isdisabled`: true for objects
+collected as disabled, false for all others, also where `enabled` is false because it was not collected; any
 other key is a collector property. Comparison semantics are CHQL's (string comparisons ignore ASCII case,
 numeric strings compare as numbers, a list matches if any element does, `NOT` includes nulls).
 
@@ -620,7 +629,8 @@ connect the same pair).
 
 - `timeout_ms` is optional (default and maximum in `/health` `limits`); `query_id` is a client-chosen string
   (≤ 64 chars).
-- `DELETE /query/{query_id}` cancels a running query → `{"cancelled": true|false}`.
+- `DELETE /query/{query_id}` cancels a running query → `{"cancelled": true|false}`. Ids belong to the user who
+  sent the query: the same id from two users does not clash. An admin can cancel anybody's.
 - Errors: `400` (syntax / semantic, with `position`), `408` (timeout), `409` (cancelled); bodies as in
   [Errors and status codes](#errors-and-status-codes).
 - GraphResults that contain paths include `"path_hops"`: one hops list per entry of `paths`.
@@ -696,7 +706,8 @@ Literals: `'string'` / `"string"`, integers, floats, `true`, `false`, `null`, li
 e.g. `MATCH (u:User {enabled:true}) WHERE u.lastlogontimestamp < days_ago(90) RETURN u`.
 
 Built-in properties (fast, columnar): `name`, `objectid`, `kind`, `tier0`, `owned`, `enabled`, `admincount`,
-`highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`, `tier1`, `tier2`. Any other property is
+`highvalue`, `unconstraineddelegation`, `dontreqpreauth`, `hasspn`, `tier1`, `tier2`, and `isdisabled` (true only when
+the object was collected as disabled; `enabled` is also false when that is unknown). Any other property is
 read from the collector's raw properties. `tier1` / `tier2`: computers by operating system (Windows Server, Linux and
 Unix Tier 1; Windows clients and macOS Tier 2; appliances and unknown systems neither; Tier Zero computers neither), users and groups by the computers they are local admins
 of, through nested groups. An account can be both.
@@ -718,9 +729,9 @@ MATCH (n)-[:AdminTo]->(c:Computer) WITH c, count(n) AS admins RETURN c.name, adm
 ### Prebuilt queries
 
 `GET /queries` → `[{"id","name","category","description","query","tags"}]` — `id` is a stable slug, `tags` a
-string array. About 170 queries in categories such as Domain Information, Dangerous Privileges,
+string array. 173 queries in categories such as Domain Information, Dangerous Privileges,
 Kerberos, Delegation, ACL Abuse, Sessions & Lateral Movement, GPO & OU, Hygiene, Shortest Paths, Tier Zero,
-Owned, ADCS, Azure / Entra ID, Azure Resources, Hybrid.
+Owned, ADCS, Azure / Entra ID, Azure Resources, Hybrid, OT / ICS.
 
 ### Saved (custom) queries
 
@@ -780,7 +791,9 @@ Zero object, and GPOs linked to a Tier Zero domain, OU or container.
 
 ### Findings
 
-- `GET /findings[?env=<id>]` → `{"status":"ready","snapshot_id":"...","computed_ms": n, "summary": {"critical":n,"high":n,"medium":n,"low":n}, "summary_all": {…}, "accepted_count": n, "findings":[Finding]}`
+- `GET /findings[?env=<id>]` → `{"status":"ready","snapshot_id":"...","computed_ms": n, "summary": {"critical":n,"high":n,"medium":n,"low":n}, "summary_all": {…}, "accepted_count": n, "not_evaluated": [{"id","title","error"}], "findings":[Finding]}`.
+  `not_evaluated` lists findings that could not be checked this time (a timeout or an error). They are unknown, not
+  resolved: posture, alerts, schedules and SIEM events go on with their last known result, and a report says so in its title
 - `GET /findings/{id}?offset=0&limit=100[&env=<id>]` → Finding plus `"items": [Item]`, `"total": n`, and `"graph": GraphResult` (up to 500 items drawn); `limit` ≤ 5000
 - `GET /findings-involving?node=<id>` → `[{"id","title","severity","items": n}]` (202 while computing)
 
@@ -809,9 +822,11 @@ see [Environments](#environments-scope-by-domain--tenant).
 
 ### Finding history
 
-`GET /findings/{id}/history` → `{"id", "points": [{"snapshot_id", "created_at", "count"}] (oldest first), "latest_change": {"from", "to", "from_at", "to_at", "added", "removed", "added_sample": [label], "removed_sample": [label]} | null}`
+`GET /findings/{id}/history` → `{"id", "points": [{"snapshot_id", "created_at", "count"}] (oldest first), "latest_change": {"from", "to", "from_at", "to_at", "added", "removed", "added_sample": [label], "removed_sample": [label], "truncated": bool} | null, "not_evaluated": [snapshot_id]}`
 — the finding's item count in every posture snapshot and what appeared / disappeared between the last two
-snapshots with stored items (up to 50 labels each).
+snapshots with stored items (up to 50 labels each). `truncated`: a list was longer than a snapshot keeps, so
+only changes known for certain are counted. Snapshots in which the finding could not be evaluated have no point
+and are listed in `not_evaluated`.
 
 ### Risk acceptance
 
@@ -1042,7 +1057,8 @@ names also resolve), up to 200 per call.
 ### Posture
 
 - `GET /posture` → `[Snapshot]` oldest first, where
-  `Snapshot = {"snapshot_id","created_at","nodes","edges","tier0","exposed_principals","total_principals","exposure_percent","findings":{"critical":n,"high":n,"medium":n,"low":n}, "finding_counts": {"<finding id>": n}}`
+  `Snapshot = {"snapshot_id","created_at","nodes","edges","tier0","exposed_principals","total_principals","exposure_percent","findings":{"critical":n,"high":n,"medium":n,"low":n}, "finding_counts": {"<finding id>": n}, "not_evaluated": ["<finding id>"]}`.
+  Findings in `not_evaluated` could not be checked for that snapshot; the counts are the last known ones
 - `GET /posture/diff?from=<snapshot_id>&to=<snapshot_id>` →
   `{"from","to","data_drops":[{"kind","domain"?,"before","after"}],"findings":[{"id","title","severity","added": n,"removed": n,"added_items":[ItemLabel],"removed_items":[ItemLabel],"unmeasurable"?: "…"}]}`
   where `ItemLabel = {"key": "...", "label": "ALICE@CORP -[AdminTo]-> WS1.CORP"}` (up to 200 per side). Only
@@ -1224,7 +1240,7 @@ admins should not reach internal services through CopperHound.
   `partial` = some channels failed.
 - Message: grade, exposure % (exposed / total principals), counts by severity, top 5 findings and the delta
   vs. the previous posture snapshot. Webhook `data`:
-  `{"snapshot_id","grade","exposure_percent","exposed_principals","total_principals","findings":{"critical","high","medium","low"},"top_findings":[{"id","title","severity","count"}],"delta":{"previous_snapshot_id","previous_grade","previous_exposure_percent","exposure_points","new_findings":[id],"resolved_findings":[id],"item_change"}|null}`
+  `{"snapshot_id","grade","exposure_percent","exposed_principals","total_principals","findings":{"critical","high","medium","low"},"top_findings":[{"id","title","severity","count"}],"not_evaluated":[id],"delta":{"previous_snapshot_id","previous_grade","previous_exposure_percent","exposure_points","new_findings":[id],"resolved_findings":[id],"item_change"}|null}`
 - The report itself (with the remediation plan) is rendered only when one of the channels is email.
 
 ### Change alerts
@@ -1276,7 +1292,9 @@ is a principal known to have been unexposed then; otherwise it is recorded and c
 on. Every alert with `watched_gained_path` or `new_tier0_principals` carries `new_paths`: one shortest path
 per principal, which the Alerts page draws on the canvas.
 
-Alerts are recorded only when at least one rule fired and `enabled` is true. Alert webhooks use
+Alerts are recorded only when at least one rule fired and `enabled` is true. They are in the history before
+they are sent; `deliveries` is empty until then. `grade_worse` compares letters only: a snapshot without Tier
+Zero objects has no grade (`-`) and fires nothing. Alert webhooks use
 `event:"alert"` with the `Alert` object as `data`.
 
 ### SIEM export (admin)
@@ -1362,6 +1380,11 @@ receiver's `Retry-After`); `last_error` says why.
 advances past events filtered out by `kinds`. `skipped` counts events after `after` that rotation already
 removed.
 
+A destination's `status.skipped` counts events it did not get: removed by rotation or retention before their turn,
+or refused. When a receiver answers `400`, `413` or `422` three times in a row, the batch is sent in smaller
+pieces; events it still refuses are skipped and counted once it accepts others, and `last_error` says why.
+If it refuses everything, events are kept and retried for 20 attempts before they are skipped.
+
 ### MCP server for AI assistants
 
 `POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an AI assistant can
@@ -1382,18 +1405,20 @@ the audit log apply as they do for the API.
 | `get_edges` | inbound or outbound edges, optionally of one kind | `GET /nodes/{id}/edges` |
 | `shortest_path` | shortest attack path to an object or to Tier Zero | `POST /path` |
 | `run_chql` | a CHQL query (30 s limit) | `POST /query` |
-| `list_findings` | open findings with severity, count and impact | `GET /findings` |
+| `list_findings` | open findings with severity, count and impact, and those that could not be evaluated | `GET /findings` |
 | `get_finding` | one finding with guidance and items | `GET /findings/{id}` |
 | `tier_zero_exposure` | exposure and choke points | `GET /tier0` |
 | `identity_risk` | riskiest identities, or one object's score | `GET /identities`, `GET /nodes/{id}/risk` |
 | `detection_coverage` | silent paths and coverage per edge kind | `GET /detection` |
 
-A tool result is the REST response as JSON text (cut at 100,000 characters). Errors, bad arguments and
+A tool result is the REST response as JSON text (cut at 100,000 characters). Errors, bad or unknown arguments and
 "analysis still running" come back as results with `"isError": true`, so the assistant can correct itself.
 
 For assistants that only start local servers, `copperhound mcp --server https://copperhound.example.com`
-(token in `COPPERHOUND_TOKEN`) relays stdin/stdout to the endpoint. For example, in an MCP client
-configuration:
+relays stdin/stdout to the endpoint. The token comes from `--token-file <file>` or `COPPERHOUND_TOKEN`;
+`--token` still works, with a warning, because other programs on the computer can read it. A plain
+`http://` server is refused unless it is this computer or you pass `--allow-http`
+(`COPPERHOUND_ALLOW_HTTP=1`). For example, in an MCP client configuration:
 
 ```json
 {"mcpServers": {"copperhound": {"command": "copperhound", "args": ["mcp", "--server", "https://copperhound.example.com"],
@@ -1693,7 +1718,10 @@ conduits allow.
   `{"staged_files", "includes_uploads", "backup_created_at", "restart_required": true}`. Only allow-listed
   names are accepted (anything else, e.g. `../x`, rejects the whole archive). The files are staged in
   `<data>/restore-pending/` and applied at the next start before any state is loaded; uploads in the backup
-  replace the current ones and a rebuild is queued.
+  replace the current ones and a rebuild is queued. A restore replaces, it does not merge: files a backup covers
+  but this one does not have are removed, except uploads and TLS files, which stay when the backup has none. An
+  interrupted restore is completed at the next start; one that fails puts the current files back, logs the
+  error and is tried again at the next start (delete `<data>/restore-pending/` to give it up).
 
 ### Database management (admin)
 
@@ -1709,7 +1737,7 @@ returned while an ingest job runs:
 ```
 
 → `{"uploads_removed": [...], "graph_snapshots_removed": n, "marks_cleared": true, …, "job_id": "j-…"}` (only
-the parts that ran). Users, SSO / notification settings and the audit log are never touched; the action is
+the parts that ran; `job_id` is `null` when another ingest that covers it was already started). Users, SSO / notification settings and the audit log are never touched; the action is
 audited as `database-cleared`. The web UI offers it under Data → Database management.
 
 `POST /database/demo` loads made-up demo data into an empty server: one synthetic domain (2,000 users,
@@ -1754,7 +1782,7 @@ and any OIDC provider with discovery.
 
 **`GET /auth/oidc/login?return_to=/#/findings`** — browser navigation. Redirects (`303`) to the IdP's
 authorization endpoint and sets an HttpOnly, `SameSite=Lax` cookie `ch_oidc` (path `/api/v1/auth/oidc`,
-10 min) binding the attempt to this browser. `return_to` is optional and only accepted as a same-origin
+10 min; `Secure` over HTTPS) binding the attempt to this browser. `return_to` is optional and only accepted as a same-origin
 relative path (starts with `/`, not `//` or `/\`, no whitespace/control characters, ≤ 512 chars); anything
 else is replaced by `/`.
 
@@ -1767,14 +1795,14 @@ the SPA:
 | `sso_error` | Meaning (details are in the audit log, never in the URL) |
 |---|---|
 | `disabled` | SSO is not enabled / not configured |
-| `config` | redirect URI could not be derived (set `redirect_url`) |
+| `config` | OIDC: redirect URI could not be derived (set `redirect_url`). SAML: no configured address (set `COPPERHOUND_PUBLIC_URL`, or both `sp_entity_id` and `acs_url`), or bad IdP metadata |
 | `idp_unreachable` | discovery document could not be fetched or is invalid |
 | `state` | unknown/expired/re-used `state`, or the `ch_oidc` cookie is missing (sign-in started in another browser or took > 10 min) — just retry |
 | `idp_error` | the IdP returned an error (e.g. user cancelled, consent denied) |
 | `token` | code redemption failed or the ID token was rejected (signature, issuer, audience, expiry, nonce) |
-| `denied` | the user is in no mapped group and `default_role` is `deny`, or the email domain is not allowed |
+| `denied` | the user is in no mapped group and `default_role` is `deny`, or the email domain is not allowed or the email not verified |
 | `disabled_user` | the CopperHound account is disabled |
-| `conflict` | the username already belongs to a local account or another IdP identity |
+| `conflict` | the username already belongs to a local account or another IdP identity, or it is an unverified email and the account was provisioned over SCIM |
 | `server` | could not store the account |
 
 **`POST /auth/oidc/exchange`** `{"code":"<code from /#/sso>"}` →
@@ -1792,9 +1820,14 @@ password-login token, remove the code from the URL (`history.replaceState`) and 
   `preferred_username`), falling back to `email`, then `sub` (characters outside `A-Z a-z 0-9 . _ - @`
   become `_`). It is fixed at creation; a new identity whose username is already taken (by any local
   account, including `admin`, or another identity) is refused with `conflict`.
+- A username taken from `email` binds to a SCIM-provisioned account only when the email is verified (see
+  `accept_missing_email_verified` below). An account created with an unverified email as its name is not
+  adopted by SCIM (`409`) until the same user signs in with the email verified.
 - The role is re-evaluated on every SSO sign-in (the IdP is authoritative; a manual role change lasts until
   the next sign-in). A sign-in that maps to no role ends the account's existing sessions. Disabled accounts
-  are refused. SSO users may create personal API tokens; disable the account to revoke access fully.
+  are refused. SSO users may create personal API tokens; disable the account to revoke access fully. Being
+  removed at the IdP does not end a session or token by itself: sessions end after their maximum lifetime,
+  tokens at their expiry date. Use [SCIM](#scim-provisioning) to disable accounts right away.
 - SAML accounts are SSO accounts linked to `saml:<IdP entity id>` + NameID.
 
 ### OIDC configuration (admin)
@@ -1816,6 +1849,7 @@ password-login token, remove the code from the URL (`history.replaceState`) and 
     "role_mapping": { "admin": ["<group id or role>"], "analyst": [], "viewer": [] },
     "default_role": "deny",
     "allowed_email_domains": [],
+    "accept_missing_email_verified": false,
     "allow_password_login": true,
     "disable_admin_password_login": false,
     "allow_insecure_http": false
@@ -1851,7 +1885,8 @@ it, a string replaces it. Returns the same shape as `GET`. `400` with a message 
 | `groups_claim` | default `groups`; comma-separated list of claims, dotted paths allowed — `groups,roles` (Entra groups + app roles), `realm_access.roles` (Keycloak) |
 | `role_mapping` | `{admin:[], analyst:[], viewer:[]}` — claim values (case-insensitive exact match); highest matching role wins |
 | `default_role` | `viewer`, `analyst` or `deny` (default). `admin` is not allowed |
-| `allowed_email_domains` | optional; if non-empty the `email` claim must be in one of them and `email_verified` must not be `false` |
+| `allowed_email_domains` | optional; if non-empty the `email` claim must be in one of them and be verified |
+| `accept_missing_email_verified` | default `false`. An email counts as verified when the ID token says `email_verified: true`. `true` here also accepts tokens without that claim; turn it on only if the IdP lets nobody choose their own address. A single Entra tenant (issuer with a tenant id) never sends the claim and is accepted without this. `email_verified: false` is always refused |
 | `allow_password_login` | default `true`. `false`: local accounts other than the built-in `admin` cannot use passwords while SSO is enabled (their API tokens keep working) |
 | `disable_admin_password_login` | default `false`. Only accepted with `enabled: true`, `allow_password_login: false` **and** after an enabled SSO account with the admin role has completed a sign-in (`sso_admin_signed_in`) |
 | `allow_insecure_http` | default `false` |
@@ -1886,7 +1921,7 @@ Public:
 - `GET /auth/providers` returns `saml` (see [Sign-in providers](#sign-in-providers)).
 
 Admin: `GET /settings/saml` →
-`{"config": SamlConfig, "sp_entity_id_effective", "acs_url_effective", "metadata_url", "idp": {"entity_id", "sso_url", "certificates": [sha256 fingerprints]} | null}`;
+`{"config": SamlConfig, "sp_entity_id_effective", "acs_url_effective", "metadata_url", "idp": {"entity_id", "sso_url", "certificates": [sha256 fingerprints]} | null, "identity_configured": bool, "identity_error": string | null}`;
 `PUT /settings/saml` with a full `SamlConfig`:
 
 ```json
@@ -1897,7 +1932,10 @@ Admin: `GET /settings/saml` →
  "default_role": "deny", "allowed_email_domains": []}
 ```
 
-Empty `sp_entity_id` / `acs_url` derive from `COPPERHOUND_PUBLIC_URL` or the request origin; empty
+SAML needs a configured address for this server: `COPPERHOUND_PUBLIC_URL`, or both `sp_entity_id` and
+`acs_url`. Without it `identity_configured` is `false` and `identity_error` says what to set, enabling SAML
+returns `400`, sign-in ends with `sso_error=config`, and `/auth/saml/metadata` returns `409`. Request headers
+are never used for it. Empty `sp_entity_id` / `acs_url` derive from `COPPERHOUND_PUBLIC_URL`; empty
 `username_attribute` uses the NameID. Accounts are linked as described in [SSO accounts](#sso-accounts).
 The password sign-in rules of `/settings/sso` apply while either OIDC or SAML is enabled. Stored in
 `<data>/saml.json`.
@@ -1950,6 +1988,7 @@ Rules:
   unless `allow_admin` is on. SSO sign-in still applies its group mapping.
 - `active: false` disables the account, ends its sessions and stops its API tokens; `DELETE` removes it.
   Renames end sessions. The last enabled admin cannot be disabled or demoted.
+- A `PUT` or `PATCH` that is refused changes nothing, also when only one of its values is bad.
 - A provisioned account has no password. Its first SSO sign-in with the same username binds it to that
   identity; later sign-ins must come from the same identity.
 - Audit actions: `scim-user-created`, `scim-user-updated`, `scim-user-replaced`, `scim-user-deleted`,
@@ -1966,7 +2005,7 @@ A subset of BloodHound CE's API, so existing upload tooling works unchanged:
   token).
 - `POST /api/v2/file-upload/start` → `{"data":{"id",…}}`; `POST /api/v2/file-upload/{id}` with a JSON
   (`application/json`) or zip (`application/zip`) body, one file per call; `POST /api/v2/file-upload/{id}/end`
-  starts an ingest of all uploads (`"ingest_job"`); `GET /api/v2/file-upload` lists your upload jobs.
+  starts an ingest of all uploads (`"ingest_job"`; `null` while one is running, another then follows it); `GET /api/v2/file-upload` lists your upload jobs.
   Upload-only accounts may use all of these (see [Roles](#roles)).
 - `POST /api/v2/custom-nodes` (admin) merges kind colours; see [Node kind styles](#node-kind-styles).
 - `PUT /api/v2/extensions` (admin) installs an OpenGraph extension schema; see [Extension schemas](#extension-schemas).
@@ -1976,6 +2015,7 @@ A subset of BloodHound CE's API, so existing upload tooling works unchanged:
   by the token's **BloodHound-compatible key** (`bloodhound_key`, shown with the token when it is created;
   also returned for collectors). As in BloodHound, a signature covers only the hour of the date, so identical
   requests within the hour are accepted; use [`CH-HMAC`](#signed-requests-ch-hmac) for replay-proof signing.
+  Bodies are limited to 16 MiB, except on the upload and restore routes (`COPPERHOUND_MAX_SIGNED_BODY_MB`).
 
 ---
 
@@ -1990,10 +2030,12 @@ A subset of BloodHound CE's API, so existing upload tooling works unchanged:
 | `COPPERHOUND_TLS_CERT`, `COPPERHOUND_TLS_KEY` | PEM certificate and key (set both) |
 | `COPPERHOUND_TLS_HOSTNAMES` | comma-separated host names for the self-signed certificate |
 | `COPPERHOUND_TLS_PQ` | `off` drops the post-quantum X25519MLKEM768 key exchange from every TLS connection (server, clients and the agent) |
-| `COPPERHOUND_ADMIN_PASSWORD` | password of the built-in `admin` (authoritative when set; else generated at first start and stored in the data directory) |
+| `COPPERHOUND_ADMIN_PASSWORD` | password of the built-in `admin` (authoritative when set; else generated at first start and written to `<data>/admin_password`) |
+| `COPPERHOUND_SESSION_MAX_HOURS` | longest a sign-in lasts, however much it is used (1-8760, default 168 = 7 days) |
 | `COPPERHOUND_WATCH_DIR` | enables the [watch folder](#settings-and-watch-folder-admin) on first start, at this path |
-| `COPPERHOUND_MAX_SIGNED_BODY_MB` | largest body of a `bhesignature`-signed request, read before its signature can be checked (default 4096) |
-| `COPPERHOUND_PUBLIC_URL` | external base URL, e.g. `https://copperhound.corp.example`: `link` in notifications, derived OIDC redirect URL and SAML SP entity ID / ACS URL |
+| `COPPERHOUND_MAX_SIGNED_BODY_MB` | largest `bhesignature`-signed upload or restore, read before its signature can be checked (default 4096) |
+| `COPPERHOUND_PUBLIC_URL` | external base URL, e.g. `https://copperhound.corp.example`: `link` in notifications, derived OIDC redirect URL and SAML SP entity ID / ACS URL (SAML needs it, or both of those set). With `https://`, sign-in cookies are marked `Secure` |
+| `COPPERHOUND_ALLOW_HTTP` | client side (`copperhound mcp`, `copperhound-agent`): `1` allows sending the API token to an `http://` server on another computer |
 | `COPPERHOUND_OIDC_*` | OIDC configuration overrides (below) |
 | `COPPERHOUND_OIDC_CA_FILE` | PEM bundle of extra trusted CAs for an internal IdP |
 | `COPPERHOUND_SSO_BREAK_GLASS` | `1` re-enables the built-in admin's password sign-in (see [Break-glass](#break-glass-when-may-the-built-in-admin-use-its-password)) |
@@ -2002,6 +2044,6 @@ A subset of BloodHound CE's API, so existing upload tooling works unchanged:
 **OIDC variables.** `COPPERHOUND_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URL`, `_SCOPES`
 (space/comma separated), `_USERNAME_CLAIM`, `_GROUPS_CLAIM`, `_ADMIN_GROUPS`, `_ANALYST_GROUPS`,
 `_VIEWER_GROUPS`, `_ALLOWED_EMAIL_DOMAINS` (comma separated), `_DEFAULT_ROLE`, `_DISPLAY_NAME`,
-`_ALLOW_PASSWORD_LOGIN`, `_ALLOW_INSECURE_HTTP`, `_ENABLED` (setting `_ISSUER` implies `_ENABLED=true`). They
+`_ALLOW_PASSWORD_LOGIN`, `_ALLOW_INSECURE_HTTP`, `_ACCEPT_MISSING_EMAIL_VERIFIED`, `_ENABLED` (setting `_ISSUER` implies `_ENABLED=true`). They
 override the matching fields of `<data>/sso.json` (read at start-up) and are listed in `env_overrides` by
 `GET /settings/sso`.

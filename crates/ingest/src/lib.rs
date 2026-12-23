@@ -245,6 +245,12 @@ fn collect_inputs(p: &Path, root: &Path, jsons: &mut Vec<InFile>, zips: &mut Vec
     Ok(())
 }
 
+/// A zip entry's base name as a file name on any system: Windows rejects some
+/// characters (and writes `a:b` to a stream of the file `a`).
+fn safe_file_name(base: &str) -> String {
+    base.replace(|c: char| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'), "-")
+}
+
 /// Zip entries worth extracting: collector JSON and raw directory dumps.
 fn wanted_zip_entry(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
@@ -350,7 +356,7 @@ fn extract_zips(zips: &[InFile], tmp: &Path, sources: &mut Vec<SourceInfo>) -> R
             })?;
             let what = format!("{base} in {}", z.display());
             let limit = expansion_limit(e.compressed_size()).min(budgets[*zi].load(std::sync::atomic::Ordering::Relaxed));
-            let out = tmp.join(format!("{zi}_{i}_{base}"));
+            let out = tmp.join(format!("{zi}_{i}_{}", safe_file_name(base)));
             let mut w = BufWriter::with_capacity(1 << 20, File::create(&out)?);
             let n = copy_limited(&mut e, &mut w, limit, &what)?;
             w.flush()?;
@@ -717,7 +723,8 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
     progress("extracting", 2);
     let t = Instant::now();
     let mut pw_errors: Vec<String> = Vec::new();
-    let needs_tmp = !zips.is_empty() || raw_files.iter().any(|(_, k, _)| *k == scan::InputKind::Gzip);
+    let needs_tmp = !zips.is_empty() || raw_files.iter().any(|(_, k, _)| matches!(k, scan::InputKind::Gzip | scan::InputKind::LdifUtf16))
+        || json_files.iter().chain(&csv_files).any(|(p, _)| ldap::is_utf16(p));
     let _tmp = if !needs_tmp {
         None
     } else {
@@ -746,7 +753,9 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
                     sources[src as usize].format = passwords::FORMAT;
                     pw_files.push((p, src))
                 }
-                Some(k @ (scan::InputKind::Ldif | scan::InputKind::Gzip | scan::InputKind::AdExplorer)) => {
+                Some(
+                    k @ (scan::InputKind::Ldif | scan::InputKind::LdifUtf16 | scan::InputKind::Gzip | scan::InputKind::AdExplorer),
+                ) => {
                     sources[src as usize].format = if k == scan::InputKind::AdExplorer { "adexplorer" } else { "ldif" };
                     raw_files.push((p, k, src))
                 }
@@ -803,7 +812,7 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
         }
     }
     raw_files.sort_by_key(|f| f.2);
-    // Open raw dumps (gzip LDIF is decompressed into the temp dir).
+    // Open raw dumps (gzip and UTF-16 LDIF is unpacked into the temp dir).
     let ldap_errors: Mutex<Vec<String>> = Mutex::new(std::mem::take(&mut pw_errors));
     let tmp_path = _tmp.as_ref().map(|t| t.0.clone()).unwrap_or_else(std::env::temp_dir);
     let ldap_inputs: Vec<ldap::Input> = raw_files
@@ -819,6 +828,22 @@ pub fn ingest_with_progress(inputs: &[PathBuf], opts: &IngestOptions, progress: 
             }
         })
         .collect();
+    // The JSON and CSV readers take UTF-8.
+    let to_utf8 = |files: Vec<(PathBuf, u32)>| -> Vec<(PathBuf, u32)> {
+        files
+            .into_par_iter()
+            .filter_map(|(p, src)| match ldap::is_utf16(&p).then(|| ldap::utf16_to_utf8(&p, &tmp_path)) {
+                None => Some((p, src)),
+                Some(Ok(out)) => Some((out, src)),
+                Some(Err(e)) => {
+                    ldap_errors.lock().push(format!("{}: {e:#}", p.display()));
+                    None
+                }
+            })
+            .collect()
+    };
+    let json_files = to_utf8(json_files);
+    let csv_files = to_utf8(csv_files);
     for i in &ldap_inputs {
         sources[i.source as usize].t_snapshot = i.header_time();
     }

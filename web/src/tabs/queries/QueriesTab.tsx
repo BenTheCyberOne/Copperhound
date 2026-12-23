@@ -9,7 +9,7 @@ import { QueryEditor } from "./QueryEditor";
 import { QueryLibrary, type RunRequest } from "./QueryLibrary";
 import { SavedQueries } from "./SavedQueries";
 import { SaveQueryDialog } from "./SaveQueryDialog";
-import { useQueryRunRequest } from "./runRequest";
+import { clearQueryRun, useQueryRunRequest } from "./runRequest";
 import { graphLabel, useQueryRunner, type PastGraph } from "./useQueryRunner";
 
 const DEFAULT_QUERY = "MATCH (n {tier0:true}) RETURN n";
@@ -52,6 +52,7 @@ export function QueriesTab() {
   useEffect(() => {
     if (!runRequest || runRequest.nonce === handledRun.current) return;
     handledRun.current = runRequest.nonce;
+    clearQueryRun(runRequest);
     setTab("queries");
     // On a phone the details drawer covers the canvas: close it so the drawing shows.
     if (window.matchMedia("(max-width: 700px)").matches) select(null);

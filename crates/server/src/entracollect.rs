@@ -255,13 +255,13 @@ pub async fn collect(st: &AppState, t: &Target) -> anyhow::Result<(u64, u64, Str
     let name = file_name(t);
     let dir = st.uploads_dir();
     std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!(".{name}.part"));
-    std::fs::write(&tmp, serde_json::to_vec(&body)?)?;
+    let part = crate::state::Part::new(&dir);
+    std::fs::write(&part.0, serde_json::to_vec(&body)?)?;
     // Under the name the target has now: it may have been renamed meanwhile.
     let name = {
         let _g = LOCK.lock();
         let name = load(st).targets.iter().find(|x| x.id == t.id).map_or(name, file_name);
-        std::fs::rename(&tmp, dir.join(&name))?;
+        std::fs::rename(&part.0, dir.join(&name))?;
         name
     };
     Ok((np, ng, name))
@@ -279,6 +279,7 @@ pub fn start_run(st: &Arc<AppState>, id: &str) -> Result<(), ApiError> {
     }
     let st = st.clone();
     tokio::spawn(async move {
+        let _running = crate::ldapcollect::RunGuard(&RUNNING, t.id.clone());
         let started = std::time::Instant::now();
         update_status(&st, &t.id, |x| x.last_run = Some(now_rfc3339()));
         let res = collect(&st, &t).await;
@@ -294,16 +295,13 @@ pub fn start_run(st: &Arc<AppState>, id: &str) -> Result<(), ApiError> {
                     x.last_seconds = (secs * 10.0).round() / 10.0;
                 });
                 crate::collectors::record_upload(&st, &format!("entra:{}", t.id), std::slice::from_ref(&file));
-                if crate::api::queue_ingest(&st, "entra-collector").is_err() {
-                    st.ingest_rerun.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
+                crate::api::queue_ingest_or_later(&st, "entra-collector");
             }
             Err(e) => {
                 tracing::warn!("Entra collection {} failed: {e:#}", t.name);
                 update_status(&st, &t.id, |x| x.last_error = Some(format!("{e:#}")));
             }
         }
-        RUNNING.lock().retain(|x| x != &t.id);
     });
     Ok(())
 }

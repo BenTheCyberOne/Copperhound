@@ -56,7 +56,8 @@ $w.NewLine = "`n"
 try {
     foreach ($g in $groups.Keys) {
         $start = $groups[$g] + 1
-        $path = "LDAP://$Server/$g"
+        # In an ADSI path a '/' of the DN needs a backslash.
+        $path = "LDAP://$Server/$($g.Replace('/', '\/'))"
         $entry = if ($Credential) {
             New-Object DirectoryServices.DirectoryEntry($path, $Credential.UserName, $Credential.GetNetworkCredential().Password)
         } else {

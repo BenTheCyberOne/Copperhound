@@ -8,6 +8,7 @@ import { routeHref } from "../../hooks/useRoute";
 import { useCatalog } from "../../state/CatalogContext";
 import { FindingDetailView } from "./FindingDetailView";
 import { NotCheckedNote } from "./NotCheckedNote";
+import { NotEvaluatedNotice } from "./NotEvaluatedNotice";
 import { ImpactBar, MitreChips, SEVERITY_LABEL, SEVERITY_RANK, SeverityBadge } from "./findingParts";
 import { EnvironmentSelect } from "../../components/EnvironmentSelect";
 import { useEnvironment } from "../../hooks/useEnvironment";
@@ -45,21 +46,22 @@ function LeversBox({ generation }: { generation: number | null }) {
 
 /** The headline above the list: hygiene, share of principals that reach Tier Zero, report link.
  * Hygiene is the live score (accepted risks count at once, as on Posture), not the last snapshot's. */
-function SummaryStrip({ refresh, open }: { refresh: string; open?: SeverityCounts }) {
+function SummaryStrip({ refresh, open, unchecked }: { refresh: string; open?: SeverityCounts; unchecked: number }) {
   const { generation } = useCatalog();
   const posture = useAnalysis(api.posture, `posture|${generation}`);
   const compliance = useAnalysis(api.compliance, `compliance|${generation}|${refresh}`);
   const last = posture.data?.[posture.data.length - 1];
   if (!last) return null;
   const hygiene = compliance.data?.hygiene ?? last.scores?.hygiene;
-  const grade = open ? postureGrade(last.exposure_percent, open.critical, open.high) : null;
+  const grade = open ? postureGrade(last.tier0, last.exposure_percent, open.critical, open.high) : null;
   return (
     <div className="summary-strip" role="group" aria-label="Summary">
       {grade && (
-        <a className="summary-item" href={routeHref("reports")} title={`Posture grade ${grade.letter}: ${grade.why}. The report leads with this grade.`}>
-          <span className={`summary-value grade grade-${grade.letter.toLowerCase()}`}>{grade.letter}</span>
+        <a className="summary-item" href={routeHref("reports")} title={`Posture grade ${grade.letter}: ${grade.why}.${unchecked > 0 ? ` Leaves out ${unchecked} that could not be checked.` : ""} The report leads with this grade.`}>
+          <span className={`summary-value grade grade-${grade.letter === "-" ? "none" : grade.letter.toLowerCase()}`}>{grade.letter}</span>
           <span className="summary-label">
             posture <Term k="grade">grade</Term>
+            {unchecked > 0 && <span className="warn-text"> · {unchecked} not checked</span>}
           </span>
         </a>
       )}
@@ -104,7 +106,7 @@ const compare: Record<SortKey, (a: Finding, b: Finding) => number> = {
 };
 
 export function FindingsView({ findingId }: { findingId: string | null }) {
-  if (findingId) return <FindingDetailView id={findingId} />;
+  if (findingId) return <FindingDetailView key={findingId} id={findingId} />;
   return <FindingsList />;
 }
 
@@ -120,6 +122,7 @@ function FindingsList() {
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "severity", desc: false });
 
   const findings = state.data?.findings;
+  const unchecked = state.data?.not_evaluated ?? [];
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = (findings ?? []).filter(
@@ -171,8 +174,12 @@ function FindingsList() {
       <SummaryStrip
         refresh={state.data ? `${state.data.accepted_count ?? 0}|${state.data.findings.reduce((n, f) => n + (f.accepted_items ?? 0), 0)}` : ""}
         open={env ? undefined : state.data?.summary}
+        unchecked={unchecked.length}
       />
       <StatusView state={state} what="findings" />
+      <NotEvaluatedNotice items={unchecked}>
+        Unknown does not mean fixed: the list and counts below leave this out. Posture and alerts use the last known result, if there is one.
+      </NotEvaluatedNotice>
       {state.data && !env && (
         <>
           <Checklist topFinding={state.data.findings.find((x) => !x.accepted)?.id ?? null} />
@@ -245,7 +252,13 @@ function FindingsList() {
           )}
 
           {state.data.findings.length === 0 ? (
-            <EmptyState title="No findings">Nothing in this graph matched a detection.</EmptyState>
+            unchecked.length > 0 ? (
+              <EmptyState title="No findings among the checks that ran">
+                {unchecked.length} finding{unchecked.length === 1 ? "" : "s"} could not be checked (listed above), so this is not a clean result.
+              </EmptyState>
+            ) : (
+              <EmptyState title="No findings">Nothing in this graph matched a detection.</EmptyState>
+            )
           ) : rows.length === 0 ? (
             <EmptyState title="No finding matches the filters" />
           ) : (

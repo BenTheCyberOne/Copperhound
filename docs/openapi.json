@@ -4687,6 +4687,16 @@
           "url": "https://github.com/BenTheCyberOne/Copperhound/blob/main/docs/API.md#network-conduits"
         },
         "operationId": "getNetworkExposure",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "zone",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

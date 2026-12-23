@@ -12,6 +12,10 @@
 //! `<data>/restore-pending/`. It is applied at the next start, before any
 //! state is loaded; uploads in the backup replace the current uploads and a
 //! rebuild is queued. The running server is not changed until then.
+//!
+//! A restore replaces: of the files a backup covers, those it does not have are
+//! removed (uploads and TLS files only when the backup has any). See
+//! [`apply_pending`] for how an interrupted or failing restore ends.
 
 use crate::api::{sanitize_upload_name, ApiError, St};
 use crate::auth::Principal;
@@ -191,6 +195,12 @@ pub fn stage(zip_path: &Path, dest: &Path) -> anyhow::Result<(Value, usize, bool
             anyhow::bail!("{name} is too large");
         }
     }
+    let has = |n: &str| z.index_for_name(n).is_some();
+    if let Some(f) = manifest.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).find(|n| !has(n)) {
+        anyhow::bail!("incomplete backup: {f} is missing");
+    }
+    // Under another name until complete: only a whole one is ever applied.
+    let (dest, ready) = (&dest.with_extension("tmp"), dest);
     let _ = std::fs::remove_dir_all(dest);
     std::fs::create_dir_all(dest)?;
     let mut files = 0;
@@ -207,9 +217,14 @@ pub fn stage(zip_path: &Path, dest: &Path) -> anyhow::Result<(Value, usize, bool
         }
         let mut w = std::fs::File::create(&out)?;
         std::io::copy(&mut f, &mut w)?;
+        w.sync_all()?;
         files += 1;
         has_uploads |= name.starts_with("uploads/");
     }
+    if ready.exists() {
+        std::fs::remove_dir_all(ready)?;
+    }
+    std::fs::rename(dest, ready)?;
     Ok((manifest, files, has_uploads))
 }
 
@@ -256,50 +271,108 @@ pub async fn restore(State(st): St, Extension(who): Extension<Principal>, mut mp
     })))
 }
 
+/// The directories a backup covers; "" is the data directory itself.
+const DIRS: &[&str] = &["", "snapshots", "fixlists", "uploads", "tls"];
+/// In the staging directory: the files being replaced, and the mark that all
+/// of them are there.
+const OLD: &str = "old-files";
+const MOVED: &str = "old-files-moved";
+/// A finished restore, being deleted.
+const DONE: &str = "restore-done";
+
+/// Files in `root` that a backup covers, relative to it. Of the uploads that is
+/// every file, whatever its name: all of them would be ingested.
+fn covered(root: &Path, dirs: &[&str]) -> anyhow::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for d in dirs {
+        let dir = if d.is_empty() { root.to_path_buf() } else { root.join(d) };
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(anyhow::anyhow!("{}: {e}", dir.display())),
+        };
+        for e in rd {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let rel = if d.is_empty() { name } else { format!("{d}/{name}") };
+            if e.path().is_file() && rel != "manifest.json" && (*d == "uploads" || allowed(&rel)) {
+                out.push(Path::new(d).join(e.file_name()));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Move every covered file from one root to another; returns how many.
+fn move_covered(from: &Path, to: &Path, dirs: &[&str]) -> anyhow::Result<usize> {
+    let files = covered(from, dirs)?;
+    for f in &files {
+        let (a, b) = (from.join(f), to.join(f));
+        if let Some(p) = b.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        // Another file system (a mounted uploads folder): copied, then deleted.
+        if std::fs::rename(&a, &b).is_err() {
+            std::fs::copy(&a, &b).and_then(|_| std::fs::remove_file(&a)).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
+        }
+    }
+    Ok(files.len())
+}
+
 /// Apply a staged restore (called at start-up, before state is loaded).
 /// Returns whether a graph rebuild should be queued.
+///
+/// The current files are first moved into the staging directory, then the new
+/// ones out of it; renaming the staging directory completes it. Interrupted at
+/// any point, the next start carries on: until the old files have all been
+/// moved, what is in the data directory is old, afterwards it is new. When a
+/// step fails, everything is put back and the server starts with its old data;
+/// the restore is tried again at the next start. Only when that fails too is
+/// it an error, rather than running on a mix.
 pub fn apply_pending(data: &Path) -> anyhow::Result<bool> {
+    let _ = std::fs::remove_dir_all(data.join(DONE));
     let pending = data.join(PENDING);
     if !pending.join("manifest.json").exists() {
         return Ok(false);
     }
-    let walk = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default()
+    // Uploads and TLS files are optional in a backup: without them the current ones stay.
+    let dirs: Vec<&str> = DIRS.iter().copied().filter(|d| !matches!(*d, "uploads" | "tls") || pending.join(d).is_dir()).collect();
+    let has_uploads = dirs.contains(&"uploads");
+    let (old, mark) = (pending.join(OLD), pending.join(MOVED));
+    let apply = || -> anyhow::Result<usize> {
+        if !mark.exists() {
+            move_covered(data, &old, &dirs)?;
+            std::fs::File::create(&mark)?.sync_all()?;
+        }
+        let moved = move_covered(&pending, data, &dirs)?;
+        if has_uploads {
+            std::fs::write(data.join(INGEST_MARKER), b"1")?;
+        }
+        std::fs::rename(&pending, data.join(DONE))?;
+        Ok(moved)
     };
-    let has_uploads = pending.join("uploads").is_dir();
-    if has_uploads {
-        for f in walk(&data.join("uploads")) {
-            let _ = std::fs::remove_file(f);
+    match apply() {
+        Ok(moved) => {
+            let _ = std::fs::remove_dir_all(data.join(DONE));
+            tracing::info!("restored {moved} files from a backup");
+            Ok(has_uploads)
+        }
+        Err(e) => {
+            let undo = || -> anyhow::Result<()> {
+                if mark.exists() {
+                    move_covered(data, &pending, &dirs)?;
+                    std::fs::remove_file(&mark)?;
+                }
+                move_covered(&old, data, &dirs)?;
+                let _ = std::fs::remove_file(data.join(INGEST_MARKER));
+                Ok(())
+            };
+            undo().map_err(|u| anyhow::anyhow!("{e:#}; putting the current files back failed too ({u:#}): they are in {}, and the next start tries again", old.display()))?;
+            tracing::error!("the staged restore was not applied and the current data kept: {e:#}. It is tried again at the next start; delete {} to give it up", pending.display());
+            Ok(false)
         }
     }
-    let mut moved = 0;
-    for sub in ["", "snapshots", "fixlists", "uploads", "tls"] {
-        let from = if sub.is_empty() { pending.clone() } else { pending.join(sub) };
-        let to = if sub.is_empty() { data.to_path_buf() } else { data.join(sub) };
-        let files = walk(&from);
-        if files.is_empty() {
-            continue;
-        }
-        std::fs::create_dir_all(&to)?;
-        for f in files {
-            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if sub.is_empty() && name == "manifest.json" {
-                continue;
-            }
-            let rel = if sub.is_empty() { name.clone() } else { format!("{sub}/{name}") };
-            if !allowed(&rel) {
-                continue;
-            }
-            std::fs::rename(&f, to.join(&name)).or_else(|_| std::fs::copy(&f, to.join(&name)).map(|_| ()))?;
-            moved += 1;
-        }
-    }
-    std::fs::remove_dir_all(&pending)?;
-    tracing::info!("restored {moved} files from a backup");
-    if has_uploads {
-        std::fs::write(data.join(INGEST_MARKER), b"1")?;
-    }
-    Ok(has_uploads)
 }
 
 /// Consume the rebuild marker left by [`apply_pending`].
@@ -319,6 +392,105 @@ mod tests {
         for bad in ["../users.json", "graphs/g/meta.json", "uploads/../x.zip", "snapshots/a/b.json", "admin_password", "uploads/x.exe", "/etc/passwd", "fixlists/../users.json", "fixlists/ZZ.json", "fixlists/.json", "fixlists/61.json.tmp"] {
             assert!(!allowed(bad), "{bad}");
         }
+    }
+
+    fn tree(root: &Path) -> Vec<(String, String)> {
+        covered(root, DIRS).unwrap().into_iter().map(|f| (f.to_string_lossy().replace('\\', "/"), std::fs::read_to_string(root.join(&f)).unwrap())).collect()
+    }
+
+    fn put(root: &Path, files: &[(&str, &str)]) {
+        for (f, text) in files {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), text).unwrap();
+        }
+    }
+
+    const NEW: &[(&str, &str)] = &[("snapshots/g-9.json", "new"), ("sso.json", "new"), ("uploads/new.json", "new"), ("users.json", "new"), ("zones.json", "new")];
+    const OLD_BACKUP: &[(&str, &str)] = &[("snapshots/g-1.json", "old"), ("users.json", "old"), ("zones.json", "old")];
+
+    fn with_staged(name: &str, uploads: bool) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("ch-restore-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (src, data) = (base.join("src"), base.join("data"));
+        put(&src, OLD_BACKUP);
+        put(&src, &[("uploads/old.json", "old")]);
+        put(&data, NEW);
+        put(&data, &[("admin_password", "x"), ("tls/key.pem", "key")]);
+        write_backup(&src, &base.join("b.zip"), uploads, false).unwrap();
+        stage(&base.join("b.zip"), &data.join(PENDING)).unwrap();
+        base
+    }
+
+    fn want(files: &[&[(&str, &str)]]) -> Vec<(String, String)> {
+        let mut v: Vec<_> = files.concat().iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        v.sort();
+        v
+    }
+
+    /// What the backup does not have is removed; uploads and TLS files only
+    /// when it has any.
+    #[test]
+    fn a_restore_replaces() {
+        let base = with_staged("replace", false);
+        let data = base.join("data");
+        assert!(!apply_pending(&data).unwrap());
+        assert_eq!(tree(&data), want(&[OLD_BACKUP, &[("uploads/new.json", "new"), ("tls/key.pem", "key")]]));
+        assert!(data.join("admin_password").exists() && !data.join(PENDING).exists() && !data.join(DONE).exists());
+        let base2 = with_staged("replace-up", true);
+        let data = base2.join("data");
+        std::fs::write(data.join("uploads/put here by hand.json"), "x").unwrap();
+        assert!(apply_pending(&data).unwrap());
+        assert_eq!(tree(&data), want(&[OLD_BACKUP, &[("uploads/old.json", "old"), ("tls/key.pem", "key")]]));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&base2);
+    }
+
+    /// Stopped at any point, the next start completes it.
+    #[test]
+    fn an_interrupted_restore_is_completed() {
+        let done = want(&[OLD_BACKUP, &[("uploads/old.json", "old"), ("tls/key.pem", "key")]]);
+        for (i, moved) in ["users.json", "uploads/new.json", "zones.json"].into_iter().enumerate() {
+            // While the current files were being moved aside.
+            let base = with_staged(&format!("stop-a{i}"), true);
+            let data = base.join("data");
+            let old = data.join(PENDING).join(OLD);
+            std::fs::create_dir_all(old.join("uploads")).unwrap();
+            std::fs::rename(data.join(moved), old.join(moved)).unwrap();
+            assert!(apply_pending(&data).unwrap());
+            assert_eq!(tree(&data), done, "{moved}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        for (i, moved) in ["users.json", "uploads/old.json", "zones.json"].into_iter().enumerate() {
+            // While the new ones were being moved in.
+            let base = with_staged(&format!("stop-b{i}"), true);
+            let data = base.join("data");
+            let pending = data.join(PENDING);
+            move_covered(&data, &pending.join(OLD), &["", "snapshots", "fixlists", "uploads"]).unwrap();
+            std::fs::write(pending.join(MOVED), "").unwrap();
+            std::fs::create_dir_all(data.join("uploads")).unwrap();
+            std::fs::rename(pending.join(moved), data.join(moved)).unwrap();
+            assert!(apply_pending(&data).unwrap());
+            assert_eq!(tree(&data), done, "{moved}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
+    /// A step that fails leaves the current data as it was, and the restore
+    /// for the next start.
+    #[test]
+    fn a_failed_restore_changes_nothing() {
+        let base = with_staged("fail", true);
+        let data = base.join("data");
+        let before = tree(&data);
+        // A folder where a new file has to go.
+        std::fs::create_dir_all(data.join("snapshots/g-1.json/x")).unwrap();
+        assert!(!apply_pending(&data).unwrap());
+        assert_eq!(tree(&data), before);
+        assert!(!take_ingest_marker(&data));
+        std::fs::remove_dir_all(data.join("snapshots/g-1.json")).unwrap();
+        assert!(apply_pending(&data).unwrap());
+        assert_eq!(tree(&data), want(&[OLD_BACKUP, &[("uploads/old.json", "old"), ("tls/key.pem", "key")]]));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

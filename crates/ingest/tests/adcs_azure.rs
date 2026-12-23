@@ -141,6 +141,10 @@ fn azurehound_and_hybrid() {
         {"kind": "AZResourceGroup", "data": {"id": "/subscriptions/s1/resourceGroups/rg1", "name": "rg1", "subscriptionId": "/subscriptions/s1", "tenantId": t}},
         {"kind": "AZVM", "data": {"id": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm1", "name": "vm1",
                                   "resourceGroupId": "/subscriptions/s1/resourceGroups/rg1", "tenantId": t, "identity": {"principalId": "sp-1"}}},
+        {"kind": "AZManagedCluster", "data": {"id": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.ContainerService/managedClusters/aks1", "name": "aks1",
+                                              "resourceGroupId": "/subscriptions/s1/resourceGroups/rg1", "subscriptionId": "s1", "tenantId": t,
+                                              "properties": {"nodeResourceGroup": "rg1-nodes"},
+                                              "identity": {"type": "UserAssigned", "userAssignedIdentities": {"/subscriptions/s1/uai1": {"clientId": "c-1", "principalId": "sp-aks"}}}}},
         {"kind": "AZVMAdminLogin", "data": {"virtualMachineId": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm1",
             "adminLogins": [{"adminLogin": {"properties": {"principalId": "u-2", "scope": "/subscriptions/s1/resourceGroups/rg1"}}}]}},
         {"kind": "AZKeyVault", "data": {"id": "/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.KeyVault/vaults/kv1", "name": "kv1",
@@ -173,6 +177,9 @@ fn azurehound_and_hybrid() {
     assert!(edge_names(g, app, sp).contains(&"AZRunsAs".to_string()));
     assert!(edge_names(g, sp, role).contains(&"AZMGGrantRole".to_string()));
     assert!(edge_names(g, vm, sp).contains(&"AZManagedIdentity".to_string()));
+    let aks = id("/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.ContainerService/managedClusters/aks1");
+    assert_eq!(edge_names(g, aks, id("sp-aks")), ["AZManagedIdentity"], "user-assigned identity of an AKS cluster");
+    assert_eq!(edge_names(g, aks, id("/subscriptions/s1/resourceGroups/rg1-nodes")), ["AZNodeResourceGroup"]);
     assert!(edge_names(g, u2, vm).contains(&"AZVMAdminLogin".to_string()), "RG-scope admin login should reach the VM");
     // Access policies: permission names in any case, and "all".
     let kv = id("/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.KeyVault/vaults/kv1");

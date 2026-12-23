@@ -198,7 +198,7 @@ AzureHound data are loaded.
 
 | Edge | Traversable | Source → target | Semantics |
 |---|---|---|---|
-| `SyncedToEntraUser` | yes | AD User → AZUser | Entra user with `onPremisesSyncEnabled`, matched by `onPremisesSecurityIdentifier` = AD SID, else by `onPremisesImmutableId` (base64 objectGUID, the default source anchor) = AD `objectguid`. Password hash sync / PTA: the on-prem password is the cloud password. |
+| `SyncedToEntraUser` | yes | AD User → AZUser | Entra user with `onPremisesSyncEnabled`, matched by `onPremisesSecurityIdentifier` = AD SID, else by `onPremisesImmutableId` (base64 objectGUID, the default source anchor) = AD `objectguid` (LDIF, AD Explorer and ldapdomaindump data have it too). Password hash sync / PTA: the on-prem password is the cloud password. |
 | `SyncedToADUser` | yes | AZUser → AD User | Reverse direction (password writeback). |
 | `SyncedToEntraGroup` | yes | AD Group → AZGroup | Same matching for groups. Members of the AD group are members of the cloud group, so AddMember on the AD group grants the cloud group's roles. |
 | `SyncedToADGroup` | no | AZGroup → AD Group | Informational. Synced group membership is mastered on-premises. |

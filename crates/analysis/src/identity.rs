@@ -10,6 +10,11 @@
 //!   (as an object, or either end of an edge), once per finding; accepted
 //!   findings add nothing. An identity marked as owned gets the full amount.
 //!
+//! Only identities known to be enabled are scored. Exposure figures also count
+//! accounts of unknown state (such as those of an uncollected trusted domain,
+//! see [`ch_engine::is_entry`]): they can start an attack, but with nothing
+//! collected about them there is no risk to rate or owner to act on it.
+//!
 //! The score is their sum. Identities scoring 0 are left out. The band
 //! follows the score, except that Tier Zero, DCSync rights or any path to
 //! Tier Zero is at least Medium: however long, the path ends in the domain.

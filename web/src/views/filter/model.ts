@@ -72,6 +72,7 @@ export const BUILTIN_KEYS: { key: string; type: ColumnType }[] = [
   { key: "name", type: "str" },
   { key: "objectid", type: "str" },
   { key: "enabled", type: "bool" },
+  { key: "isdisabled", type: "bool" },
   { key: "tier0", type: "bool" },
   { key: "owned", type: "bool" },
   { key: "admincount", type: "bool" },

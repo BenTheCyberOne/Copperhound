@@ -87,7 +87,13 @@ export function ComplianceCard() {
   const state = useAnalysis<ComplianceReport>(api.compliance, `compliance|${generation}`);
   const [open, setOpen] = useState<string>("cis");
   const r = state.data;
-  if (!r) return null;
+  if (!r)
+    return state.error ? (
+      <section className="card">
+        <h2>Hygiene and frameworks</h2>
+        <p className="error">Could not load the scores: {state.error}</p>
+      </section>
+    ) : null;
   const fw = r.frameworks.find((f) => f.id === open) ?? r.frameworks[0];
   return (
     <section className="card">

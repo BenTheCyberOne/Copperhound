@@ -86,6 +86,20 @@ fn built_values_are_budgeted() {
     assert_eq!(r.rows[0], vec![serde_json::json!(1000000), serde_json::json!(1000), serde_json::json!("axxc")]);
 }
 
+/// A list cut at its size limit is reported, not returned as if complete.
+#[test]
+fn cut_lists_are_marked_truncated() {
+    let g = tiny_graph();
+    for (q, truncated) in [
+        ("UNWIND range(1,1000001) AS i RETURN count(i)", true),
+        ("RETURN size(range(1,2000000))", true),
+        ("WITH range(1,1000000) AS l RETURN size(l+l)", true),
+        ("RETURN size(range(1,1000000))", false),
+    ] {
+        assert_eq!(run_with(&g, q, 10, &Cancel::never()).unwrap().truncated, truncated, "{q}");
+    }
+}
+
 /// A parenthesis is tried as a pattern and then as an expression, so
 /// patterns nested in property maps double the parsing work per level.
 /// Each level also adds stack frames. Parsing has no timeout, so the nesting

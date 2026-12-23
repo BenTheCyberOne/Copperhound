@@ -195,6 +195,8 @@ icacls "$dir\upload-{name}.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administra
         "# Run once as root. Replace svc-collect with the account that runs the cron job.\nmkdir -p /opt/copperhound\n(umask 077; printf '%s' '{token}' > /opt/copperhound/upload-{name}.token)\nchown svc-collect /opt/copperhound/upload-{name}.token"
     );
     let script_sh = format!("collect-{name}.sh");
+    // The agent sends its token over plain HTTP only when told to.
+    let http = if crate::sso::plain_http(base) { " --allow-http" } else { "" };
     let cron = format!("# crontab -e (as svc-collect):\n{} /opt/copperhound/{script_sh}", cron_every(interval_hours));
     match kind {
         "agent" => json!({
@@ -207,11 +209,11 @@ $dir = 'C:\CopperHound'
 New-Item -ItemType Directory -Force $dir | Out-Null
 Set-Content -Path "$dir\agent-{name}.token" -Value '{token}' -NoNewline -Encoding ascii
 icacls "$dir\agent-{name}.token" /inheritance:r /grant:r 'SYSTEM:R' 'Administrators:R' 'CORP\svc-agent:R' | Out-Null
-& "$dir\copperhound-agent.exe" run --server {base} --token-file "$dir\agent-{name}.token"
+& "$dir\copperhound-agent.exe" run --server {base}{http} --token-file "$dir\agent-{name}.token"
 "#
             ),
             "schedule": format!(
-                r#"schtasks /Create /TN CopperHound-Agent-{name} {} /RU CORP\svc-agent /RP * /TR "C:\CopperHound\copperhound-agent.exe run --server {base} --token-file C:\CopperHound\agent-{name}.token""#,
+                r#"schtasks /Create /TN CopperHound-Agent-{name} {} /RU CORP\svc-agent /RP * /TR "C:\CopperHound\copperhound-agent.exe run --server {base}{http} --token-file C:\CopperHound\agent-{name}.token""#,
                 schtasks_every(interval_hours)
             ),
         }),
@@ -358,6 +360,26 @@ mod tests {
         assert!(sh["schedule"].as_str().unwrap().contains("/TN CopperHound-Collect-corp-dc01 "));
         // A failed upload stops before the zip is deleted.
         assert!(script.find("if ($LASTEXITCODE)").unwrap() < script.find("Remove-Item").unwrap(), "{script}");
+    }
+
+    /// The agent refuses a plain http:// server unless told otherwise.
+    #[test]
+    fn agent_commands_allow_plain_http_only_where_needed() {
+        for (base, want) in [
+            ("http://ch.corp.example", true),
+            ("http://10.0.0.5:8090", true),
+            ("https://ch.corp.example", false),
+            ("http://localhost:8090", false),
+            ("http://127.0.0.1:8090", false),
+            ("http://[::1]:8090", false),
+        ] {
+            let c = super::commands("agent", base, "cht_a", 6, "corp");
+            for part in ["script", "schedule"] {
+                let t = c[part].as_str().unwrap();
+                assert_eq!(t.contains(&format!("--server {base} --allow-http --token-file")), want, "{t}");
+                assert_eq!(t.contains("--allow-http"), want, "{t}");
+            }
+        }
     }
 
     /// Two collectors on one host: no file is shared (a second setup would

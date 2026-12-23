@@ -158,6 +158,8 @@ export interface FileResponse {
 export interface Backend {
   request(req: ApiRequest): Promise<ApiResponse>;
   upload(files: File[], token: string | null, onProgress: (fraction: number) => void): Promise<ApiResponse>;
+  /** POST /restore with a backup zip. */
+  restore(file: File, token: string | null): Promise<ApiResponse>;
   /** GET returning a file (e.g. /report) rather than JSON. */
   fetchFile(req: ApiRequest): Promise<FileResponse>;
 }
@@ -308,6 +310,13 @@ const httpBackend: Backend = {
     });
   },
 
+  async restore(file, tok) {
+    const form = new FormData();
+    form.append("backup", file, file.name);
+    const res = await fetch(buildUrl("/restore"), { method: "POST", headers: tok ? { Authorization: `Bearer ${tok}` } : {}, body: form });
+    return { status: res.status, body: parseJson(await res.text()) };
+  },
+
   async fetchFile({ path, query, token: tok }) {
     const headers: Record<string, string> = {};
     if (tok) headers.Authorization = `Bearer ${tok}`;
@@ -328,7 +337,8 @@ const backendPromise: Promise<Backend> =
 
 export const isMockMode = import.meta.env.VITE_MOCK === "1";
 
-function unwrap<T>(res: ApiResponse, path: string): T {
+/** `sent` is the session token the request went out with. */
+function unwrap<T>(res: ApiResponse, path: string, sent: string | null): T {
   if (res.status === 202) {
     const b = (res.body ?? {}) as Partial<ComputingBody>;
     if (b.status === "computing") throw new ComputingError(typeof b.progress === "number" ? b.progress : 0);
@@ -336,7 +346,8 @@ function unwrap<T>(res: ApiResponse, path: string): T {
   if (res.status >= 200 && res.status < 300) return res.body as T;
   const err = (res.body ?? {}) as Partial<ErrorBody>;
   // Sign-in endpoints answer 401 for bad credentials / codes, not for an expired session.
-  if (res.status === 401 && path !== "/login" && !path.startsWith("/auth/")) {
+  // Nor does a late answer to an earlier session's request (or one sent after sign-out) end this one.
+  if (res.status === 401 && path !== "/login" && !path.startsWith("/auth/") && sent !== null && sent === token) {
     setSession(null);
     unauthorizedHandler?.();
   }
@@ -353,15 +364,16 @@ function unwrap<T>(res: ApiResponse, path: string): T {
 
 async function call<T>(method: Method, path: string, opts: { query?: QueryParams; body?: unknown; signal?: AbortSignal; keepalive?: boolean } = {}): Promise<T> {
   const backend = await backendPromise;
+  const sent = token;
   let res: ApiResponse;
   try {
-    res = await backend.request({ method, path, query: opts.query, body: opts.body, token, signal: opts.signal, keepalive: opts.keepalive });
+    res = await backend.request({ method, path, query: opts.query, body: opts.body, token: sent, signal: opts.signal, keepalive: opts.keepalive });
   } catch (e) {
     if (e instanceof ApiError) throw e;
     if (opts.signal?.aborted) throw new ApiError(0, "Cancelled", null, "cancelled");
     throw new ApiError(0, "Cannot reach the CopperHound server");
   }
-  return unwrap<T>(res, path);
+  return unwrap<T>(res, path, sent);
 }
 
 // ---------------------------------------------------------------------------
@@ -478,14 +490,15 @@ export const api = {
       download: p.download ? 1 : undefined,
       env: p.env || undefined,
     };
+    const sent = token;
     let res: FileResponse;
     try {
-      res = await backend.fetchFile({ method: "GET", path: "/report", query, token });
+      res = await backend.fetchFile({ method: "GET", path: "/report", query, token: sent });
     } catch {
       throw new ApiError(0, "Cannot reach the CopperHound server");
     }
     if (res.status !== 200 || !res.blob) {
-      unwrap<never>({ status: res.status, body: res.body }, "/report");
+      unwrap<never>({ status: res.status, body: res.body }, "/report", sent);
       throw new ApiError(res.status, `HTTP ${res.status}`);
     }
     return { blob: res.blob, filename: res.filename ?? `copperhound-report.${p.format}` };
@@ -494,14 +507,15 @@ export const api = {
   /** Server backup zip (admin). */
   async backup(uploads: boolean, tls: boolean): Promise<{ blob: Blob; filename: string }> {
     const backend = await backendPromise;
+    const sent = token;
     let res: FileResponse;
     try {
-      res = await backend.fetchFile({ method: "GET", path: "/backup", query: { uploads: uploads ? 1 : undefined, tls: tls ? 1 : undefined }, token });
+      res = await backend.fetchFile({ method: "GET", path: "/backup", query: { uploads: uploads ? 1 : undefined, tls: tls ? 1 : undefined }, token: sent });
     } catch {
       throw new ApiError(0, "Cannot reach the CopperHound server");
     }
     if (res.status !== 200 || !res.blob) {
-      unwrap<never>({ status: res.status, body: res.body }, "/backup");
+      unwrap<never>({ status: res.status, body: res.body }, "/backup", sent);
       throw new ApiError(res.status, `HTTP ${res.status}`);
     }
     return { blob: res.blob, filename: res.filename ?? "copperhound-backup.zip" };
@@ -509,19 +523,15 @@ export const api = {
 
   /** Stage a backup for restore (applied at the next server start). */
   async restoreBackup(file: File): Promise<{ staged_files: number; includes_uploads: boolean; backup_created_at: string | null }> {
-    if (isMockMode) return { staged_files: 12, includes_uploads: false, backup_created_at: new Date().toISOString() };
-    const form = new FormData();
-    form.append("backup", file, file.name);
-    let res: Response;
+    const backend = await backendPromise;
+    const sent = token;
+    let res: ApiResponse;
     try {
-      res = await fetch(buildUrl("/restore"), { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form });
+      res = await backend.restore(file, sent);
     } catch {
       throw new ApiError(0, "Cannot reach the CopperHound server");
     }
-    return unwrap(
-      { status: res.status, body: await res.json().catch(() => null) },
-      "/restore",
-    );
+    return unwrap(res, "/restore", sent);
   },
 
   search: (q: string, limit = 20, kind?: string) =>
@@ -597,7 +607,8 @@ export const api = {
 
   async upload(files: File[], onProgress: (fraction: number) => void): Promise<UploadResponse> {
     const backend = await backendPromise;
-    return unwrap<UploadResponse>(await backend.upload(files, token, onProgress), "/upload");
+    const sent = token;
+    return unwrap<UploadResponse>(await backend.upload(files, sent, onProgress), "/upload", sent);
   },
 
   uploads: () => call<UploadInfo[]>("GET", "/uploads"),
@@ -609,14 +620,14 @@ export const api = {
   ingest: () => call<IngestResponse>("POST", "/ingest"),
   clearDatabase: (r: ClearRequest) => call<ClearResponse>("POST", "/database/clear", { body: r }),
   /** Made-up demo data into an empty server (admin), then an ingest. */
-  loadDemo: () => call<{ job_id: string; file: string }>("POST", "/database/demo"),
+  loadDemo: () => call<{ job_id: string | null; file: string }>("POST", "/database/demo"),
   collectors: () => call<CollectorInfo[]>("GET", "/collectors"),
   quality: () => call<QualityResponse>("GET", "/quality"),
   kindStyles: () => call<Record<string, KindStyle>>("GET", "/kind-styles"),
   network: () => call<NetworkStatus>("GET", "/network"),
   saveNetwork: (c: NetworkConfig) => call<NetworkStatus>("PUT", "/network", { body: c }),
   deleteNetwork: () => call<NetworkStatus>("DELETE", "/network"),
-  networkExposure: (zone?: string) => call<NetworkExposure>("GET", `/network/exposure${zone ? `?zone=${encodeURIComponent(zone)}` : ""}`),
+  networkExposure: (zone?: string) => call<NetworkExposure>("GET", "/network/exposure", { query: { zone } }),
   saveKindStyles: (m: Record<string, KindStyle>) => call<Record<string, KindStyle>>("PUT", "/kind-styles", { body: m }),
   extensions: () => call<{ extensions: ExtensionSummary[] }>("GET", "/extensions"),
   installExtension: (schema: unknown) => call<{ extension: ExtensionSummary; reanalysing: boolean }>("PUT", "/extensions", { body: schema }),
@@ -695,14 +706,15 @@ export const api = {
   /** Purple-team test plan (CSV / JSON) or ATT&CK Navigator layer as a file. */
   async detectionExport(format: DetectionExportFormat): Promise<{ blob: Blob; filename: string }> {
     const backend = await backendPromise;
+    const sent = token;
     let res: FileResponse;
     try {
-      res = await backend.fetchFile({ method: "GET", path: "/detection/export", query: { format }, token });
+      res = await backend.fetchFile({ method: "GET", path: "/detection/export", query: { format }, token: sent });
     } catch {
       throw new ApiError(0, "Cannot reach the CopperHound server");
     }
     if (res.status !== 200 || !res.blob) {
-      unwrap<never>({ status: res.status, body: res.body }, "/detection/export");
+      unwrap<never>({ status: res.status, body: res.body }, "/detection/export", sent);
       throw new ApiError(res.status, `HTTP ${res.status}`);
     }
     return { blob: res.blob, filename: res.filename ?? `copperhound-detection.${format === "csv" ? "csv" : "json"}` };

@@ -29,6 +29,8 @@ spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
+      # The server never talks to the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -39,7 +41,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: copperhound
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{ with .Values.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["serve"]
           ports:
@@ -61,6 +63,16 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
+            {{- with include "copperhound.publicUrl" . }}
+            - name: COPPERHOUND_PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom: {{- toYaml . | nindent 12 }}
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -68,17 +80,17 @@ spec:
               drop: [ALL]
           # Alive while serving or waiting as standby.
           livenessProbe:
-            httpGet: { path: /api/v1/health, port: http }
+            httpGet: { path: /api/v1/health, port: http, scheme: {{ .Values.probeScheme | default "HTTP" }} }
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 4
           # Only the active instance receives traffic.
           readinessProbe:
-            httpGet: { path: /api/v1/ready, port: http }
+            httpGet: { path: /api/v1/ready, port: http, scheme: {{ .Values.probeScheme | default "HTTP" }} }
             periodSeconds: 5
             timeoutSeconds: 3
           startupProbe:
-            httpGet: { path: /api/v1/health, port: http }
+            httpGet: { path: /api/v1/health, port: http, scheme: {{ .Values.probeScheme | default "HTTP" }} }
             periodSeconds: 5
             failureThreshold: 60
           resources: {{- toYaml .Values.resources | nindent 12 }}

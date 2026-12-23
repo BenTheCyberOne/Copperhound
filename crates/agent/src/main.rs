@@ -1,9 +1,10 @@
 //! `copperhound-agent`: session and local-group collection for CopperHound.
 
 use anyhow::{bail, Context, Result};
-use ch_agent::{client::Server, collect, now_rfc3339, parse_target_file, Options, Target};
+use ch_agent::client::{Server, UploadResp};
+use ch_agent::{collect, now_rfc3339, outbox, parse_target_file, Options, Target};
 use clap::{Args, Parser, Subcommand};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
@@ -32,7 +33,8 @@ struct ServerArgs {
     /// CopperHound URL, e.g. https://copperhound.corp.local:8090
     #[arg(long, env = "COPPERHOUND_URL")]
     server: Option<String>,
-    /// File holding the collector token (cht_…).
+    /// File holding the collector token (cht_…). Without it, the token is
+    /// read from the COPPERHOUND_TOKEN environment variable.
     #[arg(long, env = "COPPERHOUND_TOKEN_FILE")]
     token_file: Option<PathBuf>,
     /// Extra trusted CA certificate (PEM), for a self-signed server.
@@ -41,6 +43,10 @@ struct ServerArgs {
     /// Skip TLS certificate checks (testing only).
     #[arg(long)]
     insecure: bool,
+    /// Accept an http:// server on another computer. Anyone on the way can
+    /// then read the token and the results.
+    #[arg(long, env = "COPPERHOUND_ALLOW_HTTP", value_parser = clap::builder::FalseyValueParser::new())]
+    allow_http: bool,
 }
 
 #[derive(Args)]
@@ -54,7 +60,8 @@ struct RunArgs {
     /// Parallel connections.
     #[arg(long, default_value_t = 32)]
     threads: usize,
-    /// Keep a copy of each result here (the last 24 are kept).
+    /// Keep a copy of each result here (the last 24 are kept). Results that
+    /// could not be uploaded are sent by a later run.
     #[arg(long)]
     out: Option<PathBuf>,
     /// Do not upload (with --out: collect to disk only).
@@ -77,30 +84,22 @@ struct RunArgs {
     name: Option<String>,
 }
 
+/// Waits before trying a failed request of a run again.
+const RETRY: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(20), Duration::from_secs(60)];
+
 fn server(a: &ServerArgs) -> Result<Server> {
     let Some(url) = a.server.as_deref() else { bail!("--server (or COPPERHOUND_URL) is required") };
-    let Some(tf) = a.token_file.as_deref() else { bail!("--token-file (or COPPERHOUND_TOKEN_FILE) is required") };
-    let token = std::fs::read_to_string(tf).with_context(|| format!("reading {}", tf.display()))?;
+    let token = match (a.token_file.as_deref(), std::env::var("COPPERHOUND_TOKEN")) {
+        (Some(tf), _) => std::fs::read_to_string(tf).with_context(|| format!("reading {}", tf.display()))?,
+        (None, Ok(t)) => t,
+        (None, Err(_)) => bail!("--token-file (or COPPERHOUND_TOKEN_FILE, or the token itself in COPPERHOUND_TOKEN) is required"),
+    };
     let ca = a.ca_cert.as_deref().map(std::fs::read).transpose().context("reading --ca-cert")?;
-    Server::new(url, &token, ca.as_deref(), a.insecure)
+    Server::new(url, &token, ca.as_deref(), a.insecure, a.allow_http)
 }
 
 fn own_account() -> Option<String> {
     std::env::var("USERNAME").ok()
-}
-
-fn keep_last(dir: &Path, n: usize) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut files: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|f| f.to_str()).is_some_and(|f| f.starts_with("agent-") && f.ends_with(".json")))
-        .collect();
-    files.sort();
-    let drop = files.len().saturating_sub(n);
-    for p in &files[..drop] {
-        let _ = std::fs::remove_file(p);
-    }
 }
 
 #[cfg(windows)]
@@ -165,15 +164,15 @@ fn run_once(a: &RunArgs, srv: Option<&Server>) -> Result<()> {
         st.failed_calls,
         t.elapsed().as_secs_f64()
     );
+    let srv = srv.filter(|_| !a.no_upload);
+    let uploaded = |r: &UploadResp| eprintln!("uploaded as {}{}", r.saved, r.note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default());
     if let Some(dir) = &a.out {
-        std::fs::create_dir_all(dir)?;
-        let name = format!("agent-{}.json", now.replace([':', '-'], ""));
-        std::fs::write(dir.join(&name), serde_json::to_vec(&file)?)?;
-        keep_last(dir, 24);
+        outbox::save(dir, &file, &now, srv.is_some())?;
     }
-    if let Some(s) = srv.filter(|_| !a.no_upload) {
-        let r = s.upload(&file)?;
-        eprintln!("uploaded as {}{}", r.saved, r.note.map(|n| format!(" ({n})")).unwrap_or_default());
+    match (srv, &a.out) {
+        (Some(s), Some(dir)) => outbox::send_pending(s, dir, uploaded)?,
+        (Some(s), None) => uploaded(&s.upload(&file)?),
+        (None, _) => {}
     }
     Ok(())
 }
@@ -181,7 +180,7 @@ fn run_once(a: &RunArgs, srv: Option<&Server>) -> Result<()> {
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Run(a) => {
-            let srv = if a.no_upload && a.targets.is_some() { None } else { Some(server(&a.server)?) };
+            let srv = if a.no_upload && a.targets.is_some() { None } else { Some(server(&a.server)?.with_retry(&RETRY)) };
             if a.no_upload && a.out.is_none() {
                 bail!("--no-upload needs --out, or the results go nowhere");
             }

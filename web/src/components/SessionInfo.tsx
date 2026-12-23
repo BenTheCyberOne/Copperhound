@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { EdgeSession, NodeId } from "../api/types";
+import { day } from "../util/format";
 
 const LOGON_TYPES: Record<number, string> = {
   2: "interactive",
@@ -34,6 +35,11 @@ function age(iso: string): string {
   return `${days} days ago`;
 }
 
+/** Midnight UTC is a date without a time (from a file name): shown as that date. */
+function seenDay(iso: string): string {
+  return /T00:00:00(\.0+)?Z$/.test(iso) ? new Date(iso).toLocaleDateString(undefined, { timeZone: "UTC" }) : day(iso);
+}
+
 export function SessionInfo({ src, dst }: { src: NodeId; dst: NodeId }) {
   const [s, setS] = useState<EdgeSession | null>(null);
   useEffect(() => {
@@ -51,11 +57,11 @@ export function SessionInfo({ src, dst }: { src: NodeId; dst: NodeId }) {
   return (
     <dl className="session-info small-text">
       <dt>Last seen</dt>
-      <dd>{s.last_seen ? `${s.last_seen.slice(0, 10)} (${age(s.last_seen)})` : "unknown (collection time not recorded)"}</dd>
+      <dd>{s.last_seen ? `${seenDay(s.last_seen)} (${age(s.last_seen)})` : "unknown (collection time not recorded)"}</dd>
       {s.first_seen && s.first_seen !== s.last_seen && (
         <>
           <dt>First seen</dt>
-          <dd>{s.first_seen.slice(0, 10)}</dd>
+          <dd>{seenDay(s.first_seen)}</dd>
         </>
       )}
       <dt>Seen by</dt>

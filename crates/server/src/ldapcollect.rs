@@ -37,6 +37,25 @@ const SD_FLAGS_OID: &str = "1.2.840.113556.1.4.801";
 const SD_FLAGS_VALUE: &[u8] = &[0x30, 0x03, 0x02, 0x01, 0x07];
 const ATTRS: &[&str] = &["*", "nTSecurityDescriptor", "msDS-GroupMSAMembership", "msDS-AllowedToActOnBehalfOfOtherIdentity"];
 const PAGE: i32 = 1000;
+/// Longest wait for the directory server's next answer.
+const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 120 });
+
+/// `f`, unless the server goes quiet.
+async fn answered<T, E: Into<anyhow::Error>>(f: impl std::future::Future<Output = Result<T, E>>) -> anyhow::Result<T> {
+    match tokio::time::timeout(ANSWER, f).await {
+        Ok(r) => r.map_err(Into::into),
+        Err(_) => anyhow::bail!("the directory server did not answer for {} s", ANSWER.as_secs()),
+    }
+}
+
+/// Takes a target off the list of running ones when dropped, however its run ends.
+pub(crate) struct RunGuard(pub &'static Mutex<Vec<String>>, pub String);
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        self.0.lock().retain(|x| x != &self.1);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
@@ -190,7 +209,7 @@ async fn connect(t: &Target) -> anyhow::Result<ldap3::Ldap> {
         settings = settings.set_no_tls_verify(true);
     }
     crate::tls::install_provider();
-    let (conn, mut ldap) = LdapConnAsync::with_settings(settings, url).await?;
+    let (conn, mut ldap) = answered(LdapConnAsync::with_settings(settings, url)).await?;
     ldap3::drive!(conn);
     ldap.with_timeout(Duration::from_secs(60)).simple_bind(t.bind_dn.trim(), &t.password).await?.success().map_err(|e| anyhow::anyhow!("bind failed: {e}"))?;
     Ok(ldap)
@@ -204,8 +223,7 @@ struct RootDse {
 }
 
 async fn root_dse(ldap: &mut ldap3::Ldap) -> anyhow::Result<RootDse> {
-    let (rs, _) = ldap
-        .search("", Scope::Base, "(objectClass=*)", vec!["defaultNamingContext", "configurationNamingContext", "schemaNamingContext", "dnsHostName"])
+    let (rs, _) = answered(ldap.search("", Scope::Base, "(objectClass=*)", vec!["defaultNamingContext", "configurationNamingContext", "schemaNamingContext", "dnsHostName"]))
         .await?
         .success()?;
     let e = SearchEntry::construct(rs.into_iter().next().ok_or_else(|| anyhow::anyhow!("empty RootDSE"))?);
@@ -218,7 +236,7 @@ async fn rest_of_range(ldap: &mut ldap3::Ldap, dn: &str, attr: &str, mut from: u
     let mut out = Vec::new();
     loop {
         let want = format!("{attr};range={from}-*");
-        let (rs, _) = ldap.search(dn, Scope::Base, "(objectClass=*)", vec![want.as_str()]).await?.success()?;
+        let (rs, _) = answered(ldap.search(dn, Scope::Base, "(objectClass=*)", vec![want.as_str()])).await?.success()?;
         let Some(re) = rs.into_iter().next() else { break };
         let e = SearchEntry::construct(re);
         let mut next = None;
@@ -241,19 +259,17 @@ async fn rest_of_range(ldap: &mut ldap3::Ldap, dn: &str, attr: &str, mut from: u
 /// Extra attributes per entry (lowercase DN), appended to the LDIF record.
 type Extras = std::collections::HashMap<String, Vec<(String, Vec<Vec<u8>>)>>;
 
-/// Page through `base` (subtree) into `out`; returns the entry count.
-async fn dump_nc(ldap: &mut ldap3::Ldap, base: &str, filter: &str, attrs: &[&str], out: &mut Vec<u8>, extras: &Extras) -> anyhow::Result<u64> {
+/// Page through `base` (subtree) into `out`, entry by entry; returns the entry
+/// count.
+async fn dump_nc(ldap: &mut ldap3::Ldap, base: &str, filter: &str, attrs: &[&str], out: &mut (impl Write + Send), extras: &Extras) -> anyhow::Result<u64> {
     let adapters: Vec<Box<dyn Adapter<_, _>>> = vec![Box::new(EntriesOnly::new()), Box::new(PagedResults::new(PAGE))];
     // Not critical: servers without the control (non-AD) just ignore it.
     let sd = RawControl { ctype: SD_FLAGS_OID.to_string(), crit: false, val: Some(SD_FLAGS_VALUE.to_vec()) };
-    let mut search = ldap.with_controls(vec![sd]).streaming_search_with(adapters, base, Scope::Subtree, filter, attrs.to_vec()).await?;
-    let mut entries = Vec::new();
-    while let Some(re) = search.next().await? {
-        entries.push(SearchEntry::construct(re));
-    }
-    search.finish().await.success().map_err(|e| anyhow::anyhow!("search {base}: {e}"))?;
+    let mut search = answered(ldap.with_controls(vec![sd]).streaming_search_with(adapters, base, Scope::Subtree, filter, attrs.to_vec())).await?;
     let mut n = 0;
-    for e in &entries {
+    let mut text = Vec::new();
+    while let Some(re) = answered(search.next()).await? {
+        let e = &SearchEntry::construct(re);
         let mut ranged = Vec::new();
         for k in e.attrs.keys() {
             if let Some((attr, next)) = range_next(k) {
@@ -267,9 +283,12 @@ async fn dump_nc(ldap: &mut ldap3::Ldap, base: &str, filter: &str, attrs: &[&str
         if let Some(x) = extras.get(&e.dn.to_ascii_lowercase()) {
             ranged.extend(x.iter().cloned());
         }
-        ldif_entry(out, e, &ranged);
+        text.clear();
+        ldif_entry(&mut text, e, &ranged);
+        out.write_all(&text)?;
         n += 1;
     }
+    search.finish().await.success().map_err(|e| anyhow::anyhow!("search {base}: {e}"))?;
     Ok(n)
 }
 
@@ -279,9 +298,9 @@ const PROBE_CONCURRENCY: usize = 32;
 /// Plain search of `base` returning `(dn, attrs)`.
 async fn find(ldap: &mut ldap3::Ldap, base: &str, filter: &str, attrs: &[&str]) -> anyhow::Result<Vec<SearchEntry>> {
     let adapters: Vec<Box<dyn Adapter<_, _>>> = vec![Box::new(EntriesOnly::new()), Box::new(PagedResults::new(PAGE))];
-    let mut search = ldap.streaming_search_with(adapters, base, Scope::Subtree, filter, attrs.to_vec()).await?;
+    let mut search = answered(ldap.streaming_search_with(adapters, base, Scope::Subtree, filter, attrs.to_vec())).await?;
     let mut out = Vec::new();
-    while let Some(re) = search.next().await? {
+    while let Some(re) = answered(search.next()).await? {
         out.push(SearchEntry::construct(re));
     }
     search.finish().await.success().map_err(|e| anyhow::anyhow!("search {base}: {e}"))?;
@@ -359,9 +378,12 @@ pub async fn collect(st: &AppState, t: &Target) -> anyhow::Result<(u64, String)>
     if base.is_empty() {
         anyhow::bail!("no base DN (RootDSE has no defaultNamingContext)");
     }
-    let mut out: Vec<u8> = Vec::new();
-    let _ = writeln!(out, "# CopperHound LDAP collector · {} · {} · {}", t.name, dse.dns_host, now_rfc3339());
-    out.push(b'\n');
+    let dir = st.uploads_dir();
+    std::fs::create_dir_all(&dir)?;
+    let part = crate::state::Part::new(&dir);
+    let mut out = flate2::write::GzEncoder::new(std::io::BufWriter::new(std::fs::File::create(&part.0)?), flate2::Compression::default());
+    writeln!(out, "# CopperHound LDAP collector · {} · {} · {}", t.name, dse.dns_host, now_rfc3339())?;
+    out.write_all(b"\n")?;
     let extras = if t.probe { probe_extras(&mut ldap, &base, &dse.config_nc, t.assume_ntlm_allowed).await? } else { Extras::new() };
     let mut n = dump_nc(&mut ldap, &base, "(objectClass=*)", ATTRS, &mut out, &extras).await?;
     if t.include_configuration && !dse.config_nc.is_empty() {
@@ -371,21 +393,15 @@ pub async fn collect(st: &AppState, t: &Target) -> anyhow::Result<(u64, String)>
         let f = "(|(lDAPDisplayName=ms-Mcs-AdmPwd)(lDAPDisplayName=msLAPS-Password)(lDAPDisplayName=msLAPS-EncryptedPassword))";
         n += dump_nc(&mut ldap, &dse.schema_nc, f, &["lDAPDisplayName", "schemaIDGUID", "objectClass"], &mut out, &Extras::new()).await.unwrap_or(0);
     }
-    let _ = ldap.unbind().await;
+    let _ = answered(ldap.unbind()).await;
     let name = file_name(t);
-    let dir = st.uploads_dir();
-    let tmp = dir.join(format!(".{name}.part"));
-    {
-        let f = std::fs::File::create(&tmp)?;
-        let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
-        gz.write_all(&out)?;
-        gz.finish()?;
-    }
+    // Closed before the rename.
+    out.finish()?.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     // Under the name the target has now: it may have been renamed meanwhile.
     let name = {
         let _g = LOCK.lock();
         let name = load(st).targets.iter().find(|x| x.id == t.id).map_or(name, file_name);
-        std::fs::rename(&tmp, dir.join(&name))?;
+        std::fs::rename(&part.0, dir.join(&name))?;
         name
     };
     Ok((n, name))
@@ -403,6 +419,7 @@ pub fn start_run(st: &Arc<AppState>, id: &str) -> Result<(), ApiError> {
     }
     let st = st.clone();
     tokio::spawn(async move {
+        let _running = RunGuard(&RUNNING, t.id.clone());
         let started = std::time::Instant::now();
         update_status(&st, &t.id, |x| x.last_run = Some(now_rfc3339()));
         let res = collect(&st, &t).await;
@@ -417,20 +434,13 @@ pub fn start_run(st: &Arc<AppState>, id: &str) -> Result<(), ApiError> {
                     x.last_seconds = (secs * 10.0).round() / 10.0;
                 });
                 crate::collectors::record_upload(&st, &format!("ldap:{}", t.id), std::slice::from_ref(&file));
-                // Retry for a while if another ingest is running.
-                for _ in 0..60 {
-                    if crate::api::queue_ingest(&st, "ldap-collector").is_ok() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                }
+                crate::api::queue_ingest_or_later(&st, "ldap-collector");
             }
             Err(e) => {
                 tracing::warn!("LDAP collection {} failed: {e:#}", t.name);
                 update_status(&st, &t.id, |x| x.last_error = Some(format!("{e:#}")));
             }
         }
-        RUNNING.lock().retain(|x| x != &t.id);
     });
     Ok(())
 }
@@ -669,5 +679,94 @@ mod live {
         let n = dump_nc(&mut l, "dc=example,dc=com", "(objectClass=*)", ATTRS, &mut out, &Extras::new()).await.expect("search");
         eprintln!("{n} entries, {} bytes LDIF\n{}", out.len(), String::from_utf8_lossy(&out[..out.len().min(400)]));
         assert!(n > 5);
+    }
+}
+
+#[cfg(test)]
+mod server_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn ber(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut v = vec![tag, 0x82, (body.len() >> 8) as u8, body.len() as u8];
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn answer(id: u8, op: Vec<u8>) -> Vec<u8> {
+        ber(0x30, &[vec![2, 1, id], op].concat())
+    }
+
+    fn entry(id: u8, dn: &str, attrs: &[(&str, &str)]) -> Vec<u8> {
+        let list: Vec<u8> = attrs.iter().flat_map(|(k, v)| ber(0x30, &[ber(4, k.as_bytes()), ber(0x31, &ber(4, v.as_bytes()))].concat())).collect();
+        answer(id, ber(0x64, &[ber(4, dn.as_bytes()), ber(0x30, &list)].concat()))
+    }
+
+    /// A directory with two objects; `stall`: it goes quiet after the first.
+    async fn directory(stall: bool) -> String {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ldap://{}", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let done = [10, 1, 0, 4, 0, 4, 0];
+            let mut buf = vec![0u8; 65536];
+            let mut searches = 0;
+            while let Ok(n) = s.read(&mut buf).await {
+                if n == 0 {
+                    return;
+                }
+                // SEQUENCE (length in 1 to 5 bytes), INTEGER id, operation.
+                let at = 2 + if buf[1] & 0x80 != 0 { (buf[1] & 0x7f) as usize } else { 0 };
+                let (id, op) = (buf[at + 2], buf[at + 3]);
+                let out = match op {
+                    0x60 => answer(id, ber(0x61, &done)),
+                    0x63 if searches == 0 => [entry(id, "", &[("defaultNamingContext", "DC=t")]), answer(id, ber(0x65, &done))].concat(),
+                    0x63 if stall => entry(id, "CN=a,DC=t", &[("cn", "a")]),
+                    0x63 => [entry(id, "CN=a,DC=t", &[("cn", "a")]), entry(id, "CN=b,DC=t", &[("cn", "b")]), answer(id, ber(0x65, &done))].concat(),
+                    _ => return,
+                };
+                searches += usize::from(op == 0x63);
+                s.write_all(&out).await.unwrap();
+            }
+        });
+        url
+    }
+
+    async fn run(name: &str, stall: bool) -> (Arc<AppState>, std::path::PathBuf, Target) {
+        let data = std::env::temp_dir().join(format!("ch-ldap-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (st, _) = AppState::new(data.clone(), None).unwrap();
+        let t = Target { id: format!("t-{name}"), name: name.into(), url: directory(stall).await, allow_plain: true, bind_dn: "CN=r".into(), password: "p".into(), ..Default::default() };
+        save(&st, &Store { targets: vec![t.clone()] }).unwrap();
+        start_run(&st, &t.id).map_err(|_| "start").unwrap();
+        assert!(start_run(&st, &t.id).is_err(), "already running");
+        let started = std::time::Instant::now();
+        while RUNNING.lock().contains(&t.id) {
+            assert!(started.elapsed().as_secs() < 20, "still running");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let t = load(&st).targets.remove(0);
+        (st, data, t)
+    }
+
+    #[tokio::test]
+    async fn entries_are_written_as_they_arrive() {
+        let (st, data, t) = run("ok", false).await;
+        assert_eq!((t.last_error.as_deref(), t.last_objects), (None, 2));
+        let mut text = String::new();
+        let f = std::fs::File::open(st.uploads_dir().join(file_name(&t))).unwrap();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(f), &mut text).unwrap();
+        assert!(text.contains("dn: CN=a,DC=t\ncn: a\n\ndn: CN=b,DC=t\ncn: b\n\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A server that stops answering fails the run; the target can be
+    /// collected again and nothing half-written is left.
+    #[tokio::test]
+    async fn a_silent_server_does_not_hold_the_target() {
+        let (st, data, t) = run("silent", true).await;
+        assert!(t.last_error.as_deref().is_some_and(|e| e.contains("did not answer")), "{:?}", t.last_error);
+        assert_eq!(std::fs::read_dir(st.uploads_dir()).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

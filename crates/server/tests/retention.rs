@@ -75,7 +75,7 @@ async fn retention_preview_and_run() {
         std::fs::create_dir_all(data.join("archive").join(d)).unwrap();
         std::fs::write(data.join("archive").join(d).join("x.json"), "{}").unwrap();
     }
-    // Uploads: one stale, one fresh, one in progress (dot file, stale).
+    // Uploads: one stale, one fresh.
     let synth = data.join("synth");
     ch_synth::generate(&ch_synth::SynthConfig { users: 50, computers: 10, groups: 5, seed: 1 }, &synth).unwrap();
     let mut synth_files: Vec<_> = std::fs::read_dir(&synth).unwrap().flatten().map(|e| e.path()).collect();
@@ -84,10 +84,8 @@ async fn retention_preview_and_run() {
         std::fs::copy(f, data.join("uploads").join(f.file_name().unwrap())).unwrap();
     }
     std::fs::write(data.join("uploads").join("stale.json"), r#"{"data":[],"meta":{"type":"users","count":0,"version":6}}"#).unwrap();
-    std::fs::write(data.join("uploads").join(".spool.part"), "x").unwrap();
-    for f in ["stale.json", ".spool.part"] {
-        std::fs::File::options().write(true).open(data.join("uploads").join(f)).unwrap().set_modified(ago(90)).unwrap();
-    }
+    let aged = |f: &str| std::fs::File::options().write(true).open(data.join("uploads").join(f)).unwrap().set_modified(ago(90)).unwrap();
+    aged("stale.json");
     // Audit and alert history: old and recent lines.
     let line = |t: String| json!({"ts": t, "user": "x", "action": "a", "method": "GET", "path": "/", "status": 200}).to_string();
     std::fs::write(data.join("audit.1.jsonl"), format!("{}\n{}\n", line(ts(800)), line(ts(500)))).unwrap();
@@ -100,6 +98,9 @@ async fn retention_preview_and_run() {
 
     std::env::set_var("COPPERHOUND_ADMIN_PASSWORD", "test-password");
     let (st, _) = AppState::new(data.clone(), None).unwrap();
+    // One in progress (after the start, which removes those of an earlier run).
+    std::fs::write(data.join("uploads").join(".spool.part"), "x").unwrap();
+    aged(".spool.part");
     let app = ch_server::router(st.clone());
     let (_, v) = call(&app, "POST", "/api/v1/login", "", json!({"username": "admin", "password": "test-password"})).await;
     let a = v["token"].as_str().unwrap().to_string();

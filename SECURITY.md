@@ -52,7 +52,7 @@ signed with a long-lived key: signatures are tied to the release workflow.
 Binaries and SBOMs, with the [GitHub CLI](https://cli.github.com/):
 
 ```sh
-VERSION=1.0.2   # the release you downloaded
+VERSION=1.0.3   # the release you downloaded
 gh attestation verify copperhound-v$VERSION-x86_64-unknown-linux-gnu --repo BenTheCyberOne/Copperhound
 ```
 

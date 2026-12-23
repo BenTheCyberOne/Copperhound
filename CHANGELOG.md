@@ -6,6 +6,8 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-23
+
 ### Security
 
 - CHQL: a query with thousands of relationships, patterns or clauses is refused (256 of each). It could

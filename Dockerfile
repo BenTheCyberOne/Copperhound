@@ -2,7 +2,7 @@
 
 # ---- web UI ---------------------------------------------------------------
 # Node 24 / npm 11: the lockfile is npm-11 generated; npm 10.9 hangs on it.
-FROM node:24.15.0-bookworm-slim@sha256:4e6b70dd6cbfc88c8157ba19aa3d9f9cce6ba4703576d55459e45efcbc9c5f5d AS web
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -12,7 +12,7 @@ COPY docs/ /src/docs/
 RUN npm run build
 
 # ---- server binary --------------------------------------------------------
-FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 WORKDIR /src
 # cargo-auditable embeds the dependency list in the binary, so image scanners
 # (syft, grype, trivy) see the Rust crates.
@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release/copperhound /copperhound
 
 # ---- runtime --------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="CopperHound" \

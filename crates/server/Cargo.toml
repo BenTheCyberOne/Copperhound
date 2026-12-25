@@ -65,7 +65,7 @@ rustls-native-certs = "0.8"
 hostname = "0.4"
 # Two-factor sign-in (TOTP): HMAC-SHA1 per RFC 6238, QR code as SVG.
 sha1 = "0.10"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 # MCP tool calls run through the router in-process.
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

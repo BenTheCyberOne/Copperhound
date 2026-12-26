@@ -79,7 +79,7 @@ attack paths.
 ## Building from source
 
 - Rust 1.89 or newer
-- Node.js 24 (for the web UI)
+- Node.js 24 or later (for the web UI)
 - A C compiler for the TLS library: Visual Studio Build Tools on Windows
   (already needed for Rust), `gcc` or `clang` on Linux. No CMake or NASM
   needed.

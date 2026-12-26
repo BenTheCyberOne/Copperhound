@@ -12,7 +12,7 @@ Thanks for helping. Bug reports, finding ideas, docs fixes and code are all welc
 
 ## Building
 
-You need Rust (stable) and Node.js 24.
+You need Rust (stable) and Node.js 24 or later.
 
 ```sh
 (cd web && npm ci && npm run build)  # web UI: web/dist, built into the server

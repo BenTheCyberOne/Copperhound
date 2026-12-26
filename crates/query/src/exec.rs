@@ -1994,10 +1994,7 @@ impl MatchStage<'_> {
             go || !w.halted()
         };
         let (_, more) = self.fan_out(cx, &block, 8, &Vec::new(), &work)?;
-        if self.capped(cx, more) {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(!self.capped(cx, more))
     }
 }
 

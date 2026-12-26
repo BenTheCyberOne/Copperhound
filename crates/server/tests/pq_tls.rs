@@ -93,6 +93,7 @@ async fn classical_clients_still_connect() {
 /// aws-lc-rs provider. Both put the hybrid group first.
 #[test]
 fn every_provider_prefers_ml_kem() {
+    #[allow(deprecated)] // the default provider is what this test is about
     let default = rustls::ClientConfig::builder().crypto_provider().clone();
     assert_eq!(default.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
     assert_eq!(rustls::crypto::aws_lc_rs::default_provider().kx_groups[0].name(), NamedGroup::X25519MLKEM768);
@@ -146,8 +147,8 @@ async fn falls_back_for_servers_without_ml_kem() {
         p
     };
     for (what, provider, versions, want) in [
-        ("TLS 1.3 without ML-KEM", classical(), &[&rustls::version::TLS13][..], NamedGroup::X25519),
-        ("TLS 1.2 only", classical(), &[&rustls::version::TLS12][..], NamedGroup::X25519),
+        ("TLS 1.3 without ML-KEM", classical(), &[&rustls::version::TLS13][..], NamedGroup::secp384r1),
+        ("TLS 1.2 only", classical(), &[&rustls::version::TLS12][..], NamedGroup::secp384r1),
         ("TLS 1.3, P-256 only", only_p256(), &[&rustls::version::TLS13][..], NamedGroup::secp256r1),
     ] {
         let (port, pem, groups) = plain_server(provider, versions).await;

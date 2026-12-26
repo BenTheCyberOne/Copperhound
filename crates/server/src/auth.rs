@@ -263,7 +263,7 @@ pub struct Auth {
 
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    getrandom::getrandom(&mut buf).expect("OS random source");
+    getrandom::fill(&mut buf).expect("OS random source");
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -271,7 +271,7 @@ fn random_password() -> String {
     // 24 chars from an unambiguous alphabet.
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     let mut buf = [0u8; 24];
-    getrandom::getrandom(&mut buf).expect("OS random source");
+    getrandom::fill(&mut buf).expect("OS random source");
     buf.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
 }
 
@@ -290,7 +290,7 @@ fn now_rfc3339() -> String {
 
 pub fn hash_password(password: &str) -> Result<String> {
     let mut salt = [0u8; 16];
-    getrandom::getrandom(&mut salt).map_err(|e| anyhow!("random: {e}"))?;
+    getrandom::fill(&mut salt).map_err(|e| anyhow!("random: {e}"))?;
     let salt = SaltString::encode_b64(&salt).map_err(|e| anyhow!("salt: {e}"))?;
     Ok(Argon2::default()
         .hash_password(password.as_bytes(), &salt)

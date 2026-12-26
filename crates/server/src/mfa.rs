@@ -63,7 +63,7 @@ pub fn base32_decode(s: &str) -> Option<Vec<u8>> {
 /// New 160-bit secret, base32.
 pub fn new_secret() -> String {
     let mut b = [0u8; 20];
-    getrandom::getrandom(&mut b).expect("system RNG");
+    getrandom::fill(&mut b).expect("system RNG");
     base32_encode(&b)
 }
 
@@ -112,7 +112,7 @@ pub fn recovery_codes(n: usize) -> (Vec<String>, Vec<String>) {
     let mut plain = Vec::with_capacity(n);
     for _ in 0..n {
         let mut b = [0u8; 8];
-        getrandom::getrandom(&mut b).expect("system RNG");
+        getrandom::fill(&mut b).expect("system RNG");
         let s = base32_encode(&b).to_ascii_lowercase();
         plain.push(format!("{}-{}-{}", &s[0..4], &s[4..8], &s[8..12]));
     }

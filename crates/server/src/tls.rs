@@ -180,7 +180,7 @@ mod tests {
         }
         assert!(has(&provider_with(true)));
         let off = provider_with(false);
-        assert!(!has(&off) && off.kx_groups[0].name() == rustls::NamedGroup::X25519, "classical groups stay, X25519 first");
+        assert!(!has(&off) && off.kx_groups[0].name() == rustls::NamedGroup::secp384r1, "classical groups stay, P-384 first");
     }
 
     #[test]

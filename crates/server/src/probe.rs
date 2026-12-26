@@ -135,7 +135,7 @@ pub async fn ldap_signing_required(host: &str) -> Option<bool> {
     let (conn, mut ldap) = ldap3::LdapConnAsync::with_settings(settings, &format!("ldap://{host}:389")).await.ok()?;
     ldap3::drive!(conn);
     let mut pw = [0u8; 18];
-    getrandom::getrandom(&mut pw).ok()?;
+    getrandom::fill(&mut pw).ok()?;
     let pw: String = pw.iter().map(|b| format!("{b:02x}")).collect();
     let r = tokio::time::timeout(TIMEOUT, ldap.simple_bind("CN=CopperHound Signing Probe", &pw)).await.ok()?.ok()?;
     let _ = ldap.unbind().await;

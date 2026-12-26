@@ -153,7 +153,7 @@ are picked up within 30 s. With TLS on, responses carry HSTS and generated URLs
 **Post-quantum key exchange.** Every TLS connection CopperHound makes or accepts (HTTPS, OIDC,
 webhooks and chat, SMTP, LDAPS, SIEM, the agent) prefers the hybrid X25519MLKEM768 key exchange,
 so recorded traffic can't be decrypted later with a quantum computer. Peers that don't support it
-fall back to X25519 or P-256 automatically. Certificates are still RSA or ECDSA: that is up to
+fall back to P-384, X25519 or P-256 automatically. Certificates are still RSA or ECDSA: that is up to
 your CA. If an old TLS-inspecting proxy chokes on the larger handshake, set
 `COPPERHOUND_TLS_PQ=off` (server and agent) to go back to classical key exchange only.
 

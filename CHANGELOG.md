@@ -6,6 +6,13 @@ Notable changes to CopperHound. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- TLS connections without post-quantum key exchange now prefer P-384 over X25519. This is the new default of the
+  TLS library: stronger, slightly slower. Post-quantum key exchange still comes first where both sides support it.
+- Updated dependencies, among them rustls, tokio, zip, getrandom, pdf-writer, qrcode and graphology. Releases and
+  the container image are built with Rust 1.100 and Node.js 26. The minimum Rust version is still 1.89.
+
 ## [1.0.3] - 2026-12-23
 
 ### Security

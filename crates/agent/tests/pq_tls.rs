@@ -3,6 +3,7 @@
 
 #[test]
 fn agent_tls_prefers_ml_kem() {
+    #[allow(deprecated)] // the default provider is what this test is about
     let p = rustls::ClientConfig::builder().crypto_provider().clone();
     let names: Vec<rustls::NamedGroup> = p.kx_groups.iter().map(|g| g.name()).collect();
     assert_eq!(names[0], rustls::NamedGroup::X25519MLKEM768, "{names:?}");
